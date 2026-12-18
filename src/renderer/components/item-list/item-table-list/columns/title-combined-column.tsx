@@ -177,19 +177,21 @@ export const DefaultTitleCombinedColumn = (props: ItemTableListInnerColumn) => {
                         <ExplicitIndicator explicitStatus={item?.explicitStatus} />
                         {displayName}
                     </Text>
-                    <div className={styles.artists}>
-                        <JoinedArtists
-                            artistName={item.albumArtistName ?? ''}
-                            artists={item.albumArtists ?? []}
-                            linkProps={{ fw: 400, isMuted: true }}
-                            rootTextProps={{
-                                className: styles.artists,
-                                fw: 400,
-                                isMuted: true,
-                                size: 'sm',
-                            }}
-                        />
-                    </div>
+                    {'albumArtists' in item && (
+                        <div className={styles.artists}>
+                            <JoinedArtists
+                                artistName={item.albumArtistName ?? ''}
+                                artists={item.albumArtists ?? []}
+                                linkProps={{ fw: 400, isMuted: true }}
+                                rootTextProps={{
+                                    className: styles.artists,
+                                    fw: 400,
+                                    isMuted: true,
+                                    size: 'sm',
+                                }}
+                            />
+                        </div>
+                    )}
                 </div>
             </TableColumnContainer>
         );

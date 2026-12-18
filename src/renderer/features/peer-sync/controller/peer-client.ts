@@ -458,8 +458,8 @@ const handleMessage = (s: ActiveSession, topic: string, payload: Uint8Array): vo
  *  Sourced from the Android Capacitor plugin OR the Electron IPC bridge —
  *  whichever the platform provides. */
 let cachedTcpPlugin:
-    | import('/@/renderer/features/peer-sync/transport/native-tcp-stream').TcpSocketPlugin
-    | null = null;
+    import('/@/renderer/features/peer-sync/transport/native-tcp-stream').TcpSocketPlugin | null =
+    null;
 
 /**
  * Resolve a `TcpSocketPlugin` from whichever raw-socket provider this platform

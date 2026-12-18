@@ -25,11 +25,7 @@ const RING_SIZE = 50;
 const MAX_PEER_KEYS = 100;
 
 export type BrokerConnectionStatus =
-    | 'connected'
-    | 'connecting'
-    | 'disconnected'
-    | 'errored'
-    | 'idle';
+    'connected' | 'connecting' | 'disconnected' | 'errored' | 'idle';
 
 export interface BrokerStatus {
     /** Most recent reported MQTT client status. */

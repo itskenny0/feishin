@@ -52,7 +52,9 @@
         "scrobbleForceSubmit": "強制 Scrobble",
         "sleepTimer_endOfAlbum": "現在のアルバムの終了",
         "nextAlbum": "Alt を押しながらクリックで次のアルバムへ",
-        "previousAlbum": "Alt を押しながらクリックで前のアルバムへ"
+        "previousAlbum": "Alt を押しながらクリックで前のアルバムへ",
+        "queueSection_queue": "キュー",
+        "queueSection_upNext": "次の曲"
     },
     "setting": {
         "crossfadeStyle_description": "オーディオ プレーヤーが使用するクロスフェードのスタイルを選択します",
@@ -201,7 +203,7 @@
         "themeDark": "テーマ（ダーク）",
         "sidebarCollapsedNavigation": "サイドバー (折りたたみ) ナビゲーション",
         "customFontPath_description": "アプリで使用するカスタムフォントへのパスを設定します",
-        "gaplessAudio_optionWeak": "弱 (推奨)",
+        "gaplessAudio_optionWeak": "弱（推奨）",
         "minimumScrobbleSeconds": "最小 Scrobble 時間 (秒)",
         "hotkey_playbackStop": "停止",
         "windowBarStyle_description": "ウィンドウバーのスタイルを選択します",
@@ -245,7 +247,7 @@
         "lastfm_description": "アーティストとアルバムページに Last.fm へのリンクを表示します",
         "lastfm": "Last.fm のリンクを表示",
         "lastfmApiKey": "{{lastfm}} API キー",
-        "homeConfiguration_description": "ホーム画面に表示する項目と表示順序を設定します",
+        "homeConfiguration_description": "ホーム画面に表示する項目とその表示順を設定します",
         "homeConfiguration": "ホーム画面の設定",
         "externalLinks": "外部リンクを表示",
         "externalLinks_description": "アーティストとアルバムページに外部リンク（Last.fm、MusicBrainz）を表示できるようにします",
@@ -903,7 +905,7 @@
         "trackNumber": "曲",
         "comment": "コメント",
         "recentlyUpdated": "最近更新",
-        "isPublic": "共有済み",
+        "isPublic": "公開済み",
         "channels": "$t(common.channel, {\"count\": 2})",
         "owner": "$t(common.owner)",
         "genre": "$t(entity.genre, {\"count\": 1})",
@@ -1226,7 +1228,9 @@
             "input_jellyfinSignInMethod": "ログイン方法",
             "input_jellyfinSignInMethodPassword": "パスワード",
             "input_jellyfinSignInMethodQuickConnect": "クイック コネクト",
-            "input_remoteUrlDescription": "共有リンクなどの外部機能の URL の代わりに使用されます。ネットワーク外部から別のアドレスでサーバーにアクセスできる場合を除き、この欄は空欄のままにしてください。"
+            "input_remoteUrlDescription": "共有リンクなどの外部機能の URL の代わりに使用されます。ネットワーク外部から別のアドレスでサーバーにアクセスできる場合を除き、この欄は空欄のままにしてください。",
+            "input_enableAudiobooks": "オーディオブックを有効にする",
+            "input_enableAudiobooksDescription": "「書籍」ライブラリのオーディオブック コンテンツを表示します"
         },
         "addToPlaylist": {
             "success": "$t(entity.trackWithCount, {\"count\": {{message}} }) を $t(entity.playlistWithCount, {\"count\": {{numOfPlaylists}} }) に追加しました",

@@ -227,14 +227,7 @@ export interface CachedTrackmap extends CachedBase {
 }
 
 export type EntityType =
-    | 'albums'
-    | 'artists'
-    | 'favorites'
-    | 'genres'
-    | 'lyrics'
-    | 'playlists'
-    | 'songs'
-    | 'thumbnails';
+    'albums' | 'artists' | 'favorites' | 'genres' | 'lyrics' | 'playlists' | 'songs' | 'thumbnails';
 
 export type HydrationState = 'full' | 'lazy' | 'none' | 'partial';
 

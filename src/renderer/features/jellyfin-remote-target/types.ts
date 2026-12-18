@@ -74,9 +74,4 @@ export type RemotePlaystateCommand =
     | 'Unpause';
 
 export type RemoteTargetStatus =
-    | 'connected'
-    | 'connecting'
-    | 'idle'
-    | 'offline'
-    | 'reconnecting'
-    | 'transferring';
+    'connected' | 'connecting' | 'idle' | 'offline' | 'reconnecting' | 'transferring';

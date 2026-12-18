@@ -708,8 +708,7 @@ const BaseItemGridList = ({
             }
 
             const newItem = resolvedGetItem(newIndex) as
-                | ItemListStateItemWithRequiredProperties
-                | undefined;
+                ItemListStateItemWithRequiredProperties | undefined;
             const newItemRowId = newItem && internalState.extractRowId(newItem);
             if (!newItem || !newItemRowId) return;
 

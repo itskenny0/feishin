@@ -152,8 +152,7 @@ export const useServerAuthenticated = () => {
                     return;
                 } catch (getUserInfoError) {
                     const userInfoError = getUserInfoError as
-                        | undefined
-                        | { message?: string; response?: { status?: number } };
+                        undefined | { message?: string; response?: { status?: number } };
                     // Check if it's a forbidden/authentication error (401 or 403)
                     const isForbiddenError =
                         userInfoError?.response?.status === 401 ||

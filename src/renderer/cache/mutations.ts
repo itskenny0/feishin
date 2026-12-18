@@ -182,8 +182,7 @@ type EntityPayloadSnapshot =
     | { row: CachedSong; table: 'songs' };
 
 type FavoriteRowSnapshot =
-    | { key: [string, string]; kind: 'delete' }
-    | { kind: 'restore'; row: CachedFavorite };
+    { key: [string, string]; kind: 'delete' } | { kind: 'restore'; row: CachedFavorite };
 
 interface FavoriteSnapshot {
     // Entity rows (db.albums/artists/songs) whose Payload we patched so the

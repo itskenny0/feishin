@@ -51,9 +51,7 @@ vi.mock('/@/renderer/cache', () => ({
     // api controller into this isolated wiring test.
     toLyricsRow: (songId: string, result: unknown, nowMs: number) => {
         const meta = (Array.isArray(result) ? result[0] : result) as
-            | null
-            | undefined
-            | { lyrics?: unknown };
+            null | undefined | { lyrics?: unknown };
         if (!meta || meta.lyrics == null) {
             return {
                 __cachedAt: nowMs,

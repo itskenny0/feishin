@@ -32,13 +32,7 @@ import { LibraryItem } from '/@/shared/types/domain-types';
 import { ItemListKey } from '/@/shared/types/types';
 
 export type ExplicitRefreshEntity =
-    | 'albumArtists'
-    | 'albums'
-    | 'all'
-    | 'artists'
-    | 'genres'
-    | 'playlists'
-    | 'songs';
+    'albumArtists' | 'albums' | 'all' | 'artists' | 'genres' | 'playlists' | 'songs';
 
 const SNAPSHOT_ENTITIES = [
     'albumArtists',
