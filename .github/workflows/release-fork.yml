@@ -129,6 +129,11 @@ jobs:
                       dist/*.deb \
                       dist/*.tar.xz \
                       --clobber
+            - name: Update download table in release notes
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: node scripts/update-release-downloads.mjs "${{ needs.prepare.outputs.tag }}"
 
     windows:
         needs: [prepare, create-release]
@@ -159,6 +164,11 @@ jobs:
                       dist/*.exe \
                       dist/*.zip \
                       --clobber
+            - name: Update download table in release notes
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: node scripts/update-release-downloads.mjs "${{ needs.prepare.outputs.tag }}"
 
     macos:
         needs: [prepare, create-release]
@@ -189,3 +199,8 @@ jobs:
                       dist/*.dmg \
                       dist/*.zip \
                       --clobber
+            - name: Update download table in release notes
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: node scripts/update-release-downloads.mjs "${{ needs.prepare.outputs.tag }}"

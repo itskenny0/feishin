@@ -151,3 +151,8 @@ jobs:
                   gh release upload "$TAG" \
                       "${{ steps.apk.outputs.path }}" \
                       --clobber
+            - name: Update download table in release notes
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: node scripts/update-release-downloads.mjs "${{ needs.prepare.outputs.tag }}"
