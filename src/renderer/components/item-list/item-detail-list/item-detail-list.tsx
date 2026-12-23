@@ -123,6 +123,7 @@ interface ItemDetailListProps {
     }) => void;
     overrideControls?: Partial<ItemControls>;
     rowHeight?: number;
+    // Row index as reported by onScrollEnd, not pixels: row heights are dynamic.
     scrollOffset?: number;
     songsByAlbumId?: Record<string, Song[]>;
     tableId?: string;
@@ -1006,7 +1007,7 @@ const RowContent = memo(
                                     enableVerticalBorders={enableVerticalBorders}
                                     internalState={internalState}
                                     isSongsLoading={isSongsLoading}
-                                    key={song.id}
+                                    key={(song as Song).playlistItemId || song.id}
                                     onSongRowDoubleClick={onSongRowDoubleClick}
                                     rowIndex={rowIndex}
                                     size={trackTableSize}
@@ -1076,6 +1077,8 @@ const DetailListHeaderCell = memo(
         tableId,
         trackColumns,
     }: DetailListHeaderCellProps) => {
+        // Subscribes the memoized header to language changes; columnLabelMap translates on read
+        useTranslation();
         const containerRef = useRef<HTMLDivElement>(null);
         const [isDragging, setIsDragging] = useState(false);
         const [isDraggedOver, setIsDraggedOver] = useState<Edge | null>(null);
@@ -1342,6 +1345,10 @@ const DetailListHeader = memo(
         trackColumns,
         trackTableSize,
     }: DetailListHeaderProps) => {
+        // The compiler would cache the columnLabelMap read below across a language change
+        'use no memo';
+        useTranslation();
+
         return (
             <header className={styles.detailListHeader} role="rowgroup">
                 <div className={styles.headerLeft}>
@@ -1436,6 +1443,7 @@ export const ItemDetailList = ({
     onScrollEnd,
     onSongRowDoubleClick,
     overrideControls,
+    scrollOffset,
     songsByAlbumId,
     tableId = DEFAULT_DETAIL_TABLE_ID,
 }: ItemDetailListProps) => {
@@ -1484,7 +1492,13 @@ export const ItemDetailList = ({
     // Flattened songs in album order for ItemListState (selection/drag are per-song)
     const getDataFn = useCallback(() => {
         const map = songsByAlbumRef.current;
-        return dataSource.flatMap((album) => map.get((album as Album).id) ?? []);
+        // Playlist rows carry their own songs: the same album can appear in several rows.
+        return dataSource.flatMap(
+            (album) =>
+                (album as { _playlistSongs?: Song[] })._playlistSongs ??
+                map.get((album as Album).id) ??
+                [],
+        );
     }, [dataSource]);
 
     const extractRowIdSong = useCallback((item: unknown) => (item as Song).id, []);
@@ -1531,6 +1545,20 @@ export const ItemDetailList = ({
         }
         return trackColumns.map((c) => (c.width / total) * 100);
     }, [trackColumns]);
+
+    const isScrollRestoredRef = useRef(false);
+    useEffect(() => {
+        if (isScrollRestoredRef.current || !scrollOffset || itemCount === 0) return;
+        // The list only knows its own element one render after mounting.
+        const frameId = requestAnimationFrame(() => {
+            isScrollRestoredRef.current = true;
+            listRef.current?.scrollToRow({
+                align: 'start',
+                index: Math.min(scrollOffset, itemCount - 1),
+            });
+        });
+        return () => cancelAnimationFrame(frameId);
+    }, [itemCount, listRef, scrollOffset]);
 
     const headerLeftRef = useRef<HTMLSpanElement>(null);
     const dataSourceRef = useRef(dataSource);

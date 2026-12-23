@@ -86,17 +86,24 @@ export const DraggableItems = <K extends string, T extends SortableItem<K>>({
     // Touch-friendly reorder: Framer's drag needs touch-action:none + a
     // steady finger, which is fiddly on phones — the arrow buttons move a
     // row one slot per tap and work everywhere.
-    const handleMove = useCallback((id: string, direction: -1 | 1) => {
-        setLocalItems((current) => {
-            const index = current.findIndex((item) => item.id === id);
-            const target = index + direction;
-            if (index === -1 || target < 0 || target >= current.length) return current;
-            const next = [...current];
-            const [moved] = next.splice(index, 1);
-            next.splice(target, 0, moved);
-            return next;
-        });
-    }, []);
+    const handleMove = useCallback(
+        (id: string, direction: -1 | 1) => {
+            setLocalItems((current) => {
+                const index = current.findIndex((item) => item.id === id);
+                let target = index + direction;
+                // Pinned rows are displayed apart, so step over them
+                while (nonReorderableItemIds?.includes(current[target]?.id as K)) {
+                    target += direction;
+                }
+                if (index === -1 || target < 0 || target >= current.length) return current;
+                const next = [...current];
+                const [moved] = next.splice(index, 1);
+                next.splice(target, 0, moved);
+                return next;
+            });
+        },
+        [nonReorderableItemIds],
+    );
 
     const titleText = t(title);
     const descriptionText = t(description, {
@@ -122,6 +129,10 @@ export const DraggableItems = <K extends string, T extends SortableItem<K>>({
     if (!shouldShow) {
         return null;
     }
+
+    const movableItems = localItems.filter(
+        (item) => !nonReorderableItemIds?.includes(item.id as K),
+    );
 
     const isSaveButtonDisabled = isEqual(items, localItems);
 
@@ -167,8 +178,8 @@ export const DraggableItems = <K extends string, T extends SortableItem<K>>({
                     {orderedItems.map((item) => (
                         <DraggableItem
                             handleChangeDisabled={handleChangeDisabled}
-                            isFirst={localItems[0]?.id === item.id}
-                            isLast={localItems[localItems.length - 1]?.id === item.id}
+                            isFirst={movableItems[0]?.id === item.id}
+                            isLast={movableItems[movableItems.length - 1]?.id === item.id}
                             isReorderable={!nonReorderableItemIds?.includes(item.id as K)}
                             item={item}
                             key={item.id}

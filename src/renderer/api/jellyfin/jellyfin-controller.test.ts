@@ -5,9 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { jfApiClient } from '/@/renderer/api/jellyfin/jellyfin-api';
 import { JellyfinController } from '/@/renderer/api/jellyfin/jellyfin-controller';
+import { setPagedFetchRetryBaseMsForTests } from '/@/renderer/api/paged-fetch';
 import { usePlayerStoreBase } from '/@/renderer/store/player.store';
 import { replacePathPrefix } from '/@/shared/api/utils';
 import {
+    LibraryItem,
     ServerListItemWithCredential,
     ServerType,
     SongListSort,
@@ -90,6 +92,120 @@ describe('JellyfinController.getFolder', () => {
         expect(replacePathPrefix(path, context.pathReplace, context.pathReplaceWith)).toBe(
             '/mnt/music/Artist/Sub',
         );
+        expect(getFolder).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('JellyfinController.getPlaylistSongList', () => {
+    beforeEach(() => {
+        vi.mocked(jfApiClient).mockReset();
+        setPagedFetchRetryBaseMsForTests(0);
+    });
+
+    const page = (total: number) =>
+        vi.fn(async ({ query }: { query: { Limit: number; StartIndex: number } }) => ({
+            body: {
+                Items: Array.from(
+                    { length: Math.max(0, Math.min(query.Limit, total - query.StartIndex)) },
+                    (_, i) => audioItem(`s${query.StartIndex + i}`, 'a1'),
+                ),
+                TotalRecordCount: total,
+            },
+            status: 200,
+        }));
+
+    it('collects the whole playlist in pages when no limit is given', async () => {
+        const getPlaylistSongList = page(1200);
+        mockClient({ getPlaylistSongList });
+
+        const result = await JellyfinController.getPlaylistSongList({
+            apiClientProps,
+            query: { id: 'p1' },
+        });
+
+        expect(getPlaylistSongList).toHaveBeenCalledTimes(3);
+        expect(result.items.map((song) => song.id)).toEqual(
+            Array.from({ length: 1200 }, (_, i) => `s${i}`),
+        );
+        expect(result.totalRecordCount).toBe(1200);
+    });
+
+    it('rejects instead of returning a partial playlist when a later page fails', async () => {
+        const getPage = page(1200);
+        const getPlaylistSongList = vi.fn(async (args: Parameters<typeof getPage>[0]) =>
+            args.query.StartIndex > 0 ? { body: {}, status: 504 } : getPage(args),
+        );
+        mockClient({ getPlaylistSongList });
+
+        await expect(
+            JellyfinController.getPlaylistSongList({ apiClientProps, query: { id: 'p1' } }),
+        ).rejects.toThrow('Failed to get playlist song list');
+    });
+
+    it('sends one request for the requested page when a limit is given', async () => {
+        const getPlaylistSongList = page(1200);
+        mockClient({ getPlaylistSongList });
+
+        const result = await JellyfinController.getPlaylistSongList({
+            apiClientProps,
+            query: { id: 'p1', limit: 100, startIndex: 500 },
+        });
+
+        expect(getPlaylistSongList).toHaveBeenCalledTimes(1);
+        expect(result.items[0]?.id).toBe('s500');
+        expect(result.items).toHaveLength(100);
+    });
+});
+
+describe('JellyfinController.getAlbumDetail', () => {
+    beforeEach(() => vi.mocked(jfApiClient).mockReset());
+
+    it('rejects when only the track listing fails', async () => {
+        mockClient({
+            getAlbumDetail: vi.fn(async () => ({ body: { Id: 'a1' }, status: 200 })),
+            getSongList: vi.fn(async () => ({ body: '', status: 502 })),
+        });
+
+        await expect(
+            JellyfinController.getAlbumDetail({
+                apiClientProps,
+                query: { id: 'a1', limit: 500, startIndex: 500 },
+            }),
+        ).rejects.toThrow('Failed to get album detail');
+    });
+});
+
+describe('JellyfinController favorites', () => {
+    beforeEach(() => vi.mocked(jfApiClient).mockReset());
+
+    // The mutation queue tells a retry from a rollback by the error's status.
+    it('rejects with the HTTP status when the server refuses the change', async () => {
+        const respond = vi.fn(async () => ({ body: '', status: 502 }));
+        mockClient({ createFavorite: respond, removeFavorite: respond });
+        const args = { apiClientProps, query: { id: ['s1'], type: LibraryItem.SONG } };
+
+        await expect(JellyfinController.createFavorite(args)).rejects.toMatchObject({
+            status: 502,
+        });
+        await expect(JellyfinController.deleteFavorite(args)).rejects.toMatchObject({
+            status: 502,
+        });
+    });
+
+    it('sends every id and ignores a deleted one among others', async () => {
+        const createFavorite = vi.fn(async ({ params }: { params: { id: string } }) => ({
+            status: params.id === 'gone' ? 404 : 200,
+        }));
+        mockClient({ createFavorite });
+        const favorite = (id: string[]) =>
+            JellyfinController.createFavorite({
+                apiClientProps,
+                query: { id, type: LibraryItem.SONG },
+            });
+
+        await expect(favorite(['s1', 'gone', 's2'])).resolves.toBeNull();
+        expect(createFavorite).toHaveBeenCalledTimes(3);
+        await expect(favorite(['gone'])).rejects.toMatchObject({ status: 404 });
     });
 });
 
@@ -143,6 +259,7 @@ describe('JellyfinController.getSongList', () => {
 describe('JellyfinController.scrobble', () => {
     type ScrobbleCall = (req: { body: Record<string, unknown> }) => Promise<{ status: number }>;
     const client = {
+        markPlayed: vi.fn(async () => ({ status: 200 })),
         scrobblePlaying: vi.fn<ScrobbleCall>(async () => ({ status: 204 })),
         scrobbleProgress: vi.fn<ScrobbleCall>(async () => ({ status: 204 })),
         scrobbleStopped: vi.fn<ScrobbleCall>(async () => ({ status: 204 })),
@@ -161,6 +278,7 @@ describe('JellyfinController.scrobble', () => {
 
     const scrobble = (query: {
         event?: 'pause' | 'start' | 'stop' | 'timeupdate' | 'unpause';
+        offlinePlayedAt?: string;
         submission?: boolean;
     }) =>
         JellyfinController.scrobble({
@@ -187,6 +305,35 @@ describe('JellyfinController.scrobble', () => {
         await scrobble({ submission: true });
         expect(client.scrobbleStopped).toHaveBeenCalledWith({
             body: expect.objectContaining({ ...base, IsPaused: true }),
+        });
+        expect(client.markPlayed).not.toHaveBeenCalled();
+    });
+
+    it('rejects a failed submission but not a failed progress event', async () => {
+        client.scrobbleStopped.mockResolvedValueOnce({ status: 503 });
+        await expect(scrobble({ submission: true })).rejects.toMatchObject({ status: 503 });
+
+        client.scrobbleStopped.mockRejectedValueOnce(new Error('network'));
+        await expect(scrobble({ submission: true })).rejects.toThrow('network');
+
+        client.scrobbleProgress.mockRejectedValueOnce(new Error('network'));
+        await expect(scrobble({ event: 'timeupdate' })).resolves.toBeNull();
+    });
+
+    it('tells whether a start report reached the server', async () => {
+        await expect(scrobble({ event: 'start' })).resolves.toBeNull();
+
+        client.scrobblePlaying.mockRejectedValueOnce(new Error('network'));
+        await expect(scrobble({ event: 'start' })).resolves.toBe(false);
+    });
+
+    it('records a play without a delivered start with the time it happened', async () => {
+        const offlinePlayedAt = '2026-01-01T00:00:00.000Z';
+        await scrobble({ offlinePlayedAt, submission: true });
+        expect(client.markPlayed).toHaveBeenCalledWith({
+            body: {},
+            params: { id: 'song1', userId: 'user1' },
+            query: { datePlayed: offlinePlayedAt },
         });
     });
 

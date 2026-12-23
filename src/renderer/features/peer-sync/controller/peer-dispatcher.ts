@@ -16,6 +16,7 @@
  */
 import type { ServerListItemWithCredential } from '/@/shared/types/domain-types';
 
+import { cancelPendingAppend } from '/@/renderer/features/jellyfin-remote-target/api/remote-target-api';
 import { commandDispatcher } from '/@/renderer/features/jellyfin-remote-target/controller/command-dispatcher';
 import { pickTransport } from '/@/renderer/features/peer-sync/controller/transport-selector';
 import { recordOutboundCommand } from '/@/renderer/features/peer-sync/diagnostics/diagnostics-store';
@@ -232,7 +233,11 @@ export const peerDispatcher = {
     ): void =>
         route(
             ctx,
-            () => fireMqtt(ctx.peer, buildCommand('play', args)),
+            () => {
+                // A Connect transfer goes out over Jellyfin even to an MQTT peer.
+                if (args && (args.playCommand ?? 'PlayNow') === 'PlayNow') cancelPendingAppend();
+                fireMqtt(ctx.peer, buildCommand('play', args));
+            },
             () => {
                 // No args = "resume current playback" — Jellyfin needs the
                 // explicit Unpause verb. The MQTT lane carries it inside
@@ -359,12 +364,14 @@ export const peerDispatcher = {
         ),
 
     /** Stop playback and clear the queue on the target. */
-    stop: (ctx: PeerDispatcherCtx): void =>
+    stop: (ctx: PeerDispatcherCtx): void => {
+        cancelPendingAppend();
         route(
             ctx,
             () => fireMqtt(ctx.peer, buildCommand('stop')),
             () => void commandDispatcher.stop(ctx),
-        ),
+        );
+    },
 
     /**
      * Toggle play/pause on the target. MQTT carries this as its own verb so

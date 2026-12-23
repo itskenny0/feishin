@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react';
 
 import { useBottomSheetStore } from '/@/renderer/features/jellyfin-remote-target/components/bottom-sheet/bottom-sheet-store';
-import { SETTINGS_SUBPAGES } from '/@/renderer/features/settings/subpages';
 import { MOBILE_SHELL_QUERY } from '/@/renderer/hooks/use-breakpoint';
 import { useHotkeys } from '/@/renderer/hooks/use-hotkeys';
 import {
@@ -20,10 +19,9 @@ import { PlayerStatus } from '/@/shared/types/types';
  *
  * Most hooks gate on Capacitor.getPlatform() === 'android' (via isAndroid)
  * because their behaviour is Android-specific: the status-bar hook calls
- * setOverlaysWebView({ overlay: false }) and the body-flag hook forces
- * --android-safe-* insets — both correct on Android (whose WebView reports
- * env(safe-area-inset-*) as 0) but wrong on iOS (where WKWebView reports real
- * insets and we want the WebView edge-to-edge). iOS gets its own equivalents
+ * setOverlaysWebView({ overlay: false }) - correct on Android but wrong on iOS
+ * (where we want the WebView edge-to-edge). The Android fallback insets are set
+ * in main.tsx. iOS gets its own equivalents
  * in use-ios-native.ts. The one exception is useAndroidKeepAwake, which is
  * genuinely cross-platform (the keep-awake plugin has an iOS implementation
  * and holding the screen on during playback is desirable on both), so it
@@ -51,62 +49,6 @@ const isAndroid = async () => {
     } catch {
         return false;
     }
-};
-
-/**
- * Flags <html> with `data-capacitor-android="true"` so global CSS rules can
- * apply Android-specific safe-area fallbacks (notably a min padding for the
- * bottom gesture-nav pill, since env(safe-area-inset-bottom) is reported as
- * 0 inside the Capacitor 8 WebView even with viewport-fit=cover + the
- * StatusBar plugin's overlay=false).
- *
- * No-op outside Capacitor; the flag is set once on first mount and stays
- * for the lifetime of the page (which on Capacitor is one app session).
- */
-export const useAndroidBodyFlag = () => {
-    useEffect(() => {
-        let cancelled = false;
-
-        const apply = async () => {
-            try {
-                if (!(await isAndroid())) return;
-                if (cancelled) return;
-                document.documentElement.setAttribute('data-capacitor-android', 'true');
-
-                /*
-                 * Capacitor 8's Android WebView reports
-                 * `env(safe-area-inset-top)` and `env(safe-area-inset-bottom)`
-                 * as 0px even when the StatusBar plugin's
-                 * setOverlaysWebView({ overlay: false }) call lifts the
-                 * WebView below the system bars. Many vendor Androids
-                 * (crDroid, MIUI, OneUI) also ignore the
-                 * `windowOptOutEdgeToEdgeEnforcement` attribute, so we
-                 * end up with our header / titlebar / modal headers
-                 * painted under the status-bar clock.
-                 *
-                 * Set explicit fallback inset variables on the document
-                 * root so every CSS rule that uses
-                 * `max(env(safe-area-inset-top, 0px), var(--android-safe-top, 0px))`
-                 * gets a real value. Tuned to the Material 3 status-bar
-                 * (24dp) plus a small comfort margin so notched / hole-
-                 * punch devices like the Pixel 8 don't crowd the title
-                 * against the camera cutout. The bottom fallback covers
-                 * the gesture-nav pill (typically 16dp + 12dp pill
-                 * height).
-                 */
-                document.documentElement.style.setProperty('--android-safe-top', '28px');
-                document.documentElement.style.setProperty('--android-safe-bottom', '28px');
-            } catch {
-                // ignore
-            }
-        };
-
-        void apply();
-
-        return () => {
-            cancelled = true;
-        };
-    }, []);
 };
 
 /**
@@ -319,6 +261,60 @@ export const dismissDomOverlayForBack = (): boolean => {
     return true;
 };
 
+/** On the settings route (HashRouter keeps the route in location.hash). */
+export const isSettingsRoute = (): boolean => /^#\/settings(?:[/?]|$)/.test(window.location.hash);
+
+/**
+ * Back-gesture steps 1b-4b: dismiss the topmost layer that lives in a store
+ * rather than in router history. Returns true when one was open.
+ *
+ * Reads via getState() so it can run outside React. The stores are STATIC
+ * imports: a dynamic import('/@/renderer/store') here made Rollup duplicate the
+ * store-index chunk and crash at boot with a TDZ error.
+ */
+export const dismissStoreLayerForBack = (): boolean => {
+    // 1b. Bottom sheets and the mobile fullscreen player render outside the
+    //     Radix / Mantine trees and register a dismiss callback instead.
+    if (useBottomSheetStore.getState().dismissTop()) return true;
+
+    // 2-3. Overlays that are open but registered no callback.
+    const fsState = useFullScreenPlayerStore.getState();
+    if (fsState.visualizerExpanded) {
+        fsState.actions.setStore({ visualizerExpanded: false, visualizerReturnToPlayer: false });
+        return true;
+    }
+    if (fsState.expanded) {
+        fsState.actions.setStore({ expanded: false });
+        return true;
+    }
+
+    // 4. Command palette.
+    const app = useAppStore.getState();
+    if (app.commandPalette.opened) {
+        app.commandPalette.close();
+        return true;
+    }
+
+    // 4b. Settings drill-down (category list → subpages list → subpage).
+    if (isSettingsRoute()) {
+        const settings = useSettingsStore.getState();
+        if (settings.tabSubpage) {
+            settings.actions.setSettings({ tabSubpage: '' });
+            return true;
+        }
+        // Mobile only - desktop renders the category list as a permanent
+        // sidebar, so there's nothing to drill back into.
+        const isMobile =
+            window.matchMedia(MOBILE_SHELL_QUERY).matches || settings.general.mobileShellForce;
+        if (settings.tab && isMobile) {
+            settings.actions.setSettings({ tab: '' });
+            return true;
+        }
+    }
+
+    return false;
+};
+
 /**
  * Hardware back button. Dismisses open overlays before walking back
  * through router history, in the order Android users expect:
@@ -354,92 +350,8 @@ export const useAndroidBackButton = () => {
                 const { App: CapApp } = await import('@capacitor/app');
                 if (cancelled) return;
 
-                /*
-                 * Lazy import the store hooks at handler-fire time
-                 * (NOT module-load) so the cycle through
-                 * use-android-native → store → react root doesn't
-                 * fight Vite's import graph in dev. .getState() is
-                 * the synchronous read; we don't subscribe.
-                 */
                 const handle = await CapApp.addListener('backButton', ({ canGoBack }) => {
-                    // 1. Context menus / Mantine modals and drawers close
-                    //    on a synthetic Escape (see dismissDomOverlayForBack).
-                    if (dismissDomOverlayForBack()) return;
-
-                    // 1b. Custom bottom sheets (e.g. the mobile Jellyfin
-                    //     "Connect to a device" picker). These render
-                    //     outside the Radix popper tree, so the Escape
-                    //     dispatch above doesn't reach them — they
-                    //     register a dismiss callback in
-                    //     useBottomSheetStore and we walk the stack
-                    //     here. Without this, the back gesture used to
-                    //     fall through to window.history.back() while
-                    //     the sheet was open, which the Capacitor
-                    //     WebView interpreted as "leave the app".
-                    if (useBottomSheetStore.getState().dismissTop()) return;
-
-                    // 2-4. Stored overlays. Read via getState() (not the
-                    //      hook factories) so we can call from outside a
-                    //      React component. The stores are STATIC
-                    //      imports above — we tried dynamic `await
-                    //      import('/@/renderer/store')` here in v21pp/ss
-                    //      and Rollup duplicated the store-index chunk
-                    //      (dynamic + static referenced the same path),
-                    //      producing a "Cannot access X before
-                    //      initialization" TDZ error at boot. Static
-                    //      imports avoid that entirely.
-                    const fsState = useFullScreenPlayerStore.getState();
-                    if (fsState.visualizerExpanded) {
-                        fsState.actions.setStore({ visualizerExpanded: false });
-                        return;
-                    }
-                    if (fsState.expanded) {
-                        fsState.actions.setStore({ expanded: false });
-                        return;
-                    }
-
-                    const app = useAppStore.getState();
-                    if (app.commandPalette.opened) {
-                        app.commandPalette.close();
-                        return;
-                    }
-
-                    // 4b. Settings drill-down. The mobile Settings UI is
-                    //     a two-level drill (category list → subpages list
-                    //     → subpage content) driven by zustand `tab` /
-                    //     `tabSubpage`, NOT router history. Without this
-                    //     step the hardware back gesture would fall
-                    //     through to history.back() and exit Settings
-                    //     entirely, instead of walking up one drill level
-                    //     as the visible chrome implies. The HashRouter
-                    //     puts the route in `location.hash` (e.g.
-                    //     `#/settings` or `#/settings?foo=bar`), so we
-                    //     match on the prefix after the leading `#`.
-                    const hashPath = window.location.hash.replace(/^#/, '').split('?')[0];
-                    if (hashPath === '/settings' || hashPath.startsWith('/settings/')) {
-                        const settings = useSettingsStore.getState();
-                        if (settings.tabSubpage) {
-                            // A drill-down child subpage returns to its parent
-                            // (one level up), mirroring the on-screen back
-                            // chevron; a top-level subpage returns to the list.
-                            const subpages = SETTINGS_SUBPAGES[settings.tab] ?? [];
-                            const current = subpages.find((s) => s.id === settings.tabSubpage);
-                            settings.actions.setSettings({ tabSubpage: current?.parent ?? '' });
-                            return;
-                        }
-                        if (settings.tab) {
-                            // Mobile only — desktop renders the category
-                            // list as a permanent sidebar, so there's
-                            // nothing to drill back into.
-                            const isMobile =
-                                window.matchMedia(MOBILE_SHELL_QUERY).matches ||
-                                settings.general.mobileShellForce;
-                            if (isMobile) {
-                                settings.actions.setSettings({ tab: '' });
-                                return;
-                            }
-                        }
-                    }
+                    if (dismissDomOverlayForBack() || dismissStoreLayerForBack()) return;
 
                     // 5. Router history.
                     if (canGoBack && window.history.length > 1) {

@@ -13,8 +13,8 @@ import { useSuspenseQuery } from '@tanstack/react-query';
 
 import { controller } from '/@/renderer/api/controller';
 import { queryKeys } from '/@/renderer/api/query-keys';
-import { cachedSwr, markSearchDirty, readSnapshot, useCachedQuery } from '/@/renderer/cache';
-import { Genre, GenreListQuery, GenreListResponse, SortOrder } from '/@/shared/types/domain-types';
+import { cachedSwr, filterGenresLocal, readSnapshot, useCachedQuery } from '/@/renderer/cache';
+import { Genre, GenreListQuery, GenreListResponse } from '/@/shared/types/domain-types';
 
 interface CachedQueryHookOptions {
     enabled?: boolean;
@@ -56,27 +56,13 @@ export const useGenreListQuery = (args: GenreQueryArgs) => {
             const items = fresh?.items ?? [];
             if (items.length === 0) return;
             await db.genres.bulkPut(items.map(toCachedGenreRow));
-            // Genres aren't part of the in-memory search indexes today, but
-            // marking all dirty matches the convention used by the other
-            // entity-list write-throughs in this codebase.
-            markSearchDirty('all');
         },
         enabled: options?.enabled ?? Boolean(serverId),
+        // Same filtering as the list loader, so a search with no match counts 0.
         fromCache: async (db) => {
-            const rows = await db.genres.orderBy('SortName').toArray();
+            const rows = await db.genres.toArray();
             if (rows.length === 0) return undefined;
-            if (query.sortOrder === SortOrder.DESC) rows.reverse();
-            const startIndex = query.startIndex ?? 0;
-            const limit = query.limit;
-            const page =
-                limit === undefined || limit < 0
-                    ? rows.slice(startIndex)
-                    : rows.slice(startIndex, startIndex + limit);
-            return {
-                items: page.map((r) => r.Payload),
-                startIndex,
-                totalRecordCount: rows.length,
-            };
+            return filterGenresLocal({ query, rows });
         },
         queryKey: queryKeys.genres.list(serverId ?? '', query),
         remote: (ctx) =>
@@ -111,7 +97,6 @@ export const useGenreListSuspenseQuery = (args: GenreSuspenseQueryArgs) => {
                     const items = fresh?.items ?? [];
                     if (items.length === 0) return;
                     await db.genres.bulkPut(items.map(toCachedGenreRow));
-                    markSearchDirty('all');
                 },
                 ctx,
                 fromCache: async (db) => {

@@ -3,12 +3,14 @@ import { createElement, useEffect, useRef } from 'react';
 
 import { queryKeys } from '/@/renderer/api/query-keys';
 import { lyricsQueries } from '/@/renderer/features/lyrics/api/lyrics-api';
+import { collectNeighborSongs } from '/@/renderer/features/player/hooks/use-prefetch-upcoming-covers';
 import {
     usePlayerStoreBase,
     usePrefetchUpcomingLyrics,
     usePrefetchUpcomingLyricsCount,
     useSettingsStore,
 } from '/@/renderer/store';
+import { isShuffleEnabled, mapShuffledToQueueIndex } from '/@/renderer/store/player.store';
 import { QueueSong } from '/@/shared/types/domain-types';
 
 // Cap the recall of previously-prefetched song IDs so a long-running session
@@ -88,27 +90,27 @@ const useUpcomingLyricsPrefetch = () => {
             const lyricsFetchEnabled = useSettingsStore.getState().lyrics.fetch;
             if (!lyricsFetchEnabled) return [];
 
-            const queue = state.getQueue();
-            const items = queue.items;
-            const index = state.player.index;
-            if (index < 0 || index >= items.length) return [];
+            if (state.player.index < 0) return [];
 
-            return items.slice(index + 1, index + 1 + count);
+            // Playback order, so shuffle warms the songs that actually come next.
+            return collectNeighborSongs(state, count).upcoming;
         };
 
         // Prefetch immediately for the current state, then re-prefetch on
-        // every (currentSong, queueLength) change. We deliberately key on
-        // both index/song-uniqueId AND queueLength so re-ordering or
-        // appending tracks while a song is mid-play also warms the cache.
+        // every (currentSong, queueLength, shuffle order) change, so appending
+        // tracks or reshuffling while a song is mid-play also warms the cache.
         prefetchSongs(upcomingFor(usePlayerStoreBase.getState()));
 
         const unsubscribe = usePlayerStoreBase.subscribe(
+            // Runs on every store change, so it must not build the queue.
             (state) => {
-                const items = state.getQueue().items;
-                const index = state.player.index;
+                const queueIndex = isShuffleEnabled(state)
+                    ? mapShuffledToQueueIndex(state.player.index, state.queue.shuffled)
+                    : state.player.index;
                 return {
-                    currentUniqueId: items[index]?._uniqueId,
-                    queueLength: items.length,
+                    currentUniqueId: state.queue.default[queueIndex],
+                    queueLength: state.queue.default.length,
+                    shuffled: state.queue.shuffled,
                 };
             },
             () => {
@@ -116,7 +118,9 @@ const useUpcomingLyricsPrefetch = () => {
             },
             {
                 equalityFn: (a, b) =>
-                    a.currentUniqueId === b.currentUniqueId && a.queueLength === b.queueLength,
+                    a.currentUniqueId === b.currentUniqueId &&
+                    a.queueLength === b.queueLength &&
+                    a.shuffled === b.shuffled,
             },
         );
 

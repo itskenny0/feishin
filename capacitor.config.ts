@@ -41,7 +41,10 @@ const config: CapacitorConfig = {
         SplashScreen: {
             androidScaleType: 'CENTER_CROP',
             backgroundColor: '#15103a',
-            launchAutoHide: true,
+            // Hidden from app.tsx once React has mounted, with a fallback in
+            // index.html. launchShowDuration must stay above 0: 0 turns the
+            // launch splash off.
+            launchAutoHide: false,
             launchShowDuration: 1500,
             showSpinner: false,
             splashFullScreen: true,

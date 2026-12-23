@@ -28,7 +28,6 @@ export interface UseLyricsAnimationEngineOptions {
     onLineActive?: (lineIndex: number) => void;
     paddingLeft?: number;
     paddingRight?: number;
-    scrollContainerId: string;
 }
 
 export const useLyricsAnimationEngine = ({
@@ -45,7 +44,6 @@ export const useLyricsAnimationEngine = ({
     onLineActive,
     paddingLeft,
     paddingRight,
-    scrollContainerId,
 }: UseLyricsAnimationEngineOptions) => {
     const internalAnimStateRef = useRef<AnimEngineState>(createAnimEngineState());
     const animStateRef = externalAnimStateRef ?? internalAnimStateRef;
@@ -115,8 +113,7 @@ export const useLyricsAnimationEngine = ({
                 return -1;
             }
 
-            const scrollContainer =
-                document.getElementById(scrollContainerId) ?? containerRef.current ?? undefined;
+            const scrollContainer = containerRef.current;
 
             if (!scrollContainer) {
                 return -1;
@@ -137,7 +134,7 @@ export const useLyricsAnimationEngine = ({
             });
         },
         // eslint-disable-next-line react-hooks/exhaustive-deps -- animStateRef, containerRef, followRef, lineLeadTimeMsRef are read via .current at call time
-        [enabled, rebuildLyricsData, scrollContainerId],
+        [enabled, rebuildLyricsData],
     );
 
     const resumeAutoscroll = useCallback(() => {

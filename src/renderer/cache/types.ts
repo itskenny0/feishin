@@ -26,7 +26,10 @@ export interface CachedArtist extends CachedBase {
     AlbumArtistId?: string;
     DateLastSaved: string;
     Id: string;
-    Kind: ArtistKind;
+    // Jellyfin returns the same id for an album artist and a song artist, so
+    // one row can hold both kinds. Multi-entry index: `where('Kind')` matches
+    // the row under each. Write through `putArtistRows` so kinds are merged.
+    Kind: ArtistKind | ArtistKind[];
     Name: string;
     Payload: AlbumArtist;
     SortName: string;
@@ -320,6 +323,9 @@ export type OfflineTargetStatus =
 export interface SyncMetaRow {
     EntityType: EntityType;
     hydrationState: HydrationState;
+    // When a full pass was last requested because the cache may not match the
+    // server (see sync/reconcile.ts).
+    lastFullPassRequestAt?: number;
     lastFullSyncAt: number | undefined;
     lastSweepAt: number | undefined;
     nextStartIndex: number | undefined;

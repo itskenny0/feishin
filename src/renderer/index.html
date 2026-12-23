@@ -29,7 +29,8 @@
 
              Two important properties to preserve:
              1. The overlay is ONLY active until React has mounted into
-                #root. Once createRoot() flushes, the overlay closes and
+                #root. Once createRoot() flushes, the overlay closes (also
+                when it already shows something: the app did start) and
                 stops accepting new errors so a single later scrobble
                 failure (or any other post-boot rejection) doesn't slap a
                 red full-screen panel over a working app — that was the
@@ -40,6 +41,27 @@
         <div id="boot-error-overlay" style="display:none;position:fixed;inset:0;z-index:99999;padding:20px;background:#1a0000;color:#ff8a80;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:13px;line-height:1.45;overflow:auto;white-space:pre-wrap;word-break:break-word;cursor:pointer;"></div>
         <script>
             (function () {
+                // The native launch splash (Android, iOS) covers everything
+                // until it is told to hide. app.tsx does that on mount; this
+                // does it when the bundle fails or takes too long, so the
+                // app can never stay stuck on the splash. Capacitor injects
+                // the plugin before any page script, so the bundle is not
+                // needed. Hiding twice is harmless, and in a browser there
+                // is no plugin to call.
+                function hideSplash() {
+                    try {
+                        var plugins = window.Capacitor && window.Capacitor.Plugins;
+                        if (plugins && plugins.SplashScreen) {
+                            // A rejection must not reach onRejection below,
+                            // which calls this function again.
+                            Promise.resolve(plugins.SplashScreen.hide()).catch(function () {});
+                        }
+                    } catch (e) {
+                        /* nothing left to try */
+                    }
+                }
+                setTimeout(hideSplash, 10000);
+
                 var overlay = document.getElementById('boot-error-overlay');
                 var lines = [];
                 // Once React has mounted we stop intercepting events.
@@ -54,6 +76,7 @@
                         lines.join('\n\n') +
                         '\n\n— Tap anywhere to dismiss this overlay —';
                     overlay.style.display = 'block';
+                    hideSplash();
                 }
                 function hide() {
                     overlay.style.display = 'none';
@@ -80,7 +103,13 @@
                 window.addEventListener('error', onError, true);
                 window.addEventListener('unhandledrejection', onRejection);
 
-                // Poll for React mount. As soon as #root has a child node
+                // An element React rendered. The page source itself leaves
+                // whitespace, and in dev the module script, inside #root.
+                var isMounted = function () {
+                    return Boolean(document.querySelector('#root > :not(script)'));
+                };
+
+                // Poll for React mount. As soon as #root has an element
                 // we know createRoot has run and the rest of the app is
                 // the right place to surface errors (toasts, etc.). The
                 // overlay disables itself AND detaches the global listeners
@@ -88,29 +117,24 @@
                 // HMR re-runs this script repeatedly) and never trap
                 // reason strings that may include broker credentials.
                 var mountInterval = setInterval(function () {
-                    var root = document.getElementById('root');
-                    if (root && root.childNodes.length > 0) {
-                        // If the overlay is currently showing (a pre-mount
-                        // error happened), leave it visible so the user can
-                        // still read what went wrong — they can tap to
-                        // dismiss. We only stop *accepting new errors*.
-                        disabled = true;
+                    if (isMounted()) {
+                        hide();
                         window.removeEventListener('error', onError, true);
                         window.removeEventListener('unhandledrejection', onRejection);
                         clearInterval(mountInterval);
                     }
                 }, 100);
 
-                // If React hasn't mounted into #root after 5s, dump a
+                // If React hasn't mounted into #root after 30s, dump a
                 // diagnostic block so we know the bundle never reached
                 // createRoot(). The page is black until then anyway, so
                 // overwriting the empty root with the overlay is harmless.
+                // Slow phones can take well over 5s for a healthy boot.
                 setTimeout(function () {
-                    var root = document.getElementById('root');
-                    if (root && root.childNodes.length === 0) {
+                    if (!isMounted()) {
                         show(
                             'BOOT TIMEOUT',
-                            'React did not mount within 5 s.\n' +
+                            'React did not mount within 30 s.\n' +
                                 '  href:         ' + location.href + '\n' +
                                 '  origin:       ' + location.origin + '\n' +
                                 '  userAgent:    ' + navigator.userAgent + '\n' +
@@ -119,10 +143,43 @@
                                 '  serviceWorker:' + typeof navigator.serviceWorker,
                         );
                     }
-                }, 5000);
+                }, 30000);
             })();
         </script>
         <% } %>
+        <!-- Shown until the app's first commit, so a slow start does not look like a
+             black, frozen page. Transform only: it keeps turning while scripts
+             block the main thread. Fast starts never get to see it. -->
+        <style>
+            #boot-indicator {
+                position: fixed;
+                top: calc(50% - 16px);
+                left: calc(50% - 16px);
+                box-sizing: border-box;
+                width: 32px;
+                height: 32px;
+                border: 3px solid rgb(128 128 128 / 35%);
+                border-top-color: rgb(128 128 128);
+                border-radius: 50%;
+                opacity: 0;
+                animation:
+                    boot-turn 0.9s linear infinite,
+                    boot-show 0s 0.4s forwards;
+            }
+
+            @keyframes boot-turn {
+                to {
+                    transform: rotate(360deg);
+                }
+            }
+
+            @keyframes boot-show {
+                to {
+                    opacity: 1;
+                }
+            }
+        </style>
+        <div id="boot-indicator"></div>
         <div id="root">
             <script type="module" src="main.tsx"></script>
         </div>

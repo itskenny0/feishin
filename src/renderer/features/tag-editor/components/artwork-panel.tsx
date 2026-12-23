@@ -16,6 +16,7 @@ interface ArtworkPanelProps {
     onRemove: () => void;
     removeArtworkLabel: string;
     showRemoveButton: boolean;
+    uploadArtworkLabel: string;
 }
 
 export const ArtworkPanel = ({
@@ -28,6 +29,7 @@ export const ArtworkPanel = ({
     onRemove,
     removeArtworkLabel,
     showRemoveButton,
+    uploadArtworkLabel,
 }: ArtworkPanelProps) => (
     <Stack gap="md" pt="md">
         <DragDropZone
@@ -50,6 +52,7 @@ export const ArtworkPanel = ({
             )}
             <Group className={styles.iconControls} gap={4} wrap="nowrap">
                 <ActionIcon
+                    aria-label={uploadArtworkLabel}
                     icon="uploadImage"
                     iconProps={{ size: 'lg' }}
                     onClick={onBrowse}

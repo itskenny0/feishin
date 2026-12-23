@@ -1,13 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from '/@/renderer/api/query-keys';
-import { infiniteLoaderDataQueryKey } from '/@/renderer/components/item-list/helpers/item-list-infinite-loader';
-import {
-    DeletePlaylistArgs,
-    LibraryItem,
-    Playlist,
-    PlaylistListResponse,
-} from '/@/shared/types/domain-types';
+import { DeletePlaylistArgs, Playlist, PlaylistListResponse } from '/@/shared/types/domain-types';
 
 export interface PreviousQueryData {
     data: unknown;
@@ -67,52 +61,6 @@ export const applyDeletePlaylistOptimisticUpdates = (
 
                     return prev;
                 });
-            }
-        });
-    }
-
-    // Update infinite loader queries - remove the playlist from data array
-    const infiniteLoaderQueryKey = infiniteLoaderDataQueryKey(
-        variables.apiClientProps.serverId,
-        LibraryItem.PLAYLIST,
-    );
-
-    const infiniteLoaderQueries = queryClient.getQueriesData({
-        exact: false,
-        queryKey: infiniteLoaderQueryKey,
-    });
-
-    if (infiniteLoaderQueries.length) {
-        infiniteLoaderQueries.forEach(([queryKey, data]) => {
-            if (data) {
-                previousQueries.push({ data, queryKey });
-                queryClient.setQueryData(
-                    queryKey,
-                    (
-                        prev:
-                            | undefined
-                            | {
-                                  data: unknown[];
-                                  pagesLoaded: Record<string, boolean>;
-                              },
-                    ) => {
-                        if (prev && prev.data) {
-                            return {
-                                ...prev,
-                                data: prev.data.filter((item) => {
-                                    const playlistLike = item as null | undefined | { id?: string };
-                                    if (!playlistLike || !playlistLike.id) {
-                                        return true;
-                                    }
-
-                                    return playlistLike.id !== playlistId;
-                                }),
-                            };
-                        }
-
-                        return prev;
-                    },
-                );
             }
         });
     }

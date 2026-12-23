@@ -26,6 +26,7 @@ import {
     loadEntityRows,
     markRowCacheDirty,
     markRowsChangedFromPage,
+    patchCachedRow,
     resetRowCache,
 } from '/@/renderer/cache/local-cache';
 
@@ -86,6 +87,47 @@ describe('local-cache row layer', () => {
         await loadEntityRows<CachedAlbum>('albums', FAKE_DB, loader);
 
         expect(loader).toHaveBeenCalledTimes(2);
+    });
+
+    it('patches one row in place and drops only the sorted lists', async () => {
+        const loader = vi.fn(async () => [fakeRow('a'), fakeRow('b')]);
+        const compute = vi.fn(async () => ['sorted']);
+        const rows = await loadEntityRows<CachedAlbum>('albums', FAKE_DB, loader);
+        await getOrComputeSorted('albums', 'sig', compute);
+
+        const patched = { ...fakeRow('b'), SortName: 'patched' };
+        patchCachedRow('albums', patched);
+
+        expect(await loadEntityRows<CachedAlbum>('albums', FAKE_DB, loader)).toBe(rows);
+        expect(rows[1]).toBe(patched);
+        expect(loader).toHaveBeenCalledTimes(1);
+        await getOrComputeSorted('albums', 'sig', compute);
+        expect(compute).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not keep a load that a row patch overtook', async () => {
+        let finishLoad: (rows: CachedAlbum[]) => void = () => {};
+        const overtaken = loadEntityRows<CachedAlbum>(
+            'albums',
+            FAKE_DB,
+            () => new Promise((resolve) => (finishLoad = resolve)),
+        );
+        const patched = { ...fakeRow('a'), SortName: 'patched' };
+        patchCachedRow('albums', patched);
+        finishLoad([fakeRow('a')]);
+        await overtaken;
+
+        const rows = await loadEntityRows<CachedAlbum>('albums', FAKE_DB, async () => [patched]);
+        expect(rows).toEqual([patched]);
+    });
+
+    it("never answers from another server's rows", async () => {
+        const otherDb = {} as unknown as LibraryCacheDb;
+        await loadEntityRows<CachedAlbum>('albums', FAKE_DB, async () => [fakeRow('a')]);
+        const rows = await loadEntityRows<CachedAlbum>('albums', otherDb, async () => [
+            fakeRow('b'),
+        ]);
+        expect(rows.map((r) => r.Id)).toEqual(['b']);
     });
 
     it('leaves other entities intact when only one is marked dirty', async () => {

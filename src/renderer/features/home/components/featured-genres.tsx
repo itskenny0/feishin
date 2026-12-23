@@ -9,23 +9,28 @@ import { api } from '/@/renderer/api';
 import { queryKeys } from '/@/renderer/api/query-keys';
 import { cachedSwr, isCacheAvailableSync, readSnapshot, toCachedAlbumRow } from '/@/renderer/cache';
 import { useCachedItemImageUrl } from '/@/renderer/components/item-image/item-image';
-import { useFuzzyGenreIds } from '/@/renderer/features/genres/api/genres-api';
+import { expandFuzzyGenreIds, genresQueries } from '/@/renderer/features/genres/api/genres-api';
 import { useGenreListSuspenseQuery } from '/@/renderer/features/genres/queries/genres-queries';
 import { isCleanGenreName } from '/@/renderer/features/home/utils/genre-filter';
 import { useIsPlayerFetching, usePlayer } from '/@/renderer/features/player/context/player-context';
 import { PlayButton } from '/@/renderer/features/shared/components/play-button';
 import { useContainerQuery } from '/@/renderer/hooks';
+import { getNavigatorOnline } from '/@/renderer/lib/network-status';
 import { AppRoute } from '/@/renderer/router/routes';
 import { useCurrentServer, useCurrentServerId } from '/@/renderer/store';
 import { Button } from '/@/shared/components/button/button';
 import { Group } from '/@/shared/components/group/group';
 import { TextTitle } from '/@/shared/components/text-title/text-title';
+import { toast } from '/@/shared/components/toast/toast';
 import {
     Album,
     AlbumListSort,
     Genre,
     GenreListSort,
+    instanceOfCancellationError,
     LibraryItem,
+    Played,
+    ServerType,
     SongListSort,
     SortOrder,
 } from '/@/shared/types/domain-types';
@@ -128,6 +133,10 @@ export const FeaturedGenres = () => {
         });
     }, [visibleGenres]);
 
+    // No heading over an empty grid. The size observer attaches when the
+    // container mounts later.
+    if (randomGenres.length === 0) return null;
+
     return (
         <div className={styles.container} ref={ref}>
             {cq.isCalculated && (
@@ -206,48 +215,83 @@ const useGenreCoverAlbum = (genreId: string, serverId: string, enabled: boolean)
     });
 
 const GenrePlayButton = ({ genre }: { genre: Genre }) => {
+    const { t } = useTranslation();
     const queryClient = useQueryClient();
     const isPlayerFetching = useIsPlayerFetching();
     const player = usePlayer();
-    const serverId = useCurrentServerId();
-    // Expand to every genre whose name contains the clicked one so 'metal'
-    // also plays 'death metal', 'black metal', etc. Falls back to the
-    // single id when no matches.
-    const fuzzyIds = useFuzzyGenreIds(genre.id);
-
+    const server = useCurrentServer();
+    const serverId = server?.id;
+    const serverType = server?.type;
     const handlePlay = useCallback(async () => {
         if (!serverId) return;
 
         // getSongList accepts genreIds (plural array); getRandomSongList
         // only takes a single genre string, which would defeat the fuzzy
         // expansion. Sort RANDOM + a generous limit gives a comparable
-        // shuffled set. Wrap in try/catch so an offline tap doesn't throw
-        // out of the click handler - the queue just stays put. No snapshot
-        // fallback: the shared player-fetch key would replay the previously
-        // tapped genre's songs.
+        // shuffled set. Subsonic's genre listing ignores both the sort and
+        // every genre but the first, so it does use the random endpoint.
+        // No snapshot fallback: it would replay the previous random pick.
         try {
+            // Expand to every genre whose name contains the clicked one so
+            // 'metal' also plays 'death metal', 'black metal', etc. Read on
+            // tap: a per-tile query suspended the whole section on load.
+            const genres = await queryClient.ensureQueryData(
+                genresQueries.list({
+                    // Offline the query would pause; the cache can still answer.
+                    options: { networkMode: 'always' },
+                    query: {
+                        limit: -1,
+                        sortBy: GenreListSort.NAME,
+                        sortOrder: SortOrder.ASC,
+                        startIndex: 0,
+                    },
+                    serverId,
+                }),
+            );
+            const genreIds = expandFuzzyGenreIds(genres?.items, genre.id);
+
+            // Offline, play the downloaded songs of the genre instead.
+            if (!getNavigatorOnline()) {
+                await player.addToQueueByFetch(serverId, genreIds, LibraryItem.GENRE, Play.SHUFFLE);
+                return;
+            }
+
             const data = await queryClient.fetchQuery({
                 gcTime: 0,
                 queryFn: ({ signal }) =>
-                    api.controller.getSongList({
-                        apiClientProps: { serverId, signal },
-                        query: {
-                            genreIds: fuzzyIds,
-                            limit: 100,
-                            sortBy: SongListSort.RANDOM,
-                            sortOrder: SortOrder.DESC,
-                            startIndex: 0,
-                        },
-                    }),
-                queryKey: queryKeys.player.fetch(),
+                    serverType === ServerType.SUBSONIC
+                        ? api.controller.getRandomSongList({
+                              apiClientProps: { serverId, signal },
+                              query: {
+                                  genre: { id: genre.id, name: genre.name },
+                                  limit: 100,
+                                  played: Played.All,
+                              },
+                          })
+                        : api.controller.getSongList({
+                              apiClientProps: { serverId, signal },
+                              query: {
+                                  genreIds,
+                                  limit: 100,
+                                  sortBy: SongListSort.RANDOM,
+                                  sortOrder: SortOrder.DESC,
+                                  startIndex: 0,
+                              },
+                          }),
+                queryKey: queryKeys.player.fetch({ genreIds }),
                 staleTime: 0,
             });
 
             player.addToQueueByData(data?.items || [], Play.NOW);
         } catch (err) {
+            if (instanceOfCancellationError(err)) return;
             console.warn('[featured-genres] play failed', err);
+            toast.error({
+                message: (err as Error).message,
+                title: t('error.genericError'),
+            });
         }
-    }, [player, queryClient, serverId, fuzzyIds]);
+    }, [genre.id, genre.name, player, queryClient, serverId, serverType, t]);
 
     return (
         <span className={styles.playButtonWrapper}>

@@ -63,7 +63,7 @@ export const HomeAssistantSettings = () => {
                         description: t('setting.homeAssistant', {
                             context: 'description',
                             defaultValue:
-                                'Publish this player to Home Assistant over the same MQTT broker, using autodiscovery. A controllable device (play/pause, next/previous, volume, now-playing, artwork) appears automatically — no Home Assistant configuration required.',
+                                'Publish this player to Home Assistant over the same MQTT broker, using autodiscovery. A controllable device (play/pause, next/previous, volume, now-playing, artwork) appears automatically - no Home Assistant configuration required.',
                         }),
                         title: t('setting.homeAssistant', {
                             defaultValue: 'Expose to Home Assistant',
@@ -109,7 +109,7 @@ export const HomeAssistantSettings = () => {
                             defaultValue:
                                 'Optional: copy a media_player.template config (requires the HACS "media_player.template" component) to get a single native media-player card composed from the discovered entities.',
                         }),
-                        title: t('setting.homeAssistantCopySnippet', {
+                        title: t('setting.homeAssistantCopySnippetTitle', {
                             defaultValue: 'Native media-player card (optional)',
                         }),
                     },

@@ -3,6 +3,7 @@ import type { EntityType } from '../types';
 
 import { useCacheStore } from '../store';
 import { getCooldownUntil } from './rate-limit-cooldown';
+import { announcePrunedRows, pruneUnlistedRows, requestFullPass } from './reconcile';
 
 import { getIsOnline, subscribeIsOnline } from '/@/renderer/lib/network-status';
 
@@ -19,8 +20,15 @@ export interface RunSweepArgs<TItem> {
         limit: number,
         signal: AbortSignal,
     ) => Promise<{ items: TItem[]; total: number }>;
+    // False when another pass over the same entity still has to run before it
+    // counts as synced: the rows stay, `lastFullSyncAt` does not advance.
+    finalize?: boolean;
     itemDateMs?: (item: TItem) => number | undefined;
     pageSize?: number;
+    // Opt in to dropping rows the server no longer lists. `id` is the row's
+    // primary key; `entry` names the server-list entry and only has to be given
+    // when one id is listed more than once (artists: once per kind).
+    reconcile?: { entry?: (item: TItem) => string; id: (item: TItem) => string };
     writePage: (db: LibraryCacheDb, items: TItem[]) => Promise<void>;
 }
 
@@ -31,6 +39,15 @@ export interface SweepContext {
 }
 
 const DEFAULT_PAGE_SIZE = 500;
+
+/**
+ * `musicFolderId` for every sweep query. The cache always covers all folders:
+ * the API layer adds the user's selected folder to queries that have no
+ * `musicFolderId`, and a folder-scoped sweep would leave the other folders
+ * unsynced and prune their rows. An empty list counts as "already set" there
+ * and adds no filter to the request.
+ */
+export const ALL_MUSIC_FOLDERS: string[] = [];
 
 // Lock-yield granularity (perf fix #2). A 500-row `bulkPut` inside one rw
 // transaction holds the IndexedDB write lock for its whole duration, which
@@ -161,7 +178,7 @@ const jitteredRetryDelayMs = (attempt: number): number => {
  * that actually succeeded (`limitUsed`) so the caller can decide whether to
  * keep the reduced size for subsequent pages.
  */
-const fetchPageWithRetry = async <TItem>(
+export const fetchPageWithRetry = async <TItem>(
     fetchPage: (limit: number) => Promise<{ items: TItem[]; total: number }>,
     signal: AbortSignal,
     entity: EntityType,
@@ -204,13 +221,20 @@ const fetchPageWithRetry = async <TItem>(
     throw lastErr;
 };
 
-export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> => {
+/**
+ * Page through one server list into its cache table. Resolves true when the
+ * pass reached its end, false when it stopped early (abort, or a page that kept
+ * failing); the checkpoint then lets a later run resume.
+ */
+export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<boolean> => {
     const {
         ctx,
         deltaCutoffMs,
         fetchPage,
+        finalize = true,
         itemDateMs,
         pageSize = DEFAULT_PAGE_SIZE,
+        reconcile,
         writePage,
     } = args;
     const { db, entity, signal } = ctx;
@@ -304,6 +328,21 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
     const isDelta = deltaCutoffMs !== undefined && itemDateMs !== undefined;
     let startIndex = isDelta ? 0 : (existingMeta?.nextStartIndex ?? 0);
     let total: number | undefined = existingMeta?.totalCount;
+
+    // What this pass itself saw, for the prune at the end. Unlike `total`,
+    // `passTotal` never falls back to a number from an earlier sync.
+    const startedAtZero = startIndex === 0;
+    const seenIds = new Set<string>();
+    const seenEntries = new Set<string>();
+    let passTotal: number | undefined;
+    let passTotalChanged = false;
+    const entryOf = (item: TItem): string | undefined =>
+        reconcile?.entry?.(item) ?? reconcile?.id(item);
+    // Each later page of a full pass starts with the last entry of the one
+    // before it. Another entry in that spot means the list moved in between: a
+    // delete plus an add keeps the total, yet can push a row past the boundary.
+    let lastEntry: string | undefined;
+    let passShifted = false;
 
     const sweepStartedAt = Date.now();
     let itemsDone = isDelta ? 0 : startIndex;
@@ -438,14 +477,15 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
                 },
             });
         }
+        const fetchStart = lastEntry === undefined ? startIndex : startIndex - 1;
         let result: { items: TItem[]; total: number };
         let limitUsed = effectivePageSize;
         try {
             const fetched = await fetchPageWithRetry(
-                (limit) => fetchPage(startIndex, limit, signal),
+                (limit) => fetchPage(fetchStart, limit, signal),
                 signal,
                 entity,
-                startIndex,
+                fetchStart,
                 effectivePageSize,
             );
             result = fetched;
@@ -454,7 +494,7 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
             if ((err as Error)?.name === 'AbortError' || signal.aborted) {
                 console.info(`[cache] sweep:${entity} aborted during fetch`, { startIndex });
                 cleanup();
-                return;
+                return false;
             }
             // After bounded retries the page still failed — a persistent network
             // error OR an overloaded server (5xx). Preserve the checkpoint and
@@ -469,7 +509,7 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
                 { error: (err as Error)?.message, startIndex },
             );
             cleanup();
-            return;
+            return false;
         }
 
         if (signal.aborted) break;
@@ -506,7 +546,18 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
         // with a suppressed 0 — that would make `itemsDone >= total` true and
         // silently truncate the sweep. Page 1 (and any page that does report a
         // real total) updates it.
-        if (result.total > 0) total = result.total;
+        if (result.total > 0) {
+            total = result.total;
+            passTotal ??= result.total;
+            if (result.total !== passTotal) passTotalChanged = true;
+        }
+        if (
+            lastEntry !== undefined &&
+            (result.items.length === 0 || entryOf(result.items[0]) !== lastEntry)
+        ) {
+            passShifted = true;
+            console.warn(`[sync] sweep:${entity} server list moved between pages`, { startIndex });
+        }
         let pageItems = result.items;
 
         // Delta-sync short-circuit. The page is in newest-first order;
@@ -530,7 +581,8 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
             }
         }
 
-        itemsDone += pageItems.length;
+        const nextStart = Math.max(startIndex, fetchStart + pageItems.length);
+        itemsDone = nextStart;
         const elapsed = (Date.now() - sweepStartedAt) / 1000;
         const itemsPerSec = sweepItemsPerSec(itemsDone, resumeBaseline, elapsed);
 
@@ -631,10 +683,10 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
         // full sweep skip its first N rows, including any newly-added items
         // the delta hadn't reached yet. Keep the entity `full` instead so the
         // next run re-runs the delta with the same cutoff.
-        const nextStart = startIndex + pageItems.length;
         const metaRow = {
             EntityType: entity,
             hydrationState: isDelta ? ('full' as const) : ('partial' as const),
+            lastFullPassRequestAt: existingMeta?.lastFullPassRequestAt,
             lastFullSyncAt: existingMeta?.lastFullSyncAt,
             lastSweepAt: pageStartedAt,
             nextStartIndex: isDelta ? 0 : nextStart,
@@ -689,7 +741,7 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
             if ((err as Error)?.name === 'AbortError' || signal.aborted) {
                 console.info(`[cache] sweep:${entity} aborted during write`, { startIndex });
                 cleanup();
-                return;
+                return false;
             }
             console.warn(`[cache] sweep:${entity} page transaction failed`, {
                 error: (err as Error)?.message,
@@ -698,17 +750,18 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
             cleanup();
             throw err;
         }
+        // A cancel during the write already cleared the progress state (or a
+        // newer run owns it); publishing now would leave "Syncing" up for good.
+        if (signal.aborted) break;
 
-        // Live entity-count + hydration-state update so the dashboard
-        // shows real numbers as the sweep progresses, not "0 none"
-        // until the very last page lands. In delta mode we DON'T
-        // overwrite the count with `itemsDone` (which is only the
-        // newly-fetched delta) — the entity already has rows from
-        // previous full syncs, and clobbering the count to the small
-        // delta number would make the dashboard appear to lose data.
-        if (!isDelta) {
-            actions.setEntityCount(entity, itemsDone);
+        if (reconcile && !isDelta) {
+            for (const item of pageItems) {
+                seenIds.add(reconcile.id(item));
+                lastEntry = entryOf(item)!;
+                seenEntries.add(lastEntry);
+            }
         }
+
         actions.setHydrationState(entity, 'partial');
 
         // Recompute cache completeness after this page's rows committed (one
@@ -719,6 +772,10 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
             .table(entity)
             .count()
             .catch(() => cachedDone);
+        if (signal.aborted) break;
+        // The row count, not `itemsDone`: a re-sync starts over at 0 while every
+        // row is still there, and unfiltered lists size themselves on this.
+        actions.setEntityCount(entity, cachedDone);
 
         const updatedPageTotal = total !== undefined ? Math.ceil(total / pageSize) : undefined;
         actions.setSweep({
@@ -732,6 +789,7 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
                 pageIndex,
                 pageTotal: updatedPageTotal,
                 phase: 'processing',
+                rowsWritten: itemsDone - resumeBaseline,
                 startedAt: sweepStartedAt,
                 total,
             },
@@ -762,39 +820,93 @@ export const runSweep = async <TItem>(args: RunSweepArgs<TItem>): Promise<void> 
     if (signal.aborted) {
         console.info(`[cache] sweep:${entity} aborted`, { itemsDone, startIndex });
         cleanup();
-        return;
+        return false;
     }
 
-    // Mark as fully hydrated.
+    // Prune only on proof of a complete listing: a full pass that began at the
+    // first item, with a list and total that held still and as many distinct
+    // entries as the server claims. Any other pass may have missed a row, and a
+    // newest-first delta would never bring a wrongly deleted one back.
+    let pruned = 0;
+    if (
+        reconcile &&
+        !isDelta &&
+        startedAtZero &&
+        passTotal !== undefined &&
+        !passTotalChanged &&
+        !passShifted &&
+        seenEntries.size >= passTotal
+    ) {
+        try {
+            pruned = await pruneUnlistedRows({
+                // Some sweeps only get a total with page 1, so ask again.
+                confirm: async () =>
+                    pageIndex === 1 || (await fetchPage(0, 1, signal)).total === passTotal,
+                db,
+                entity,
+                passStartedAt: sweepStartedAt,
+                seenIds,
+                signal,
+            });
+        } catch (err) {
+            // Rows that should be gone stay until the next full pass.
+            console.warn(`[cache] sweep:${entity} prune failed`, err);
+        }
+        if (signal.aborted) {
+            cleanup();
+            return false;
+        }
+    }
+
     const now = Date.now();
     console.info(`[cache] sweep:${entity} done`, {
         delta: isDelta,
         durationMs: now - sweepStartedAt,
         itemsDone,
     });
+    if (!finalize) {
+        // Clear the state like between entities: whoever drops in-memory rows
+        // when a pass ends has to see how many rows this one wrote.
+        actions.setSweep(undefined);
+        cleanup();
+        return true;
+    }
+
+    // Mark as fully hydrated. The next delta's cutoff is when this pass BEGAN,
+    // so an item added while it ran is not skipped.
     await db.syncMeta.put({
         EntityType: entity,
         hydrationState: 'full',
-        lastFullSyncAt: now,
+        lastFullPassRequestAt: existingMeta?.lastFullPassRequestAt,
+        lastFullSyncAt: sweepStartedAt,
         lastSweepAt: now,
         nextStartIndex: 0,
         pausedUntil: undefined,
         totalCount: total,
     });
 
-    // In delta mode, recount from Dexie so the dashboard shows the
-    // TRUE row count (existing + delta), not just the delta size.
-    if (isDelta) {
-        try {
-            const realCount = await db.table(entity).count();
-            actions.setEntityCount(entity, realCount);
-        } catch (err) {
-            console.warn(`[cache] sweep:${entity} post-count failed`, err);
+    try {
+        const cached = await db.table(entity).count();
+        if (!signal.aborted) actions.setEntityCount(entity, cached);
+        const outOfStep = reconcile && isDelta && passTotal !== undefined && cached !== passTotal;
+        if (passShifted || outOfStep) {
+            await requestFullPass(db, entity, passShifted || cached < (passTotal ?? 0), {
+                cached,
+                server: passTotal,
+            });
         }
-    } else {
-        actions.setEntityCount(entity, itemsDone);
+    } catch (err) {
+        console.warn(`[cache] sweep:${entity} post-count failed`, err);
+    }
+    // The states in the store may describe another server by now.
+    if (signal.aborted) {
+        cleanup();
+        return false;
     }
     actions.setHydrationState(entity, 'full');
     actions.setSweep(undefined);
+    // After setSweep, which drops the rows held in memory.
+    if (pruned > 0) announcePrunedRows(entity);
     cleanup();
+    return true;
 };

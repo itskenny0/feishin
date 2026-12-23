@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     deletedFor: [] as string[],
     order: [] as string[],
     prepareExplicitRefresh: vi.fn(),
+    written: [] as string[],
 }));
 
 vi.mock('/@/renderer/api', () => ({
@@ -29,7 +30,12 @@ vi.mock('/@/renderer/api', () => ({
         },
     },
 }));
-vi.mock('/@/renderer/api/controller', () => ({ controller: {} }));
+vi.mock('/@/renderer/api/controller', () => ({
+    controller: { getPlaylistDetail: async () => ({ id: 'playlist-1', name: 'Renamed' }) },
+}));
+vi.mock('/@/renderer/components/item-list/helpers/item-list-infinite-loader', () => ({
+    clearInfiniteListMaps: vi.fn(),
+}));
 vi.mock('/@/renderer/cache', () => ({
     getActiveCacheDb: () => ({
         playlistSongs: {
@@ -43,7 +49,18 @@ vi.mock('/@/renderer/cache', () => ({
             }),
         },
     }),
+    markSearchDirty: vi.fn(),
     prepareExplicitRefresh: mocks.prepareExplicitRefresh,
+    toCachedPlaylistRow: (playlist: unknown) => ({ Payload: playlist }),
+}));
+vi.mock('/@/renderer/cache/db', () => ({
+    getActiveCacheDbFor: () => ({
+        playlists: {
+            put: async (row: { Payload: { name: string } }) => {
+                mocks.written.push(row.Payload.name);
+            },
+        },
+    }),
 }));
 vi.mock('/@/renderer/store', () => ({ useCurrentServerId: () => 'server-1' }));
 vi.mock('/@/renderer/features/playlists/hooks/use-recent-playlists', () => ({
@@ -62,6 +79,7 @@ const idsKey = queryKeys.playlists.songListIds('server-1', 'playlist-1');
 const setup = () => {
     mocks.deletedFor.length = 0;
     mocks.order.length = 0;
+    mocks.written.length = 0;
     mocks.prepareExplicitRefresh.mockClear();
     const queryClient = new QueryClient({
         defaultOptions: { queries: { staleTime: 1000 * 60 * 5 } },
@@ -82,6 +100,8 @@ const expectCacheDroppedFirst = () => {
     expect(mocks.deletedFor).toEqual(['playlist-1']);
     expect(mocks.prepareExplicitRefresh).toHaveBeenCalledWith('playlists');
     expect(mocks.order[0]).toBe('drop');
+    // The server's copy is written back, so the edit survives a restart.
+    expect(mocks.written).toEqual(['Renamed']);
 };
 
 describe('playlist track mutations', () => {

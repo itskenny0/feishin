@@ -18,10 +18,10 @@ describe('autoDjGenreIdsForSongGenre', () => {
         ).toEqual(['jf-id']);
     });
 
-    it('uses the genre name for Navidrome', () => {
+    it('uses the genre id for Navidrome', () => {
         expect(
             autoDjGenreIdsForSongGenre(genre({ id: 'nd-id', name: 'Jazz' }), ServerType.NAVIDROME),
-        ).toEqual(['Jazz']);
+        ).toEqual(['nd-id']);
     });
 
     it('uses the genre name for Subsonic', () => {

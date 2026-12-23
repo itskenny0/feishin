@@ -1,4 +1,4 @@
-.container {
+.analyzer-container {
     position: relative;
     z-index: 50;
     width: 100%;
@@ -39,7 +39,7 @@
     transition: opacity 0.2s ease-in-out;
 }
 
-.container:hover .icon-group > * {
+.analyzer-container:hover .icon-group > * {
     opacity: 1;
 }
 

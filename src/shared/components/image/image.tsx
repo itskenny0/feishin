@@ -115,9 +115,12 @@ export function BaseImage({
         rawImageRequest?.cacheItemId &&
         hasSharedThumbnailUrl(rawImageRequest.cacheItemId, rawImageRequest.variant),
     );
-    const [debouncedImageRequest] = useDebouncedValue(rawImageRequest, 100, {
-        waitForInitial: true,
-    });
+    // Undefined when unused, or the timer re-renders every cover for nothing.
+    const [debouncedImageRequest] = useDebouncedValue(
+        enableDebounce ? rawImageRequest : undefined,
+        100,
+        { waitForInitial: true },
+    );
     const effectiveImageRequest =
         isInSessionCache || isPeekable || !enableDebounce ? rawImageRequest : debouncedImageRequest;
 

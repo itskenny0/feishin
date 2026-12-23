@@ -1,4 +1,3 @@
-import { useMediaQuery } from '@mantine/hooks';
 import clsx from 'clsx';
 import { motion } from 'motion/react';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
@@ -12,7 +11,11 @@ import { ExpandedListItem } from '/@/renderer/components/item-list/expanded-list
 import { useSidebarPanels } from '/@/renderer/features/now-playing/components/sidebar-play-queue';
 import { RouteSkeleton } from '/@/renderer/features/shared/components/route-skeleton';
 import { ScrollToTopButton } from '/@/renderer/features/shared/components/scroll-to-top-button';
-import { useIsTabletRange } from '/@/renderer/hooks/use-breakpoint';
+import {
+    useIsBigTablet,
+    useIsTabletRange,
+    useIsTabletShell,
+} from '/@/renderer/hooks/use-breakpoint';
 import { FullScreenOverlay } from '/@/renderer/layouts/default-layout/full-screen-overlay';
 import { FullScreenVisualizerOverlay } from '/@/renderer/layouts/default-layout/full-screen-visualizer-overlay';
 import { LeftSidebar } from '/@/renderer/layouts/default-layout/left-sidebar';
@@ -26,16 +29,6 @@ import {
     useSideQueueType,
 } from '/@/renderer/store';
 import { constrainRightSidebarWidth, constrainSidebarWidth } from '/@/renderer/utils';
-
-/*
- * Force-collapse band for the desktop shell — the whole 768–1199px tablet
- * tier. See left-sidebar.tsx for the rationale (kept in sync there). This is
- * wider than `useIsTabletRange` (768–834) on purpose: the queue-sidebar
- * suppression + tablet-shell class below intentionally stay at 768–834,
- * because 835–1280 already floats the queue as an overlay and clamps the
- * sidebar to 240px in CSS. Only the left-rail force-collapse widens.
- */
-const TABLET_SHELL_QUERY = '(min-width: 768px) and (max-width: 1199px)';
 
 const MINIMUM_SIDEBAR_WIDTH = 300;
 
@@ -75,13 +68,16 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
      * when the viewport leaves the tablet tier the user's original desktop
      * preferences come back without a side-effect on mount.
      */
-    const isTabletShell = useMediaQuery(TABLET_SHELL_QUERY);
+    const isTabletShell = useIsTabletShell();
     const isTabletRange = useIsTabletRange();
     const collapsed = isTabletShell ? true : storedCollapsed;
     const rightExpanded = isTabletRange ? false : storedRightExpanded;
     const { setSideBar } = useAppStoreActions();
     const sideQueueType = useSideQueueType();
     const sideQueueLayout = useSideQueueLayout();
+    // Keep in sync with RightSidebar: at 835-1280px the queue is an overlay on the right
+    const isBigTablet = useIsBigTablet();
+    const isVerticalLayout = !isBigTablet && sideQueueLayout === 'vertical';
     // Keep in sync with RightSidebar: hide the grid column when no sidebar panels are visible
     const sidebarPanels = useSidebarPanels();
     const rightSidebarVisible =
@@ -170,7 +166,7 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
             setIsResizing(false);
             wasCollapsedDuringDragRef.current = false;
         } else if (isResizingRight && mainContentRef.current) {
-            if (sideQueueLayout === 'vertical') {
+            if (isVerticalLayout) {
                 const finalHeight =
                     mainContentRef.current.style.getPropertyValue('--right-sidebar-height');
                 if (finalHeight) {
@@ -185,7 +181,7 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
             }
             setIsResizingRight(false);
         }
-    }, [isResizing, isResizingRight, setSideBar, sideQueueLayout]);
+    }, [isResizing, isResizingRight, isVerticalLayout, setSideBar]);
 
     const resize = useCallback(
         (mouseMoveEvent: any) => {
@@ -209,7 +205,7 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
                     mainContentRef.current.style.setProperty('--sidebar-width', constrainedWidth);
                 }
             } else if (isResizingRight) {
-                if (sideQueueLayout === 'vertical') {
+                if (isVerticalLayout) {
                     const initialHeight = Number(initialRightHeightRef.current.split('px')[0]);
                     const initialMouseY = initialMouseYRef.current;
                     const deltaY = mouseMoveEvent.clientY - initialMouseY;
@@ -232,7 +228,7 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
                 }
             }
         },
-        [isResizing, isResizingRight, setSideBar, sideQueueLayout],
+        [isResizing, isResizingRight, isVerticalLayout, setSideBar],
     );
 
     useEffect(() => {
@@ -265,7 +261,7 @@ export const MainContent = ({ shell }: { shell?: boolean }) => {
                 [styles.sidebarCollapsed]: collapsed,
                 [styles.sidebarExpanded]: !collapsed,
                 [styles.tabletShell]: isTabletRange,
-                [styles.verticalLayout]: rightSidebarVisible && sideQueueLayout === 'vertical',
+                [styles.verticalLayout]: rightSidebarVisible && isVerticalLayout,
             })}
             id="main-content"
             ref={mainContentRef}

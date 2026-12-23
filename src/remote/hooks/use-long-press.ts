@@ -5,6 +5,7 @@ interface UseLongPressHandlers {
     onContextMenu: (event: React.MouseEvent) => void;
     onPointerCancel: () => void;
     onPointerDown: (event: React.PointerEvent) => void;
+    onPointerDownCapture: () => void;
     onPointerMove: (event: React.PointerEvent) => void;
     onPointerUp: () => void;
 }
@@ -30,6 +31,8 @@ export function useLongPress({
     const timerRef = useRef<null | number>(null);
     const releaseTimerRef = useRef<null | number>(null);
     const firedRef = useRef(false);
+    // Whether a click ending the current press is a tap on the row.
+    const tapRef = useRef(true);
     const startPosRef = useRef<null | { x: number; y: number }>(null);
 
     // `user-select: none` (remote-reset.css) should already stop this, but
@@ -72,11 +75,18 @@ export function useLongPress({
 
     useEffect(() => clear, [clear]);
 
+    // Capture runs before a child can stop pointerdown, so a press that starts
+    // on one (the queue drag handle) never counts, wherever it is released.
+    const onPointerDownCapture = useCallback(() => {
+        tapRef.current = false;
+    }, []);
+
     const onPointerDown = useCallback(
         (event: React.PointerEvent) => {
             if (event.pointerType === 'mouse' && event.button !== 0) return;
 
             firedRef.current = false;
+            tapRef.current = true;
             startPosRef.current = { x: event.clientX, y: event.clientY };
             clear();
             window.getSelection()?.removeAllRanges();
@@ -111,6 +121,7 @@ export function useLongPress({
             const dy = event.clientY - start.y;
 
             if (Math.hypot(dx, dy) > moveThreshold) {
+                tapRef.current = false;
                 clear();
             }
         },
@@ -145,6 +156,9 @@ export function useLongPress({
                 return;
             }
 
+            // A mouse swipe or drag still ends in a click on the row.
+            if (!tapRef.current) return;
+
             onClick?.();
         },
         [onClick],
@@ -166,6 +180,7 @@ export function useLongPress({
         onContextMenu,
         onPointerCancel: onPointerUp,
         onPointerDown,
+        onPointerDownCapture,
         onPointerMove,
         onPointerUp,
     };

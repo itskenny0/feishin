@@ -49,6 +49,7 @@ vi.mock('/@/renderer/components/item-image/item-image', () => ({
 vi.mock('/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source', () => ({
     useActiveNextItem: () => undefined,
     useActiveNowPlayingItem: () => undefined,
+    useRemoteQueueBounds: () => ({ hasNext: false, hasPrevious: false }),
 }));
 vi.mock('/@/renderer/features/jellyfin-remote-target/store/remote-target-store', () => ({
     useRemoteTargetStore: (selector: (s: unknown) => unknown) =>

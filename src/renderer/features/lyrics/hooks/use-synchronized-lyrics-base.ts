@@ -8,6 +8,8 @@ import {
     resumeLyricsAutoscroll,
     shouldSkipLyricsScrollEvent,
 } from '/@/renderer/features/lyrics/hooks/lyrics-animation-engine';
+import { isLyricsClockRemote } from '/@/renderer/features/lyrics/hooks/lyrics-clock';
+import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import {
     useLyricsDisplaySettings,
     useLyricsSettings,
@@ -30,6 +32,7 @@ export const useSynchronizedLyricsBase = (settingsKey = 'default', offsetMs?: nu
     const lyricsSettings = useLyricsSettings();
     const displaySettings = useLyricsDisplaySettings(settingsKey);
     const { mediaSeekToTimestamp } = usePlayerActions();
+    const player = usePlayer();
 
     const settings = useMemo(
         () => ({
@@ -65,6 +68,12 @@ export const useSynchronizedLyricsBase = (settingsKey = 'default', offsetMs?: nu
 
     const handleSeek = useCallback(
         (time: number) => {
+            // The context seek sends to the Connect target; mpv and the store are local.
+            if (isLyricsClockRemote()) {
+                player.mediaSeekToTimestamp(time);
+                return;
+            }
+
             if (playbackType === PlayerType.LOCAL && mpvPlayer) {
                 mpvPlayer.seekTo(time);
             } else {
@@ -72,7 +81,7 @@ export const useSynchronizedLyricsBase = (settingsKey = 'default', offsetMs?: nu
                 mediaSeekToTimestamp(time);
             }
         },
-        [mediaSeekToTimestamp, playbackType],
+        [mediaSeekToTimestamp, playbackType, player],
     );
 
     const handleLineClick = useCallback(
@@ -155,13 +164,11 @@ export const useSynchronizedLyricsBase = (settingsKey = 'default', offsetMs?: nu
     );
 
     const hideScrollbar = useCallback(() => {
-        const doc = document.getElementById(LYRICS_SCROLL_CONTAINER_ID) as HTMLElement;
-        doc?.classList.add('hide-scrollbar');
+        containerRef.current?.classList.add('hide-scrollbar');
     }, []);
 
     const showScrollbar = useCallback(() => {
-        const doc = document.getElementById(LYRICS_SCROLL_CONTAINER_ID) as HTMLElement;
-        doc?.classList.remove('hide-scrollbar');
+        containerRef.current?.classList.remove('hide-scrollbar');
     }, []);
 
     useEffect(() => {

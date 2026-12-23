@@ -7,6 +7,7 @@ import {
     ReactNode,
     Suspense,
     useCallback,
+    useEffect,
     useLayoutEffect,
     useMemo,
     useRef,
@@ -29,6 +30,7 @@ import {
 
 import styles from './settings-layout.module.css';
 
+import { useSettingSearchStore } from '/@/renderer/features/settings/store/search.store';
 import { isTouchOnly, SETTINGS_SUBPAGES, SubpageDef } from '/@/renderer/features/settings/subpages';
 import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import { useCurrentServer } from '/@/renderer/store/auth.store';
@@ -204,6 +206,9 @@ export const SettingsLayout = () => {
     useLayoutEffect(() => {
         if (isMobile) {
             setSettings({ tab: '', tabSubpage: '' });
+        } else if (!useSettingsStore.getState().tab) {
+            // Left empty by the mobile shell; desktop always shows a category
+            setSettings({ tab: 'general' });
         }
     }, [isMobile, setSettings]);
 
@@ -229,10 +234,17 @@ export const SettingsLayout = () => {
         }
     }, [allSubpagesForTab, currentSubpage, isMobile, setSettings]);
 
-    // Global subpage search: matches label + description across every visible
-    // category, so "replay" lands on Playback → ReplayGain without knowing
-    // the taxonomy. Selecting a hit jumps both drill-down levels at once.
+    // Global subpage search: matches label, description and option titles across
+    // every visible category, so "replay" lands on Playback → ReplayGain without
+    // knowing the taxonomy. Selecting a hit jumps both drill-down levels at once.
     const trimmedQuery = query.trim().toLocaleLowerCase();
+
+    // Desktop keeps the open page beside the search box: filter its rows too.
+    const setSearch = useSettingSearchStore((state) => state.setSearch);
+    useEffect(() => {
+        setSearch(isMobile ? '' : trimmedQuery);
+        return () => setSearch('');
+    }, [isMobile, setSearch, trimmedQuery]);
     const searchHits: SearchHit[] = useMemo(() => {
         if (!trimmedQuery) return [];
         const hits: SearchHit[] = [];
@@ -241,7 +253,9 @@ export const SettingsLayout = () => {
                 (s) => (!s.visible || s.visible(server)) && !s.parent,
             );
             for (const subpage of subpages) {
-                const haystack = `${subpage.label(t)} ${subpage.description?.(t) ?? ''} ${category.label(t)}`;
+                const options =
+                    subpage.keywords?.().map((key) => t(key, { ReplayGain: 'ReplayGain' })) ?? [];
+                const haystack = `${subpage.label(t)} ${subpage.description?.(t) ?? ''} ${category.label(t)} ${options.join(' ')}`;
                 if (haystack.toLocaleLowerCase().includes(trimmedQuery)) {
                     hits.push({ category, subpage });
                 }

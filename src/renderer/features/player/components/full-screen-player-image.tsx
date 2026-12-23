@@ -150,6 +150,7 @@ export const FullScreenPlayerImage = () => {
         currentImageUrl,
         nextExplicit: nextSong?.explicitStatus === ExplicitStatus.EXPLICIT,
         nextImageUrl,
+        nextSongKey: nextSong?._uniqueId,
         paused: isRadioActive,
         songKey,
     });

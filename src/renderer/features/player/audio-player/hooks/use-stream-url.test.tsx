@@ -222,6 +222,48 @@ describe('useSongUrl playback substitution', () => {
         expect(mocks.getStreamUrl).not.toHaveBeenCalled();
     });
 
+    it('on native platforms, preloads a file-backed next track and keeps its URL on promotion', async () => {
+        __setSingleBlobSlotOnlyForTests(true);
+        mocks.songAvailable.value = true;
+        mocks.mediaGet.mockResolvedValue({ ByteSize: 1, Path: '/sd/srv_s1', SongId: 's1' });
+
+        const { rerender, result } = renderHook(
+            ({ current }) => useSongUrl(SONG, current, TRANSCODE),
+            { initialProps: { current: false }, wrapper },
+        );
+        await waitFor(() => expect(result.current).toBe('cap:///sd/srv_s1'));
+
+        rerender({ current: true });
+        expect(result.current).toBe('cap:///sd/srv_s1');
+        await new Promise((r) => setTimeout(r, 30));
+        expect(result.current).toBe('cap:///sd/srv_s1');
+        expect(mocks.mediaGet).toHaveBeenCalledTimes(1);
+        expect(mocks.getStreamUrl).not.toHaveBeenCalled();
+    });
+
+    it('on native platforms, moves the blob with the current slot', async () => {
+        __setSingleBlobSlotOnlyForTests(true);
+        mocks.songAvailable.value = true;
+        mocks.mediaGet.mockResolvedValue({ Blob: new Blob(['x']), ByteSize: 1, SongId: 's1' });
+
+        const { rerender, result } = renderHook(
+            ({ current }) => useSongUrl(SONG, current, TRANSCODE),
+            { initialProps: { current: true }, wrapper },
+        );
+        await waitFor(() => expect(result.current).toBe('blob:fake-object-url'));
+
+        // Dropped in the same render, before the other slot can mint its blob.
+        rerender({ current: false });
+        expect(result.current).toBeUndefined();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(result.current).toBeUndefined();
+
+        rerender({ current: true });
+        await waitFor(() => expect(result.current).toBe('blob:fake-object-url'));
+        expect(global.URL.createObjectURL).toHaveBeenCalledTimes(2);
+        expect(mocks.getStreamUrl).not.toHaveBeenCalled();
+    });
+
     it('off native platforms, the preload slot still substitutes (gapless offline)', async () => {
         mocks.songAvailable.value = true;
         mocks.mediaGet.mockResolvedValue({ Blob: new Blob(['x']), ByteSize: 1, SongId: 's1' });

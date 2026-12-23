@@ -1,4 +1,5 @@
 import { closeAllModals, openConfirmModal } from '@mantine/modals';
+import clsx from 'clsx';
 import { AnimatePresence } from 'motion/react';
 import { CSSProperties, memo, ReactNode, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +8,7 @@ import styles from './library-header-bar.module.css';
 
 import { useOfflineTargetStatus } from '/@/renderer/cache';
 import {
+    LIST_SOURCE_FETCH_LIMIT,
     OfflineDownloadEntity,
     useOfflineDownload,
 } from '/@/renderer/features/context-menu/hooks/use-offline-download';
@@ -18,6 +20,7 @@ import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Badge, BadgeProps } from '/@/shared/components/badge/badge';
 import { Spinner } from '/@/shared/components/spinner/spinner';
 import { TextTitle } from '/@/shared/components/text-title/text-title';
+import { toast } from '/@/shared/components/toast/toast';
 import { LibraryItem, Song } from '/@/shared/types/domain-types';
 import { Play } from '/@/shared/types/types';
 
@@ -66,6 +69,9 @@ const HeaderPlayButton = ({
 
     const handlePlay = useCallback(
         (playType: Play) => {
+            // First: playing may open a confirmation, which must stay open.
+            closeAllModals();
+
             if (listQuery) {
                 player.addToQueueByListQuery(serverId, listQuery, itemType, playType);
             } else if (ids) {
@@ -73,8 +79,6 @@ const HeaderPlayButton = ({
             } else if (songs) {
                 player.addToQueueByData(songs, playType);
             }
-
-            closeAllModals();
         },
         [listQuery, ids, songs, player, serverId, itemType],
     );
@@ -161,19 +165,30 @@ const OfflineHeaderButton = ({ source }: OfflineButtonProps) => {
 
         const count = source.itemCount;
         const start = async () => {
-            const entities = await source.getEntities();
-            if (entities.length === 0) return;
-            await download(entities);
+            try {
+                const entities = await source.getEntities();
+                if (entities.length === 0) return;
+                await download(entities);
+            } catch (err) {
+                console.warn('[offline-media] listing items to download failed', { err });
+                toast.error({ message: (err as Error).message ?? String(err) });
+            }
         };
 
         if (count !== undefined && count > OFFLINE_LIST_CONFIRM_THRESHOLD) {
             openConfirmModal({
                 centered: true,
-                children: t('page.contextMenu.offlineDownloadConfirmBody', {
-                    count,
-                    defaultValue:
-                        'Download {{count}} items for offline playback? This may use significant storage.',
-                }),
+                children:
+                    count > LIST_SOURCE_FETCH_LIMIT
+                        ? t('page.contextMenu.offlineDownloadConfirmBodyCapped', {
+                              limit: LIST_SOURCE_FETCH_LIMIT,
+                              total: count,
+                          })
+                        : t('page.contextMenu.offlineDownloadConfirmBody', {
+                              count,
+                              defaultValue:
+                                  'Download {{count}} items for offline playback? This may use significant storage.',
+                          }),
                 labels: {
                     cancel: t('common.cancel', { defaultValue: 'Cancel' }),
                     confirm: t('page.contextMenu.downloadForOffline', {
@@ -227,7 +242,11 @@ interface HeaderBadgeProps extends BadgeProps {
 }
 
 const HeaderBadge = ({ children, isLoading, ...props }: HeaderBadgeProps) => {
-    return <Badge {...props}>{isLoading ? <Spinner container size="sm" /> : children}</Badge>;
+    return (
+        <Badge {...props} className={clsx(styles.badge, props.className)}>
+            {isLoading ? <Spinner container size="sm" /> : children}
+        </Badge>
+    );
 };
 
 export const LibraryHeaderBar = Object.assign(memo(LibraryHeaderBarComponent), {

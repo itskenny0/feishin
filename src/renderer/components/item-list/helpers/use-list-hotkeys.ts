@@ -12,6 +12,8 @@ import { useHotkeySettings, usePlayButtonBehavior } from '/@/renderer/store';
 import { LibraryItem } from '/@/shared/types/domain-types';
 import { Play } from '/@/shared/types/types';
 
+const LIST_HOTKEY_OPTIONS = { preventDefault: false };
+
 export const useListHotkeys = ({
     controls,
     focusContainerRef,
@@ -44,6 +46,15 @@ export const useListHotkeys = ({
         return focusedRef.current;
     };
 
+    // These listen on the whole document, so the default action (Enter on a
+    // focused button or link, Ctrl+A on page text) is only cancelled once the
+    // list is known to have focus.
+    const whenListFocused = (action: () => void) => (event: KeyboardEvent) => {
+        if (!isListFocused()) return;
+        event.preventDefault();
+        action();
+    };
+
     // Helper to check if item has required properties
     const hasRequiredStateItemProperties = (
         item: unknown,
@@ -63,21 +74,19 @@ export const useListHotkeys = ({
     useHotkeys([
         [
             'mod+a',
-            () => {
-                if (!isListFocused()) return;
-
+            whenListFocused(() => {
                 const state = internalStateRef.current;
                 if (state.isAllSelected()) {
                     state.deselectAll();
                 } else {
                     state.selectAll();
                 }
-            },
+            }),
+            LIST_HOTKEY_OPTIONS,
         ],
         [
             bindings.listPlayDefault.hotkey,
-            () => {
-                if (!isListFocused()) return;
+            whenListFocused(() => {
                 // Play the FULL selection (every selected row), matching the
                 // context-menu play path. `onPlaySelected` reads
                 // internalState.getSelected() itself and guards empty selection.
@@ -88,12 +97,12 @@ export const useListHotkeys = ({
                     itemType,
                     playType: playButtonBehavior,
                 });
-            },
+            }),
+            LIST_HOTKEY_OPTIONS,
         ],
         [
             bindings.listPlayNow.hotkey,
-            () => {
-                if (!isListFocused()) return;
+            whenListFocused(() => {
                 controls.onPlaySelected?.({
                     event: null,
                     internalState,
@@ -101,12 +110,12 @@ export const useListHotkeys = ({
                     itemType,
                     playType: Play.NOW,
                 });
-            },
+            }),
+            LIST_HOTKEY_OPTIONS,
         ],
         [
             bindings.listPlayNext.hotkey,
-            () => {
-                if (!isListFocused()) return;
+            whenListFocused(() => {
                 controls.onPlaySelected?.({
                     event: null,
                     internalState,
@@ -114,12 +123,12 @@ export const useListHotkeys = ({
                     itemType,
                     playType: Play.NEXT,
                 });
-            },
+            }),
+            LIST_HOTKEY_OPTIONS,
         ],
         [
             bindings.listPlayLast.hotkey,
-            () => {
-                if (!isListFocused()) return;
+            whenListFocused(() => {
                 controls.onPlaySelected?.({
                     event: null,
                     internalState,
@@ -127,12 +136,12 @@ export const useListHotkeys = ({
                     itemType,
                     playType: Play.LAST,
                 });
-            },
+            }),
+            LIST_HOTKEY_OPTIONS,
         ],
         [
             bindings.listNavigateToPage.hotkey,
-            () => {
-                if (!isListFocused()) return;
+            whenListFocused(() => {
                 const selected = internalState.getSelected();
                 const validSelected = selected.filter(hasRequiredStateItemProperties);
                 if (validSelected.length === 0) return;
@@ -142,14 +151,15 @@ export const useListHotkeys = ({
                 if (path) {
                     navigate(path, { state: { item } });
                 }
-            },
+            }),
+            LIST_HOTKEY_OPTIONS,
         ],
         [
             bindings.listShowPlayingSong.hotkey,
-            () => {
-                if (!isListFocused()) return;
+            whenListFocused(() => {
                 onShowPlayingSong?.();
-            },
+            }),
+            LIST_HOTKEY_OPTIONS,
         ],
     ]);
 };

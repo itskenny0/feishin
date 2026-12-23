@@ -307,7 +307,7 @@ const LoginRoute = () => {
         return setIsLoading(false);
     });
 
-    const isSubmitDisabled = !showQuickConnect && (!form.values.username || !form.values.password);
+    const isSubmitDisabled = !showQuickConnect && !form.values.username;
     const serverIcon = SERVER_ICONS[serverType as ServerType];
     const serverDisplayName = SERVER_NAMES[serverType as ServerType];
 
@@ -370,7 +370,6 @@ const LoginRoute = () => {
                                             label={t('form.addServer.input', {
                                                 context: 'password',
                                             })}
-                                            required
                                             variant="filled"
                                             {...form.getInputProps('password')}
                                             {...mobileInputProps}

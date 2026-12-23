@@ -1,5 +1,6 @@
 import { t } from 'i18next';
-import { useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useLocation } from 'react-router';
 
 import styles from './popover-play-queue.module.css';
 
@@ -39,20 +40,59 @@ export const PopoverPlayQueue = ({
     const handleClose = onClose ? onClose : internalHandlers.close;
     const handleToggle = onToggle ? onToggle : internalHandlers.toggle;
 
+    // Mantine's outside-click and Escape handling also fire for the queue's menus
+    // and modals (portalled, but React children), so both are done here by DOM
+    // position instead.
+    const targetRef = useRef<HTMLDivElement>(null);
+    const dropdownRef = useRef<HTMLDivElement>(null);
+    const dismiss = useEffectEvent((event: Event) => {
+        const node = event.target as Node;
+        const isFromApp = node === document.body || document.getElementById('root')?.contains(node);
+        if (event instanceof KeyboardEvent) {
+            if (event.key !== 'Escape') return;
+            if (!isFromApp && !dropdownRef.current?.contains(node)) return;
+        } else if (!isFromApp || targetRef.current?.contains(node)) {
+            // The toggle button handles its own presses.
+            return;
+        }
+        handleClose();
+    });
+
+    useEffect(() => {
+        if (!opened) return undefined;
+        const listener = (event: Event) => dismiss(event);
+        document.addEventListener('pointerdown', listener);
+        // Capture: an open tooltip swallows Escape before it bubbles this far.
+        document.addEventListener('keydown', listener, true);
+        return () => {
+            document.removeEventListener('pointerdown', listener);
+            document.removeEventListener('keydown', listener, true);
+        };
+    }, [opened]);
+
+    // Following a link (or going back) must not leave the queue over the new page.
+    const { pathname } = useLocation();
+    const closeOnNavigate = useEffectEvent(() => handleClose());
+    useEffect(() => closeOnNavigate(), [pathname]);
+
     return (
         <Popover
             arrowSize={24}
+            closeOnClickOutside={false}
+            closeOnEscape={false}
             offset={12}
-            onClose={handleClose}
             opened={opened}
             position="top"
             transitionProps={{
                 transition: 'fade',
             }}
             withArrow
+            // Level with modals and the fullscreen player (200), so DOM order
+            // decides: above the player, below the queue's own dialogs.
+            zIndex={200}
         >
             <Popover.Target>
-                <div className={styles.queueButtonWrapper}>
+                <div className={styles.queueButtonWrapper} ref={targetRef}>
                     <ActionIcon
                         icon="arrowUpToLine"
                         iconProps={{
@@ -73,7 +113,14 @@ export const PopoverPlayQueue = ({
                     )}
                 </div>
             </Popover.Target>
-            <Popover.Dropdown h="600px" mah="80dvh" opacity={0.95} p="xs" w="560px">
+            <Popover.Dropdown
+                h="600px"
+                mah="80dvh"
+                opacity={0.95}
+                p="xs"
+                ref={dropdownRef}
+                w="560px"
+            >
                 <Stack gap={0} h="100%" w="100%">
                     <PlayQueueListControls
                         handleSearch={setSearch}

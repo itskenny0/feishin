@@ -6,13 +6,13 @@ import { Suspense, useCallback, useMemo } from 'react';
 import { api } from '/@/renderer/api';
 import { queryKeys } from '/@/renderer/api/query-keys';
 import {
-    getActiveCacheDb,
     isCacheAvailableSync,
     mergePage,
     readSnapshot,
     toCachedSongRow,
     writeSnapshot,
 } from '/@/renderer/cache';
+import { getActiveCacheDbFor } from '/@/renderer/cache/db';
 import {
     GridCarousel,
     GridCarouselSkeletonFallback,
@@ -208,7 +208,7 @@ export function useSongListInfinite(
             });
             if (isCacheAvailableSync()) {
                 try {
-                    const db = getActiveCacheDb();
+                    const db = getActiveCacheDbFor(serverId);
                     const items = fresh?.items ?? [];
                     if (db && items.length > 0) {
                         await db.songs.bulkPut(items.map(toCachedSongRow));

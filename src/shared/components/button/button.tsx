@@ -2,7 +2,8 @@ import type { ButtonVariant, ButtonProps as MantineButtonProps } from '@mantine/
 
 import { ElementProps, Button as MantineButton } from '@mantine/core';
 import clsx from 'clsx';
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import styles from './button.module.css';
 
@@ -101,54 +102,29 @@ interface TimeoutButtonProps extends ButtonProps {
 }
 
 export const TimeoutButton = ({ timeoutProps, ...props }: TimeoutButtonProps) => {
-    const [, setTimeoutRemaining] = useState(timeoutProps.duration);
+    const { t } = useTranslation();
     const [isRunning, setIsRunning] = useState(false);
-    const intervalRef = useRef<null | number>(null);
 
     const callback = () => {
         timeoutProps.callback();
-        setTimeoutRemaining(timeoutProps.duration);
-        if (intervalRef.current !== null) {
-            clearInterval(intervalRef.current);
-            intervalRef.current = null;
-        }
         setIsRunning(false);
     };
 
     const { clear, start } = useTimeout(callback, timeoutProps.duration);
 
-    useEffect(() => {
-        return () => {
-            if (intervalRef.current !== null) {
-                clearInterval(intervalRef.current);
-                intervalRef.current = null;
-            }
-        };
-    }, []);
-
     const startTimeout = useCallback(() => {
         if (isRunning) {
-            if (intervalRef.current !== null) {
-                clearInterval(intervalRef.current);
-                intervalRef.current = null;
-            }
             setIsRunning(false);
             clear();
         } else {
             setIsRunning(true);
             start();
-
-            const intervalId = window.setInterval(() => {
-                setTimeoutRemaining((prev) => prev - 100);
-            }, 100);
-
-            intervalRef.current = intervalId;
         }
     }, [clear, isRunning, start]);
 
     return (
         <Button onClick={startTimeout} {...props}>
-            {isRunning ? 'Cancel' : props.children}
+            {isRunning ? t('common.cancel') : props.children}
         </Button>
     );
 };

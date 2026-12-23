@@ -165,6 +165,9 @@ export const useRowInteractionDelegate = ({
             const rowKey = ev.detail?.rowKey;
             const edge = ev.detail?.edge ?? null;
             if (!rowKey) return;
+            // Every mounting cell reports a null edge; only the row that shows the
+            // indicator may clear it.
+            if (!edge && rowKey !== (pending?.rowKey ?? current?.rowKey)) return;
 
             pending = { edge, rowKey };
             scheduleFlush();

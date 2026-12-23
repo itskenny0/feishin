@@ -9,7 +9,7 @@
      * Capacitor 8's Android WebView reports 0 even with viewport-fit:
      * cover + the StatusBar overlay=false call. The
      * --android-safe-bottom override (set on html when running in the
-     * Capacitor Android WebView via useAndroidBodyFlag) lifts the
+     * Capacitor Android WebView, see global.css) lifts the
      * padding to 28px so the seek slider never sits under the pill.
      * On every other platform the var resolves to 0px and behaviour is
      * unchanged.
@@ -45,22 +45,22 @@
     }
 
     /*
-     * Tablet (768–834px desktop-shell). The transport is compact here
+     * Narrow desktop shell (768-1000px). The transport is compact here
      * (prev / play / next, see CenterControls) and the right cluster is the
-     * cramped variant (see RightControls), so the right column gets enough
-     * room for it instead of overflowing onto the transport.
+     * cramped variant (see RightControls), so the side columns get enough room
+     * for the title and that cluster instead of overflowing onto the transport.
      */
-    @media (768px <= width <= 834px) {
-        grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.2fr) minmax(0, 1.1fr);
+    @media (768px <= width <= 1000px) {
+        grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.05fr) minmax(0, 1.1fr);
     }
 
     /*
-     * Big-tablet (835–1280px) — give the center transport more breathing
+     * Big-tablet (1001-1280px) - give the center transport more breathing
      * room so the seek bar stays prominent. Track metadata (left) and the
      * volume/queue cluster (right) cede ~15% each to the center column.
      * Gap trimmed to claw back overflow.
      */
-    @media (835px <= width <= 1280px) {
+    @media (1000px < width <= 1280px) {
         grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.5fr) minmax(0, 0.85fr);
         gap: 0.5rem;
     }
@@ -85,7 +85,7 @@
     height: 100%;
     overflow: visible;
 
-    /* Same tiers as RightControls' cramped variant: clip rather than ever
+    /* Same tiers as RightControls' popover volume slider: clip rather than ever
        paint over (and steal taps from) the transport buttons. */
     @media (width <= 834px), (pointer: coarse) and (width <= 1280px) {
         overflow: hidden;

@@ -13,7 +13,6 @@
     transition:
         opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1),
         transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: opacity, transform;
 }
 
 .karaoke-line:global(.lyrics-line-active),
@@ -21,6 +20,7 @@
 .karaoke-line:global(.lyrics-line-pre-animating) {
     opacity: 1 !important;
     transform: scale(1);
+    will-change: transform;
 }
 
 .karaoke-line:global(.lyrics-line-animating) {

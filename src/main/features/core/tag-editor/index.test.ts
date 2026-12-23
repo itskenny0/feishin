@@ -32,8 +32,10 @@ describe('read-song-metadata-batch', () => {
         const event = { sender: { send: () => {} } };
 
         const first = read(event, ['a.flac']);
+        await vi.waitFor(() => expect(signals).toHaveLength(1));
         void read(event, ['b.flac']);
         await first; // aborted by the second read
+        await vi.waitFor(() => expect(signals).toHaveLength(2));
 
         await handlers.get('cancel-read-song-metadata')!();
 

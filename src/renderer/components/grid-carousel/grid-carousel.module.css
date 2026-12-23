@@ -55,23 +55,12 @@
     min-width: 0;
 }
 
-/*
- * Prev / next chevrons next to the section title. The underlying
- * motion.div has drag="x" so a horizontal swipe already pages through
- * the carousel — on touch the chevrons are dead weight. Hide them so
- * the title row reads cleaner and matches Spotify / Apple Music's
- * swipe-only carousel pattern. Desktop still gets them (precise
- * targets, no scroll gesture without horizontal wheel).
- */
+/* Only the title row can be swiped, so touch needs the chevrons too. */
 @media (pointer: coarse) {
-    .nav-buttons {
-        display: none;
+    .nav-buttons button {
+        min-width: 2.25rem;
+        min-height: 2.25rem;
     }
-}
-
-.grid-carousel-viewport {
-    width: 100%;
-    min-height: 0;
 }
 
 .grid {
@@ -85,37 +74,4 @@
 
 .card {
     min-height: 0;
-}
-
-.page-indicator {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--theme-spacing-sm) 0;
-    cursor: grab;
-    user-select: none;
-}
-
-.page-indicator:active {
-    cursor: grabbing;
-}
-
-.indicator-track {
-    width: 20px;
-    height: 4px;
-    touch-action: none;
-    cursor: grab;
-    border-radius: 2px;
-
-    @mixin light {
-        background-color: darken(var(--theme-colors-background), 10%);
-    }
-
-    @mixin dark {
-        background-color: lighten(var(--theme-colors-background), 15%);
-    }
-}
-
-.indicator-track:active {
-    cursor: grabbing;
 }

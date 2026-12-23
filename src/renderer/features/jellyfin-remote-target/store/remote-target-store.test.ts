@@ -30,3 +30,32 @@ describe('remote-target-store reconcileSession', () => {
         actions.clearTarget();
     });
 });
+
+describe('remote-target-store applyMirrorFromServer', () => {
+    it('keeps references across equal frames and still takes richer data for the same song', () => {
+        const { actions } = useRemoteTargetStore.getState();
+        const frame = (name = '') => ({
+            capabilities: ['SetVolume'],
+            nowPlayingItem: { id: 'a', name } as never,
+            queue: [{ id: 'a', name }, { id: 'b' }] as never,
+            upcomingItemIds: ['b'],
+        });
+
+        actions.applyMirrorFromServer(frame());
+        const first = useRemoteTargetStore.getState().mirrored;
+        actions.applyMirrorFromServer(frame());
+        const second = useRemoteTargetStore.getState().mirrored;
+        expect(second.capabilities).toBe(first.capabilities);
+        expect(second.nowPlayingItem).toBe(first.nowPlayingItem);
+        expect(second.queue).toBe(first.queue);
+        expect(second.upcomingItemIds).toBe(first.upcomingItemIds);
+
+        // An id-only stub is replaced once the full song has been fetched.
+        actions.applyMirrorFromServer(frame('Full title'));
+        const third = useRemoteTargetStore.getState().mirrored;
+        expect(third.nowPlayingItem?.name).toBe('Full title');
+        expect(third.queue[0].name).toBe('Full title');
+
+        actions.clearTarget();
+    });
+});

@@ -3,6 +3,7 @@ import isElectron from 'is-electron';
 import React, { useEffect } from 'react';
 import { createWithEqualityFn } from 'zustand/traditional';
 
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { usePlayerEvents } from '/@/renderer/features/player/audio-player/hooks/use-player-events';
 import { usePlaybackType, usePlayerStoreBase, useSettingsStore } from '/@/renderer/store';
 import { logger } from '/@/renderer/utils/logger';
@@ -130,6 +131,16 @@ export const useIsPlayingRadio = () => useRadioStore((state) => state.isPlaying)
 
 export const useIsRadioActive = () => useRadioStore((state) => Boolean(state.currentStreamUrl));
 
+/**
+ * Whether the active source is the local radio stream. Picking a Connect target
+ * leaves the stream loaded, but the player then shows and controls the target.
+ */
+export const useIsLocalRadioActive = (): boolean => {
+    const isRadioActive = useIsRadioActive();
+    const isRemote = useRemoteTargetStore((s) => s.targetDeviceId !== null);
+    return isRadioActive && !isRemote;
+};
+
 export const useRadioPlayer = () => {
     const currentStationArt = useRadioStore((state) => state.currentStationArt);
     const currentStreamUrl = useRadioStore((state) => state.currentStreamUrl);
@@ -254,6 +265,9 @@ export const useRadioMetadata = () => {
             statsListener = new IcecastMetadataStats(currentStreamUrl, {
                 interval: 12,
                 onStats: (stats) => {
+                    // Undefined while the previous query is still running.
+                    if (!stats) return;
+
                     // Parse ICY metadata - typically in format "Artist - Title" or just "Title"
                     let streamTitle: null | string = null;
 

@@ -29,7 +29,7 @@
     }
 }
 
-.queue-container-fade-top-bottom {
+.queue-container-fade-top-bottom[data-scrolled] {
     mask-image: linear-gradient(
         180deg,
         transparent 0%,

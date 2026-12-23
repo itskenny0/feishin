@@ -203,6 +203,8 @@ export const useSaveQueue = () => {
                 throw error;
             }
         },
+        // Each attempt shows its own error toast, and autosave tries again anyway.
+        retry: false,
     });
 
     return mutation;

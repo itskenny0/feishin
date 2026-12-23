@@ -32,8 +32,8 @@ import { Play } from '/@/shared/types/types';
  *
  * `onClick` is the single entry point for the cache path: it fires for a mouse
  * left-click and for the synthetic click a touch tap produces. useLongPress
- * swallows the synthetic click after a long-press (via onClickCapture), so a
- * long-press never also triggers the cache path.
+ * swallows the synthetic click after a long-press, so a long-press never also
+ * triggers the cache path.
  *
  * Two-stage remote fetch: a small first batch starts playback as fast as the
  * server can return it; the larger tail fills the queue in the background.

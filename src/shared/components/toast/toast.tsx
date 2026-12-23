@@ -73,7 +73,13 @@ const showToast = ({ message, onClose, type, ...props }: NotificationProps) => {
             title: styles.title,
         },
         closeButtonProps: {
-            'aria-label': t('common.close', { defaultValue: 'Close' }),
+            // t() returns undefined in the phone remote, which never
+            // initialises i18next.
+            'aria-label': t('common.close', { defaultValue: 'Close' }) || 'Close',
+            // The button sits inside the notification root, so without this a
+            // tap on it also fires the toast's own onClick.
+            onClick: (event) => event.stopPropagation(),
+            ...props.closeButtonProps,
         },
         message: message ?? '',
         onClose,

@@ -1,7 +1,7 @@
 import { Rating as MantineRating, RatingProps as MantineRatingProps } from '@mantine/core';
 import clsx from 'clsx';
 import debounce from 'lodash/debounce';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import styles from './rating.module.css';
 
@@ -32,18 +32,13 @@ export const Rating = ({
         [onChange, props.value],
     );
 
-    // Memoize the debounced wrapper so we don't allocate a fresh trailing-edge
-    // debounce on every render (this Rating renders once per table row, so the
-    // table-rating column was creating a new debounce per cell per re-render),
-    // and flush/cancel it on unmount to avoid firing onChange after the row is
-    // gone.
-    const debouncedOnChange = useMemo(() => debounce(valueChange, 100), [valueChange]);
-
-    useEffect(() => {
-        return () => {
-            debouncedOnChange.cancel();
-        };
-    }, [debouncedOnChange]);
+    // One debounce per instance. The click-time callback is passed in, so a
+    // re-render, track change or unmount inside the 100ms window neither drops
+    // the rating nor applies it to a different item.
+    const debouncedCommit = useMemo(
+        () => debounce((commit: (rating: number) => void, rating: number) => commit(rating), 100),
+        [],
+    );
 
     // Stable classNames identity (per size/classNames inputs) so Mantine's
     // internal symbol memoization isn't invalidated by a fresh object each
@@ -70,7 +65,7 @@ export const Rating = ({
             style={style}
             {...props}
             onChange={(e) => {
-                debouncedOnChange(e);
+                debouncedCommit(valueChange, e);
             }}
             onClick={(e) => {
                 if (preventDefault) {

@@ -28,6 +28,8 @@ export const __setSingleBlobSlotOnlyForTests = (value: boolean): void => {
     singleBlobSlotOnly = value;
 };
 
+const isBlobUrl = (url: string | undefined): boolean => Boolean(url?.startsWith('blob:'));
+
 export function useSongUrl(
     song: QueueSong | undefined,
     current: boolean,
@@ -129,7 +131,12 @@ function useOfflineSongUrl(
     // it still "succeeds" instantly) and handed the audio element a dead
     // network URL; its error handler then paused playback before the blob
     // could swap in.
-    const [settled, setSettled] = useState<null | { key: string; url: string | undefined }>(null);
+    const [settled, setSettled] = useState<null | {
+        /** A local copy exists, but this slot may not hold its blob right now. */
+        held?: boolean;
+        key: string;
+        url: string | undefined;
+    }>(null);
     const objectUrlRef = useRef<string | undefined>(undefined);
     const pendingRevokeRef = useRef<string | undefined>(undefined);
     // Reactive availability signal. The Dexie lookup below can race the
@@ -147,20 +154,13 @@ function useOfflineSongUrl(
     // CURRENT slot may hold a blob: device telemetry shows the Android
     // WebView render process dying natively whenever both audio elements
     // hold blob sources at once (every crash frame = blob|blob; every
-    // survival = blob|http or a single blob). A downloaded next track is
-    // HELD on native (no src at all) rather than preloaded from the dead
-    // remote URL — its blob lands ~20ms after it becomes current.
-    const heldPreload = Boolean(
-        singleBlobSlotOnly &&
-        !current &&
-        songAvailableOffline &&
-        song?._serverId &&
-        playbackType === PlayerType.WEB,
-    );
+    // survival = blob|http or a single blob). A downloaded next track whose
+    // copy is a blob is HELD on native (no src at all) rather than preloaded
+    // from the dead remote URL - its blob lands ~20ms after it becomes
+    // current. File-backed copies involve no blob and serve either slot.
+    const mayHoldBlob = current || !singleBlobSlotOnly;
     const targetKey =
-        song?._serverId && playbackType === PlayerType.WEB && !heldPreload
-            ? `${song._serverId}|${song.id}`
-            : null;
+        song?._serverId && playbackType === PlayerType.WEB ? `${song._serverId}|${song.id}` : null;
 
     // Deferred one-generation revocation. Recovered device telemetry showed
     // the Android WebView render process dying natively the moment an object
@@ -192,7 +192,8 @@ function useOfflineSongUrl(
         // Already serving this exact song from a blob? Do NOT look up again.
         // The availability-index dep re-fires this effect after the index
         // lands; re-minting (and revoking the in-use URL) was the crash.
-        if (settled?.key === targetKey && settled.url) {
+        // The exception is a slot that stopped being current: it gives its blob up.
+        if (settled?.key === targetKey && settled.url && (mayHoldBlob || !isBlobUrl(settled.url))) {
             return () => {
                 cancelled = true;
             };
@@ -216,6 +217,12 @@ function useOfflineSongUrl(
                         songId: song.id,
                     });
                     setSettled({ key: targetKey, url: directUrl });
+                    return;
+                }
+                if (row && !mayHoldBlob) {
+                    retireUrl(objectUrlRef.current);
+                    objectUrlRef.current = undefined;
+                    setSettled({ held: true, key: targetKey, url: undefined });
                     return;
                 }
                 // IndexedDB backend: load the inline blob and mint an object URL.
@@ -265,7 +272,7 @@ function useOfflineSongUrl(
         // read for the already-serving short-circuit but must not re-trigger
         // the effect (it is this effect's own output).
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [targetKey, playbackType, songAvailableOffline]);
+    }, [targetKey, playbackType, songAvailableOffline, mayHoldBlob]);
 
     // Unmount-only: by the time this runs React has detached our URLs from
     // the audio element, so revoking everything still held is safe.
@@ -282,15 +289,18 @@ function useOfflineSongUrl(
         };
     }, []);
 
-    const isSettledForThisSong = targetKey !== null && settled?.key === targetKey;
+    const verdict = targetKey !== null && settled?.key === targetKey ? settled : null;
+    // Also covers the commit in which a slot stops being current, before the
+    // effect has retired its blob: the other slot may already mint one.
+    const isHeld = Boolean(verdict?.held || (!mayHoldBlob && isBlobUrl(verdict?.url)));
     return {
         // Pending whenever a lookup is owed for the current song — including
         // the renders BEFORE the effect commits its verdict. A held native
-        // preload reports pending FOREVER so the remote stream-url query
-        // stays disabled too: offline that URL is dead, and its error
-        // handler pauses both players.
-        pending: heldPreload || (targetKey !== null && !isSettledForThisSong),
-        url: isSettledForThisSong ? settled.url : undefined,
+        // preload stays pending so the remote stream-url query stays disabled
+        // too: offline that URL is dead, and its error handler pauses both
+        // players.
+        pending: targetKey !== null && (!verdict || isHeld),
+        url: isHeld ? undefined : verdict?.url,
     };
 }
 

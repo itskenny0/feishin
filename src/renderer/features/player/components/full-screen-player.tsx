@@ -6,6 +6,11 @@ import { useLocation } from 'react-router';
 import styles from './full-screen-player.module.css';
 
 import { useCachedItemImageUrl } from '/@/renderer/components/item-image/item-image';
+import {
+    useActiveNextItem,
+    useActiveNowPlayingItem,
+} from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { FullScreenPlayerImage } from '/@/renderer/features/player/components/full-screen-player-image';
 import {
     FullScreenPlayerControls,
@@ -26,10 +31,9 @@ import {
     useFullScreenPlayerOpacity,
     useFullScreenPlayerStoreActions,
     usePlayerData,
-    usePlayerSong,
 } from '/@/renderer/store';
 import { Group } from '/@/shared/components/group/group';
-import { LibraryItem } from '/@/shared/types/domain-types';
+import { LibraryItem, QueueSong } from '/@/shared/types/domain-types';
 import { songCoverId } from '/@/shared/utils/song-cover-id';
 
 const mainBackground = 'var(--theme-colors-background)';
@@ -63,19 +67,26 @@ interface BackgroundImageProps {
 }
 
 const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundImageProps) => {
-    const currentSong = usePlayerSong();
-    const { nextSong } = usePlayerData();
+    // Follow the active source like the cover does, so the backdrop matches the
+    // track on screen while controlling a remote device.
+    const currentSong = useActiveNowPlayingItem() as null | QueueSong;
+    const isRemote = useRemoteTargetStore((s) => s.targetDeviceId !== null);
+    const remoteNextSong = useActiveNextItem() as null | QueueSong;
+    const { nextSong: localNextSong } = usePlayerData();
+    const nextSong = isRemote ? remoteNextSong : localNextSong;
 
     // Cache-first, keyed on songCoverId: the album cover the sweep caches,
     // unless the track's own art is distinct (then its own swept cover).
     const currentImageUrl = useCachedItemImageUrl({
         id: songCoverId(currentSong),
+        imageUrl: currentSong?.imageUrl,
         itemType: LibraryItem.SONG,
         type: 'itemCard',
     });
 
     const nextImageUrl = useCachedItemImageUrl({
         id: songCoverId(nextSong),
+        imageUrl: nextSong?.imageUrl,
         itemType: LibraryItem.SONG,
         type: 'itemCard',
     });
@@ -83,31 +94,18 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
     const imageState = useCrossfadeImageSlots({
         currentImageUrl,
         nextImageUrl,
-        songKey: currentSong?._uniqueId,
+        // Mirrored remote songs have no _uniqueId.
+        nextSongKey: nextSong?._uniqueId ?? nextSong?.id,
+        songKey: currentSong?._uniqueId ?? currentSong?.id,
     });
 
     if (!dynamicBackground || !dynamicIsImage) {
         return null;
     }
 
-    const getBackgroundImageUrl = (
-        imageUrl: string | undefined,
-        songId: string | undefined,
-        albumId: string | undefined,
-    ) => {
-        if (!imageUrl || !songId || !albumId) {
-            return imageUrl;
-        }
-        return imageUrl.replace(songId, albumId);
-    };
-
-    // The song whose art backs each slot (only for the getBackgroundImageUrl id
-    // remap). The AnimatePresence key below is SLOT-stable, not song-derived, so
-    // a track change on the render before the crossfade flips can't spawn a
-    // spurious backdrop transition (and can't desync from imageState).
-    const topSong = imageState.current === 0 ? currentSong : nextSong;
-    const bottomSong = imageState.current === 0 ? nextSong : currentSong;
-
+    // The AnimatePresence keys are SLOT-stable, not song-derived, so a track
+    // change on the render before the crossfade flips can't spawn a spurious
+    // backdrop transition (and can't desync from imageState).
     return (
         <AnimatePresence initial={false} mode="sync">
             {imageState.current === 0 && imageState.topImage && (
@@ -118,17 +116,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                     exit="closed"
                     initial="closed"
                     key="bg-top"
-                    style={
-                        {
-                            backgroundImage: imageState.topImage
-                                ? `url("${getBackgroundImageUrl(
-                                      imageState.topImage,
-                                      topSong?.id,
-                                      topSong?.albumId,
-                                  )}"), url("${imageState.topImage}")`
-                                : undefined,
-                        } as CSSProperties
-                    }
+                    style={{ backgroundImage: `url("${imageState.topImage}")` }}
                     variants={backgroundImageVariants}
                 />
             )}
@@ -141,17 +129,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                     exit="closed"
                     initial="closed"
                     key="bg-bottom"
-                    style={
-                        {
-                            backgroundImage: imageState.bottomImage
-                                ? `url("${getBackgroundImageUrl(
-                                      imageState.bottomImage,
-                                      bottomSong?.id,
-                                      bottomSong?.albumId,
-                                  )}"), url("${imageState.bottomImage}")`
-                                : undefined,
-                        } as CSSProperties
-                    }
+                    style={{ backgroundImage: `url("${imageState.bottomImage}")` }}
                     variants={backgroundImageVariants}
                 />
             )}
@@ -164,17 +142,20 @@ BackgroundImage.displayName = 'BackgroundImage';
 interface BackgroundImageOverlayProps {
     dynamicBackground: boolean | undefined;
     dynamicImageBlur: number | undefined;
+    dynamicIsImage: boolean | undefined;
 }
 
 const BackgroundImageOverlay = memo(
-    ({ dynamicBackground, dynamicImageBlur }: BackgroundImageOverlayProps) => {
+    ({ dynamicBackground, dynamicImageBlur, dynamicIsImage }: BackgroundImageOverlayProps) => {
         if (!dynamicBackground) {
             return null;
         }
 
         return (
             <div
-                className={styles.backgroundImageOverlay}
+                className={clsx(styles.backgroundImageOverlay, {
+                    [styles.backgroundImageOverlayBlurred]: dynamicIsImage && dynamicImageBlur,
+                })}
                 style={
                     {
                         '--image-blur': `${dynamicImageBlur ?? 0}rem`,
@@ -241,7 +222,7 @@ interface PlayerContainerProps {
 
 const PlayerContainer = memo(
     ({ children, dynamicBackground, dynamicIsImage, opacity }: PlayerContainerProps) => {
-        const currentSong = usePlayerSong();
+        const currentSong = useActiveNowPlayingItem();
         const isRadioActive = useIsRadioActive();
         const { currentStationArt: currentRadioStationArt } = useRadioPlayer();
 
@@ -337,7 +318,6 @@ export const FullScreenPlayer = () => {
                 p="0.5rem"
                 pos="absolute"
                 style={{
-                    background: `rgb(var(--theme-colors-background-transparent))`,
                     left: 0,
                     top: 0,
                 }}
@@ -347,6 +327,7 @@ export const FullScreenPlayer = () => {
             <BackgroundImageOverlay
                 dynamicBackground={effectiveDynamicBackground}
                 dynamicImageBlur={dynamicImageBlur}
+                dynamicIsImage={dynamicIsImage}
             />
             <div className={styles.responsiveContainer}>
                 <div

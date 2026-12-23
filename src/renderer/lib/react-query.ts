@@ -9,6 +9,7 @@ import type {
 import { onlineManager, QueryCache, QueryClient } from '@tanstack/react-query';
 import i18n from 'i18next';
 
+import { queryKeys } from '/@/renderer/api/query-keys';
 import { getNavigatorOnline } from '/@/renderer/lib/network-status';
 import { perfLog, perfNow, perfQueryKey } from '/@/renderer/lib/perf-log';
 import { toast } from '/@/shared/components/toast/toast';
@@ -22,8 +23,13 @@ type ErrorCategory = 'auth' | 'network' | 'server' | 'unknown';
 const classifyError = (error: Error): { category: ErrorCategory; userMessage: string } => {
     const msg = error.message ?? '';
     const lowered = msg.toLowerCase();
+    // The API clients translate the message of a transport error but keep its code
+    const code = (error as { code?: string }).code;
 
     if (
+        code === 'ERR_NETWORK' ||
+        code === 'ECONNABORTED' ||
+        code === 'ETIMEDOUT' ||
         lowered.includes('failed to fetch') ||
         lowered.includes('load failed') ||
         lowered.includes('network') ||
@@ -109,9 +115,19 @@ const jitteredRetryDelay = (attempt: number): number => {
     const delay = Math.round(Math.min(30_000, 1_000 * 2 ** attempt) * (0.75 + Math.random() * 0.5));
     // Sampled so a network outage doesn't flood the console.
     if (retryLogCounter++ % 8 === 0) {
-        console.info('[net] retry attempt %d after %dms', attempt + 1, delay);
+        console.info(`[net] retry attempt ${attempt + 1} after ${delay}ms`);
     }
     return delay;
+};
+
+const retryQuery = (failureCount: number, error: unknown): boolean => {
+    if (process.env.NODE_ENV !== 'production') {
+        return false;
+    }
+    if (isAuthOrNotFound(error)) {
+        return false;
+    }
+    return failureCount < MAX_QUERY_RETRIES;
 };
 
 const queryConfig: DefaultOptions = {
@@ -136,15 +152,7 @@ const queryConfig: DefaultOptions = {
         // auto-refetch when our onlineManager flips back to online (below).
         refetchOnReconnect: true,
         refetchOnWindowFocus: false,
-        retry: (failureCount, error) => {
-            if (process.env.NODE_ENV !== 'production') {
-                return false;
-            }
-            if (isAuthOrNotFound(error)) {
-                return false;
-            }
-            return failureCount < MAX_QUERY_RETRIES;
-        },
+        retry: retryQuery,
         retryDelay: jitteredRetryDelay,
         staleTime: 1000 * 60 * 5, // 5 minutes
         throwOnError: (error: any) => {
@@ -193,6 +201,13 @@ onlineManager.setEventListener((setOnline) => {
 export const queryClient = new QueryClient({
     defaultOptions: queryConfig,
     queryCache,
+});
+
+// A play request made offline must fail at once. Left to pause like any other
+// query, it would resume on reconnect and change the queue long after the tap.
+queryClient.setQueryDefaults(queryKeys.player.fetch(), {
+    networkMode: 'always',
+    retry: (failureCount, error) => getNavigatorOnline() && retryQuery(failureCount, error),
 });
 
 // Global query timing (perf instrument). Logs EVERY fetch's duration, outcome,

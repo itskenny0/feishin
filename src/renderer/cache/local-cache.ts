@@ -31,11 +31,13 @@
 import type { LibraryCacheDb } from './db';
 import type { CachedAlbum, CachedArtist, CachedSong } from './types';
 
+import { type BatchTable, readInBatches } from './read-in-batches';
 import { useCacheStore } from './store';
 
 type RowEntity = 'albumArtists' | 'albums' | 'artists' | 'songs';
 
 interface RowEntry {
+    db?: LibraryCacheDb;
     promise?: Promise<unknown[]>;
     rows?: unknown[];
 }
@@ -77,6 +79,31 @@ export const markRowCacheDirty = (entity: 'all' | RowEntity): void => {
         rowCache[key] = {};
         sortedCache[key] = [];
     }
+};
+
+/**
+ * Drop only the sorted + filtered lists of an entity, keeping the row array.
+ * For writes that change what a filter or sort reads (the favourites table)
+ * but whose entity rows were handed over through `patchCachedRow`.
+ */
+export const markSortedDirty = (entity: RowEntity): void => {
+    sortedCache[entity] = [];
+};
+
+/**
+ * Replace one row that was just written to Dexie, so a favourite or rating
+ * toggle doesn't throw away (and re-read) the whole table. A load that is still
+ * in flight may have read the old row, so its slot is replaced instead.
+ */
+export const patchCachedRow = (entity: RowEntity, row: { Id: string }): void => {
+    const { promise, rows } = rowCache[entity];
+    if (rows) {
+        const index = rows.findIndex((r) => rowId(r) === row.Id);
+        if (index !== -1) rows[index] = row;
+    } else if (promise) {
+        rowCache[entity] = {};
+    }
+    markSortedDirty(entity);
 };
 
 /**
@@ -157,6 +184,22 @@ export const markRowsChanged = (
     for (const slot of rowSlotsForEntity(entity)) markRowCacheDirty(slot);
 };
 
+/**
+ * Set play counts on the song rows held in memory. The objects are replaced so
+ * that consumers see a change, and the sorted lists keep their order: dropping
+ * them would reshuffle a Random list.
+ */
+export const patchCachedPlayCounts = (playCounts: Map<string, number>): void => {
+    const patch = (song: CachedSong['Payload']) => {
+        const playCount = playCounts.get(song.id);
+        return playCount === undefined ? song : { ...song, playCount };
+    };
+    for (const row of (rowCache.songs.rows ?? []) as CachedSong[]) row.Payload = patch(row.Payload);
+    for (const entry of sortedCache.songs) {
+        entry.rows = (entry.rows as CachedSong['Payload'][]).map(patch);
+    }
+};
+
 // Does `page` introduce any change relative to the cached rows in `slot`?
 // `undefined` cached rows → can't prove a no-op → treat as changed.
 const slotPageChanged = (slot: RowEntity, page: PageRowRef[]): boolean => {
@@ -233,6 +276,8 @@ export const loadEntityRows = async <TRow>(
     db: LibraryCacheDb,
     loader: (db: LibraryCacheDb) => Promise<TRow[]>,
 ): Promise<TRow[]> => {
+    // A read that began before a server switch may still ask with the old handle.
+    if (rowCache[entity].db !== db) rowCache[entity] = { db };
     const entry = rowCache[entity];
     if (entry.rows) return entry.rows as TRow[];
     if (entry.promise) return entry.promise as Promise<TRow[]>;
@@ -260,18 +305,26 @@ export const loadEntityRows = async <TRow>(
     }
 };
 
+const readTable = async <TRow extends { Id: string }>(table: BatchTable<TRow>): Promise<TRow[]> => {
+    const rows: TRow[] = [];
+    for await (const batch of readInBatches(table)) {
+        for (const row of batch) rows.push(row);
+    }
+    return rows;
+};
+
 /**
- * Convenience loader for albums (full table). Mirrors the existing
- * `db.albums.toArray()` call so consumers can swap in place.
+ * Convenience loader for albums (full table), a drop-in for
+ * `db.albums.toArray()`.
  */
 export const loadAlbumsRows = (db: LibraryCacheDb): Promise<CachedAlbum[]> =>
-    loadEntityRows<CachedAlbum>('albums', db, (d) => d.albums.toArray());
+    loadEntityRows<CachedAlbum>('albums', db, (d) => readTable(d.albums));
 
 /**
  * Convenience loader for songs (full table).
  */
 export const loadSongsRows = (db: LibraryCacheDb): Promise<CachedSong[]> =>
-    loadEntityRows<CachedSong>('songs', db, (d) => d.songs.toArray());
+    loadEntityRows<CachedSong>('songs', db, (d) => readTable(d.songs));
 
 /**
  * Convenience loaders for the two artist kinds. We keep them in separate
@@ -305,6 +358,11 @@ export const lookupSorted = <T>(entity: RowEntity, signature: string): T[] | und
         }
     }
     return undefined;
+};
+
+/** Forget one sorted result so the next lookup computes it again. */
+export const dropSorted = (entity: RowEntity, signature: string): void => {
+    sortedCache[entity] = sortedCache[entity].filter((entry) => entry.signature !== signature);
 };
 
 /**

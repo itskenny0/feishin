@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
+import { type ReactNode, useCallback, useRef } from 'react';
 
 import styles from './menu-content.module.css';
 
@@ -75,27 +75,33 @@ export const MenuContent = ({ bottomStickyContent, children, stickyContent }: Me
         }
     }, []);
 
-    // Re-run on every render/layout change so conditionally-rendered
-    // actions (favourites support resolving, playlist query settling,
-    // offline cache toggling) don't leave stale dividers behind.
-    useLayoutEffect(() => {
-        collapseOrphanDividers();
+    // A callback ref, not an effect: the group only mounts once the menu opens,
+    // and opening does not re-render this component. The observer then catches
+    // actions that appear or disappear while the menu is up.
+    const attachGroup = useCallback(
+        (node: HTMLDivElement | null) => {
+            groupRef.current = node;
+            if (!node) return;
 
-        const root = groupRef.current;
-        if (!root || typeof MutationObserver === 'undefined') return;
+            collapseOrphanDividers();
 
-        const observer = new MutationObserver(() => collapseOrphanDividers());
-        observer.observe(root, { childList: true, subtree: false });
+            const observer = new MutationObserver(collapseOrphanDividers);
+            observer.observe(node, { childList: true });
 
-        return () => observer.disconnect();
-    });
+            return () => {
+                observer.disconnect();
+                groupRef.current = null;
+            };
+        },
+        [collapseOrphanDividers],
+    );
 
     return (
         <ContextMenu.Content
             bottomStickyContent={bottomStickyContent}
             stickyContent={stickyContent}
         >
-            <div className={styles.group} ref={groupRef}>
+            <div className={styles.group} ref={attachGroup}>
                 {children}
             </div>
         </ContextMenu.Content>

@@ -166,6 +166,13 @@ describe('command-dispatcher coalescing', () => {
         expect(playCalls).toEqual([
             { itemIds: ['a', 'b', 'c', 'd', 'e'], playCommand: 'PlayNow', startIndex: 4 },
         ]);
+
+        // Only part of the target's queue is hydrated: re-issue all of it.
+        playCalls.length = 0;
+        const queueIds = ['a', 'b', 'gone', 'c', 'd', 'e', 'f', 'g'];
+        useRemoteTargetStore.getState().actions.setMirrored({ queueIds });
+        await commandDispatcher.skipToIndex(ctx, 4);
+        expect(playCalls).toEqual([{ itemIds: queueIds, playCommand: 'PlayNow', startIndex: 5 }]);
     });
 
     it('skipToIndex drops (no POST) when the mirrored queue is empty (H1 fallback)', async () => {

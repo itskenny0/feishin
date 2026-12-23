@@ -59,7 +59,18 @@ export function CollapsibleCommandGroup({
                     <Icon className={styles.chevron} icon={expanded ? 'dropdown' : 'arrowRightS'} />
                     <Group justify="space-between" w="100%">
                         <span>{heading}</span>
-                        {subtitle && <span className={styles.subtitle}>{subtitle}</span>}
+                        {subtitle && (
+                            // Keys that activate a control in the subtitle stop here,
+                            // or the heading toggles and cmdk cancels the click.
+                            <span
+                                className={styles.subtitle}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                                }}
+                            >
+                                {subtitle}
+                            </span>
+                        )}
                     </Group>
                 </div>
             </Paper>

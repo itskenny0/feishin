@@ -25,17 +25,31 @@ const mocks = vi.hoisted(() => ({
     mode: { current: 'endOfSong' as 'endOfAlbum' | 'endOfSong' | 'timed' },
     // Captured player-event callbacks so the test can fire them.
     onCurrentSongChange: { current: undefined as (() => void) | undefined },
+    onPlayerRepeated: { current: undefined as (() => void) | undefined },
     remaining: { current: 0 },
     setRemaining: vi.fn(),
     setTargetAlbumId: vi.fn(),
     setVolume: vi.fn(),
+    status: { current: 'playing' },
     volume: { current: 80 },
 }));
 
 vi.mock('/@/renderer/features/player/audio-player/hooks/use-player-events', () => ({
-    usePlayerEvents: (callbacks: { onCurrentSongChange?: () => void }) => {
+    usePlayerEvents: (callbacks: {
+        onCurrentSongChange?: () => void;
+        onPlayerRepeated?: () => void;
+    }) => {
         mocks.onCurrentSongChange.current = callbacks.onCurrentSongChange;
+        mocks.onPlayerRepeated.current = callbacks.onPlayerRepeated;
     },
+}));
+
+vi.mock('/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source', () => ({
+    useActiveIsPaused: () => false,
+}));
+
+vi.mock('/@/renderer/features/jellyfin-remote-target/store/remote-target-store', () => ({
+    useRemoteTargetStore: () => false,
 }));
 
 vi.mock('/@/renderer/features/player/context/player-context', () => ({
@@ -45,11 +59,10 @@ vi.mock('/@/renderer/features/player/context/player-context', () => ({
 vi.mock('/@/renderer/store/player.store', () => ({
     usePlayerActions: () => ({ setVolume: mocks.setVolume }),
     usePlayerShuffle: () => 'none',
-    usePlayerStatus: () => 'playing',
     usePlayerStoreBase: {
         getState: () => ({
             getPlayerData: () => ({ currentSong: undefined, nextSong: undefined }),
-            player: { volume: mocks.volume.current },
+            player: { status: mocks.status.current, volume: mocks.volume.current },
             setPauseOnNextSongEnd: vi.fn(),
         }),
     },
@@ -82,6 +95,7 @@ beforeEach(() => {
     mocks.setRemaining.mockClear();
     mocks.setVolume.mockClear();
     mocks.fadeSeconds.current = 2;
+    mocks.status.current = 'playing';
     mocks.volume.current = 80;
     mocks.mode.current = 'endOfSong';
     mocks.onCurrentSongChange.current = undefined;
@@ -159,6 +173,31 @@ describe('sleep timer fade-out lifecycle', () => {
         view.unmount();
         vi.advanceTimersByTime(2100);
         // No stray extra pause from a phantom interval.
+        expect(mocks.mediaPause).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('sleep timer end-of-song on an already paused player', () => {
+    it('does not fade, so a resumed user is not paused again', () => {
+        mocks.status.current = 'paused';
+        const view = render(<SleepTimerHookInner />);
+
+        mocks.onCurrentSongChange.current!();
+        view.unmount();
+        vi.advanceTimersByTime(2100);
+
+        expect(mocks.mediaPause).toHaveBeenCalledTimes(1);
+        expect(mocks.setVolume).not.toHaveBeenCalled();
+    });
+
+    it('ends on a repeat-one replay, where the song never changes', () => {
+        const view = render(<SleepTimerHookInner />);
+
+        mocks.onPlayerRepeated.current!();
+        view.unmount();
+        vi.advanceTimersByTime(2100);
+
+        expect(mocks.cancelTimer).toHaveBeenCalledTimes(1);
         expect(mocks.mediaPause).toHaveBeenCalledTimes(1);
     });
 });

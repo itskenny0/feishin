@@ -1,26 +1,35 @@
-// Existing installs stopped syncing albums + songs at ~1000 rows (suppressed
-// count) and cached songs album-first (no cover identity). The one-shot rewinds
-// both to a full pass exactly once per DB, and starts it right away unless the
-// first-sync gate still owns hydration.
+// Rows written by older versions lack fields a delta sync never adds. The
+// one-shot rewinds albums, artists and songs to a full pass exactly once per DB
+// and flag, and starts it right away unless the first-sync gate still owns
+// hydration.
 
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+    active: undefined as unknown,
+    cancelHydration: vi.fn(),
     firstSyncComplete: {} as Record<string, unknown>,
     hydrate: vi.fn(async () => undefined),
 }));
 
-vi.mock('./sync', () => ({ hydrate: mocks.hydrate }));
+vi.mock('./sync', () => ({
+    cancelHydration: mocks.cancelHydration,
+    hydrate: mocks.hydrate,
+}));
+vi.mock('./db', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./db')>()),
+    getActiveCacheDb: () => mocks.active,
+}));
 vi.mock('/@/renderer/store', () => ({
     useSettingsStore: {
         getState: () => ({ localCache: { firstSyncComplete: mocks.firstSyncComplete } }),
     },
 }));
 
-import { LibraryCacheDb } from './db';
-import { LIBRARY_RESYNC_FLAG, scheduleLibraryResyncOnce } from './library-resync-once';
+import { LIBRARY_RESYNC_FLAG, LibraryCacheDb } from './db';
+import { isLibraryResyncFlag, scheduleLibraryResyncOnce } from './library-resync-once';
 import { useCacheStore } from './store';
 
 const DB_NAME = 'feishin-cache:library-resync:user';
@@ -54,7 +63,9 @@ beforeEach(async () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
     mocks.firstSyncComplete = { srv1: { at: 1, partial: false } };
     db = new LibraryCacheDb(DB_NAME);
-    await db.open();
+    // As created by a version that did not have this re-sync yet.
+    await db.syncMeta.clear();
+    mocks.active = db;
 });
 
 afterEach(async () => {
@@ -62,6 +73,7 @@ afterEach(async () => {
     await Dexie.delete(DB_NAME);
     vi.restoreAllMocks();
     mocks.hydrate.mockClear();
+    mocks.cancelHydration.mockClear();
 });
 
 describe('scheduleLibraryResyncOnce', () => {
@@ -80,6 +92,40 @@ describe('scheduleLibraryResyncOnce', () => {
         expect(useCacheStore.getState().hydrationStates.songs).toBe('partial');
         expect(mocks.hydrate).toHaveBeenCalledWith(SERVER, 'full');
         expect(await db.syncMeta.get(LIBRARY_RESYNC_FLAG as never)).toBeDefined();
+        // A sweep that was already running must not write its cursor back.
+        expect(mocks.cancelHydration.mock.invocationCallOrder[0]).toBeLessThan(
+            mocks.hydrate.mock.invocationCallOrder[0],
+        );
+    });
+
+    it('leaves the sync of the next server alone after a switch', async () => {
+        await seedSong(db, 's1');
+        await db.syncMeta.put(fullSongsMeta);
+        mocks.active = undefined;
+
+        await scheduleLibraryResyncOnce(db, SERVER);
+
+        expect(mocks.cancelHydration).not.toHaveBeenCalled();
+        expect(mocks.hydrate).not.toHaveBeenCalled();
+        // Still due the next time that server is opened.
+        expect(await db.syncMeta.get(LIBRARY_RESYNC_FLAG as never)).toBeUndefined();
+    });
+
+    it('runs again for a DB that only has the flag of an earlier re-sync', async () => {
+        const oldFlag = 'libraryResync_2026_11_v1';
+        await db.artists.put({ Id: 'a1', Kind: 'Artist' } as never);
+        await db.syncMeta.bulkPut([
+            { ...fullSongsMeta, EntityType: 'artists' },
+            { ...fullSongsMeta, EntityType: oldFlag as never, hydrationState: 'none' },
+        ]);
+
+        await scheduleLibraryResyncOnce(db, SERVER);
+
+        expect((await db.syncMeta.get('artists'))?.hydrationState).toBe('partial');
+        // Neither flag row may be read back as an entity's hydration state.
+        expect(isLibraryResyncFlag(oldFlag)).toBe(true);
+        expect(isLibraryResyncFlag(LIBRARY_RESYNC_FLAG)).toBe(true);
+        expect(isLibraryResyncFlag('artists')).toBe(false);
     });
 
     it('rewinds albums too, and only entities that have cached rows', async () => {
@@ -123,6 +169,18 @@ describe('scheduleLibraryResyncOnce', () => {
         expect(await db.syncMeta.get('songs')).toBeUndefined();
         expect(await db.syncMeta.get(LIBRARY_RESYNC_FLAG as never)).toBeDefined();
         expect(mocks.hydrate).not.toHaveBeenCalled();
+    });
+
+    it('does not restart the first sync of a new DB', async () => {
+        await db.delete();
+        await db.open();
+        await seedSong(db, 's1');
+        await db.syncMeta.put({ ...fullSongsMeta, hydrationState: 'partial', nextStartIndex: 500 });
+
+        await scheduleLibraryResyncOnce(db, SERVER);
+
+        expect((await db.syncMeta.get('songs'))?.nextStartIndex).toBe(500);
+        expect(mocks.cancelHydration).not.toHaveBeenCalled();
     });
 
     it('leaves starting the pass to the first-sync gate while it is blocking', async () => {

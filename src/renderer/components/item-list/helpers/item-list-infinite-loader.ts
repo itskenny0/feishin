@@ -16,16 +16,19 @@ import {
     prepareExplicitRefresh,
     shouldRevalidateFromNetwork,
 } from '/@/renderer/cache';
+import { getActiveCacheDbFor } from '/@/renderer/cache/db';
 import { bumpListDataVersion } from '/@/renderer/components/item-list/item-table-list/table-version-store';
 import { useListContext } from '/@/renderer/context/list-context';
 import { eventEmitter } from '/@/renderer/events/event-emitter';
 import {
     ITEM_LIST_REFRESH_ALL,
     UserFavoriteEventPayload,
-    UserRatingEventPayload,
+    UserPlayCountEventPayload,
 } from '/@/renderer/events/events';
 import { getListRefreshMutationKey } from '/@/renderer/features/shared/components/list-refresh-button';
+import { logger } from '/@/renderer/utils/logger';
 import { LibraryItem, SortKeyRandom } from '/@/shared/types/domain-types';
+import { songCoverId, SongCoverSource } from '/@/shared/utils/song-cover-id';
 
 export const getListQueryKeyName = (itemType: LibraryItem): string => {
     switch (itemType) {
@@ -124,6 +127,9 @@ interface SharedListMaps {
 }
 const sharedListMaps = new Map<string, SharedListMaps>();
 
+// Keys of lists whose pages were read before rows were pruned from the cache.
+const prunedLists = new Set<string>();
+
 // Each distinct (server, itemType, query) combination gets its own entry —
 // including every incremental search keystroke. Cap the registry LRU-style
 // (Map insertion order; re-acquire moves a key to the back) so a long
@@ -146,6 +152,72 @@ const acquireSharedListMaps = (key: string): SharedListMaps => {
         sharedListMaps.delete(oldest);
     }
     return entry;
+};
+
+const dropRow = ({ dataMap, idToIndexMap }: SharedListMaps, index: number) => {
+    const id = String((dataMap.get(index) as undefined | { id?: unknown })?.id);
+    if (idToIndexMap.get(id) === index) idToIndexMap.delete(id);
+    dataMap.delete(index);
+};
+
+// Artist detail pages always report ALBUM_ARTIST, also for rows of the Artists list.
+const isSameItemKind = (a: LibraryItem, b: LibraryItem) =>
+    a === b || [a, b].every((t) => t === LibraryItem.ALBUM_ARTIST || t === LibraryItem.ARTIST);
+
+type UserDataTarget = Pick<UserFavoriteEventPayload, 'id' | 'itemType' | 'serverId'>;
+
+// Rows outlive the hook instance, so user data changed while the list is
+// unmounted (e.g. on a detail page) has to be patched here. Replaces only the
+// touched rows, so their memoized cells see a new object and the others do not.
+const patchSharedRows = (
+    { id: ids, itemType, serverId }: UserDataTarget,
+    value: { playCount: number } | { userFavorite: boolean } | { userRating: null | number },
+) => {
+    for (const [key, { dataMap, idToIndexMap }] of sharedListMaps) {
+        const [listServerId, listItemType] = JSON.parse(key);
+        if (listServerId !== serverId || !isSameItemKind(listItemType, itemType)) continue;
+
+        for (const id of ids) {
+            const index = idToIndexMap.get(id);
+            const row = index === undefined ? undefined : dataMap.get(index);
+            if (row) dataMap.set(index!, { ...row, ...value });
+        }
+    }
+};
+
+// Registered before any hook instance subscribes, so the rows are patched by the
+// time a mounted list re-renders.
+eventEmitter.on('USER_FAVORITE', (payload) =>
+    patchSharedRows(payload, { userFavorite: payload.favorite }),
+);
+eventEmitter.on('USER_RATING', (payload) =>
+    patchSharedRows(payload, { userRating: payload.rating }),
+);
+eventEmitter.on('USER_PLAY_COUNT', ({ playCounts, serverId }) =>
+    playCounts.forEach((playCount, id) =>
+        patchSharedRows({ id: [id], itemType: LibraryItem.SONG, serverId }, { playCount }),
+    ),
+);
+
+// Only marked here: the rows stay on screen until `onRangeChanged` has read the
+// visible pages again. Random lists are left out, a re-read would reshuffle them.
+eventEmitter.on('LIST_ROWS_PRUNED', ({ itemTypes, serverId }) => {
+    for (const key of sharedListMaps.keys()) {
+        const [listServerId, itemType, query] = JSON.parse(key);
+        if (listServerId !== serverId || !itemTypes.includes(itemType)) continue;
+        if (query.sortBy !== SortKeyRandom) prunedLists.add(key);
+    }
+});
+
+// For edits made while the list may be unmounted: emptied maps are re-fetched on
+// the next mount.
+export const clearInfiniteListMaps = (serverId: string, itemType: LibraryItem) => {
+    const prefix = `${JSON.stringify([serverId, itemType]).slice(0, -1)},`;
+    for (const [key, maps] of sharedListMaps) {
+        if (!key.startsWith(prefix)) continue;
+        maps.dataMap.clear();
+        maps.idToIndexMap.clear();
+    }
 };
 
 export const useItemListInfiniteLoader = ({
@@ -232,6 +304,12 @@ export const useItemListInfiniteLoader = ({
             // Mutate the shared maps in place (no clone) …
             const { dataMap, idToIndexMap } = maps;
 
+            // Drop the page's previous rows first: a shorter page must not keep
+            // old rows behind it, nor may moved ids keep their old index.
+            for (let index = startIndex; index < startIndex + itemsPerPage; index++) {
+                dropRow(maps, index);
+            }
+
             items.forEach((item, offset) => {
                 const index = startIndex + offset;
                 dataMap.set(index, item);
@@ -251,10 +329,11 @@ export const useItemListInfiniteLoader = ({
             // resolve per-cell like before.
             if (thumbnailVariant) {
                 const preload = preloadThumbnailUrls(
+                    // Same key the cells look up: songs use songCoverId, not imageId.
                     items.map((item) =>
-                        item && typeof item === 'object' && 'imageId' in (item as any)
-                            ? ((item as any).imageId as null | string | undefined)
-                            : undefined,
+                        itemType === LibraryItem.SONG
+                            ? songCoverId(item as SongCoverSource)
+                            : (item as null | { imageId?: null | string })?.imageId,
                     ),
                     thumbnailVariant,
                 );
@@ -278,7 +357,7 @@ export const useItemListInfiniteLoader = ({
                 };
             });
         },
-        [queryClient, dataQueryKey, thumbnailVariant],
+        [queryClient, dataQueryKey, itemsPerPage, itemType, thumbnailVariant],
     );
 
     // Upstream #2097: RANDOM sort must not re-fetch on remount — the server
@@ -309,8 +388,11 @@ export const useItemListInfiniteLoader = ({
             //
             // `forceNetwork` (the explicit-refresh path) skips the local
             // read entirely so the page repaints from a fresh server fetch.
+            //
+            // `sharedMaps` outlives this list, so a page that was asked for
+            // before a server switch must not get the next server's rows.
             let cachedItems: undefined | unknown[];
-            if (localFetchPage && !options?.forceNetwork) {
+            if (localFetchPage && !options?.forceNetwork && getActiveCacheDbFor(serverId)) {
                 try {
                     const cached = await localFetchPage({
                         limit: itemsPerPage,
@@ -375,7 +457,7 @@ export const useItemListInfiniteLoader = ({
                     // Write-through: persist the fresh server page into the
                     // local cache (bulkPut + search/row-cache invalidation)
                     // so sync-first reads and the next cold start see it.
-                    void applyListPageToCache(itemType, result.items);
+                    void applyListPageToCache(itemType, result.items, serverId);
                 });
 
             if (cachedItems) {
@@ -497,17 +579,56 @@ export const useItemListInfiniteLoader = ({
         throw refetchPromiseRef.current;
     }
 
+    // Pages not loaded since a refresh or prune hold stale rows; drop them so
+    // they reload when they come into view.
+    const dropUnloadedPages = useCallback(() => {
+        const { pagesLoaded } =
+            queryClient.getQueryData<InfiniteLoaderCacheData>(dataQueryKey) ?? getInitialData();
+        for (const index of [...sharedMaps.dataMap.keys()]) {
+            if (!pagesLoaded[Math.floor(index / itemsPerPage)]) dropRow(sharedMaps, index);
+        }
+    }, [dataQueryKey, itemsPerPage, queryClient, sharedMaps]);
+
+    const countQueryKeyRef = useRef(listCountQuery.queryKey);
+    countQueryKeyRef.current = listCountQuery.queryKey;
+
     const onRangeChangedBase = useCallback(
         async (range: { startIndex: number; stopIndex: number }) => {
             // Track the current visible range
             currentVisibleRangeRef.current = range;
+
+            let itemCount = totalItemCount ?? 0;
+
+            // The visible pages below are replaced in place, without skeletons.
+            const wasPruned = prunedLists.delete(sharedMapsKey);
+            if (wasPruned) {
+                queryClient.setQueryData(
+                    dataQueryKey,
+                    (old: InfiniteLoaderCacheData | undefined) =>
+                        old && { ...old, pagesLoaded: {} },
+                );
+                // The new count first: a page past the new end is in no cache, and
+                // a list scrolled to its end would show skeletons there.
+                await queryClient.invalidateQueries(
+                    { queryKey: countQueryKeyRef.current },
+                    { cancelRefetch: false },
+                );
+                itemCount = queryClient.getQueryData(countQueryKeyRef.current) ?? 0;
+                const { startIndex, stopIndex } = currentVisibleRangeRef.current;
+                // The view moves up by as much, like the grid does.
+                const past = Math.max(stopIndex - Math.max(itemCount - 1, 0), 0);
+                range = {
+                    startIndex: Math.max(startIndex - past, 0),
+                    stopIndex: stopIndex - past,
+                };
+            }
 
             const firstPage = Math.floor(range.startIndex / itemsPerPage);
             const lastPage = Math.max(
                 firstPage,
                 Math.min(
                     Math.floor(range.stopIndex / itemsPerPage),
-                    Math.ceil((totalItemCount ?? 0) / itemsPerPage) - 1,
+                    Math.ceil(itemCount / itemsPerPage) - 1,
                 ),
             );
 
@@ -523,8 +644,7 @@ export const useItemListInfiniteLoader = ({
             // Checking the page's first item self-heals every such mismatch.
             const isPageLoaded = (page: number) =>
                 (currentData?.pagesLoaded[page] ?? false) &&
-                (page * itemsPerPage >= (totalItemCount ?? 0) ||
-                    dataMapRef.current.has(page * itemsPerPage));
+                (page * itemsPerPage >= itemCount || dataMapRef.current.has(page * itemsPerPage));
 
             // Fetch EVERY unloaded page on screen: the virtualizer only reports
             // a range again when it changes, so a jump (scrollbar drag, scroll
@@ -537,6 +657,8 @@ export const useItemListInfiniteLoader = ({
                     await fetchPage(page);
                 }
             }
+
+            if (wasPruned) dropUnloadedPages();
 
             // Once everything visible is loaded, prefetch the adjacent pages
             if (allVisibleLoaded) {
@@ -551,6 +673,7 @@ export const useItemListInfiniteLoader = ({
                 }
 
                 if (
+                    (lastPage + 1) * itemsPerPage < itemCount &&
                     (lastPage + 1) * itemsPerPage - range.stopIndex <= thresholdDistance &&
                     !currentData?.pagesLoaded[lastPage + 1]
                 ) {
@@ -558,7 +681,16 @@ export const useItemListInfiniteLoader = ({
                 }
             }
         },
-        [itemsPerPage, fetchThreshold, queryClient, dataQueryKey, fetchPage, totalItemCount],
+        [
+            itemsPerPage,
+            fetchThreshold,
+            queryClient,
+            dataQueryKey,
+            dropUnloadedPages,
+            fetchPage,
+            sharedMapsKey,
+            totalItemCount,
+        ],
     );
 
     const onRangeChanged = useMemo(
@@ -590,8 +722,8 @@ export const useItemListInfiniteLoader = ({
             const currentData = queryClient.getQueryData<InfiniteLoaderCacheData>(dataQueryKey);
 
             if (force || currentData) {
-                // Reset data to initial state and clear all loaded pages
-                resetDataMaps();
+                // Mark every page as not loaded, but keep the rows on screen until
+                // the fresh page is here: a failed refresh must not blank the list.
                 await queryClient.setQueryData(dataQueryKey, (oldData: any) => {
                     if (!oldData) return getInitialData();
                     return {
@@ -617,8 +749,13 @@ export const useItemListInfiniteLoader = ({
 
             // Refetch the current page — forced to the network so an explicit
             // refresh always reflects the server, even when sync-first would
-            // otherwise serve the page from the local cache.
-            await fetchPage(pageToFetch, { forceNetwork: true });
+            // otherwise serve the page from the local cache. RANDOM reshuffles
+            // locally instead (prepareExplicitRefresh dropped the memo): a
+            // server page would be a slice of a different permutation than the
+            // other pages, giving duplicates and gaps.
+            await fetchPage(pageToFetch, { forceNetwork: !isRandomSort });
+
+            dropUnloadedPages();
 
             // Trigger range changed to ensure adjacent pages are prefetched if needed
             const startIndex = pageToFetch * itemsPerPage;
@@ -640,42 +777,6 @@ export const useItemListInfiniteLoader = ({
         [],
     );
 
-    const updateItems = useCallback(
-        (indexes: number[], value: object) => {
-            // Per-item, in-place update. We replace ONLY the touched indexes
-            // with a freshly-merged object (so the memoized card at that index
-            // sees a new `data` reference and re-renders) while leaving every
-            // other entry — and the Map itself — untouched. The previous code
-            // cloned the entire multi-thousand-entry Map on every heart click.
-            const dataMap = dataMapRef.current;
-            let changed = false;
-
-            indexes.forEach((index) => {
-                const existing = dataMap.get(index);
-                if (!existing || typeof existing !== 'object') {
-                    return;
-                }
-                dataMap.set(index, { ...(existing as any), ...(value as any) });
-                changed = true;
-            });
-
-            if (!changed) {
-                return;
-            }
-
-            // Bump the version so the list re-renders and re-reads the touched
-            // indexes via the stable `getItem` accessor.
-            queryClient.setQueryData(dataQueryKey, (prev: InfiniteLoaderCacheData) => {
-                const base = prev ?? getInitialData();
-                return {
-                    ...base,
-                    version: base.version + 1,
-                };
-            });
-        },
-        [queryClient, dataQueryKey],
-    );
-
     useEffect(() => {
         const handleRefresh = (payload: { key: string }) => {
             // The broadcast key (mobile pull-to-refresh) refreshes whichever
@@ -695,49 +796,57 @@ export const useItemListInfiniteLoader = ({
     }, [eventKey]);
 
     useEffect(() => {
-        const handleFavorite = (payload: UserFavoriteEventPayload) => {
-            if (payload.itemType !== itemType || payload.serverId !== serverId) {
-                return;
-            }
-
-            const dataIndexes = payload.id
-                .map((id: string) => idToIndexMapRef.current.get(id))
-                .filter((idx): idx is number => typeof idx === 'number');
-
-            if (dataIndexes.length === 0) {
-                return;
-            }
-
-            return updateItems(dataIndexes, { userFavorite: payload.favorite });
+        // An unmounted list does the same on its first range change.
+        const handlePruned = async () => {
+            if (!prunedLists.has(sharedMapsKey) || !currentVisibleRangeRef.current) return;
+            await onRangeChangedBase(currentVisibleRangeRef.current).catch((err) =>
+                logger.warn('Re-reading a list after a prune failed', {
+                    error: (err as Error)?.message,
+                    itemType,
+                }),
+            );
         };
 
-        const handleRating = (payload: UserRatingEventPayload) => {
-            if (payload.itemType !== itemType || payload.serverId !== serverId) {
+        eventEmitter.on('LIST_ROWS_PRUNED', handlePruned);
+        return () => {
+            eventEmitter.off('LIST_ROWS_PRUNED', handlePruned);
+        };
+    }, [itemType, onRangeChangedBase, sharedMapsKey]);
+
+    useEffect(() => {
+        // `patchSharedRows` has already updated the rows; re-render to show them.
+        const handleUserData = (payload: UserDataTarget) => {
+            if (
+                !isSameItemKind(payload.itemType, itemType) ||
+                payload.serverId !== serverId ||
+                !payload.id.some((id) => idToIndexMapRef.current.has(id))
+            ) {
                 return;
             }
 
-            const dataIndexes = payload.id
-                .map((id: string) => idToIndexMapRef.current.get(id))
-                .filter((idx): idx is number => typeof idx === 'number');
-
-            if (dataIndexes.length === 0) {
-                return;
-            }
-
-            return updateItems(dataIndexes, { userRating: payload.rating });
+            queryClient.setQueryData(dataQueryKey, (prev: InfiniteLoaderCacheData) => {
+                const base = prev ?? getInitialData();
+                return { ...base, version: base.version + 1 };
+            });
         };
 
-        eventEmitter.on('USER_FAVORITE', handleFavorite);
-        eventEmitter.on('USER_RATING', handleRating);
+        const handlePlayCount = (payload: UserPlayCountEventPayload) =>
+            handleUserData({
+                id: [...payload.playCounts.keys()],
+                itemType: LibraryItem.SONG,
+                serverId: payload.serverId,
+            });
+
+        eventEmitter.on('USER_FAVORITE', handleUserData);
+        eventEmitter.on('USER_PLAY_COUNT', handlePlayCount);
+        eventEmitter.on('USER_RATING', handleUserData);
 
         return () => {
-            eventEmitter.off('USER_FAVORITE', handleFavorite);
-            eventEmitter.off('USER_RATING', handleRating);
+            eventEmitter.off('USER_FAVORITE', handleUserData);
+            eventEmitter.off('USER_PLAY_COUNT', handlePlayCount);
+            eventEmitter.off('USER_RATING', handleUserData);
         };
-        // `idToIndexMapRef` is a stable ref; the handlers read its current
-        // value, so this effect no longer re-subscribes on every version bump
-        // (it previously depended on `data`).
-    }, [eventKey, itemType, serverId, updateItems]);
+    }, [dataQueryKey, itemType, queryClient, serverId]);
 
     const itemCount = totalItemCount ?? 0;
 
@@ -812,6 +921,5 @@ export const useItemListInfiniteLoader = ({
         loadedItems,
         onRangeChanged,
         refresh,
-        updateItems,
     };
 };

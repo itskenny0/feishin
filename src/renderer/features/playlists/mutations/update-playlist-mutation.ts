@@ -2,8 +2,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 
 import { api } from '/@/renderer/api';
-import { queryKeys } from '/@/renderer/api/query-keys';
-import { dropCachedPlaylistSongs } from '/@/renderer/features/playlists/queries/playlists-queries';
+import {
+    refreshPlaylistAfterEdit,
+    refreshPlaylistLists,
+} from '/@/renderer/features/playlists/mutations/refresh-playlists';
 import { MutationHookArgs } from '/@/renderer/lib/react-query';
 import { UpdatePlaylistArgs, UpdatePlaylistResponse } from '/@/shared/types/domain-types';
 
@@ -25,19 +27,8 @@ export const useUpdatePlaylist = (args: MutationHookArgs) => {
             if (!serverId) return;
 
             // Smart-playlist rule changes alter the tracklist too.
-            if (query?.id) await dropCachedPlaylistSongs(query.id);
-            queryClient.invalidateQueries({
-                queryKey: queryKeys.playlists.list(serverId),
-            });
-
-            if (query?.id) {
-                queryClient.invalidateQueries({
-                    queryKey: queryKeys.playlists.detail(serverId, query.id),
-                });
-                queryClient.invalidateQueries({
-                    queryKey: queryKeys.playlists.songList(serverId, query.id),
-                });
-            }
+            if (query?.id) await refreshPlaylistAfterEdit(queryClient, serverId, query.id);
+            else refreshPlaylistLists(queryClient, serverId);
         },
         ...options,
     });

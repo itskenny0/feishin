@@ -5,11 +5,10 @@
 
 import type { Song } from '/@/shared/types/domain-types';
 
-import type { LocalMediaStore } from '../media-store';
 import type { OfflineTargetRow } from '../types';
 
 import { getActiveCacheDb } from '../db';
-import { localMediaStore, normalizeTargetStatus, targetKey } from '../media-store';
+import { LocalMediaStore, normalizeTargetStatus, targetKey } from '../media-store';
 import { isUpToDate, sourceTagFor } from './dedup';
 import { streamTargetSongs, withRetry } from './enumerate';
 import { publishProgress, publishQueue } from './progress';
@@ -44,9 +43,6 @@ const PENDING = new Set<OfflineTargetRow['Status']>([
 
 export class OfflineDownloadManager {
     protected getStore: () => LocalMediaStore;
-    // Per-target abort controllers so a single target can be paused/cancelled
-    // (or preempted) without touching the others.
-    private aborts = new Map<string, AbortController>();
     private enqueueSeq = 0;
     private idleWaiters: Array<() => void> = [];
     // Called after a target settles or a target/all are removed, so callers can
@@ -59,9 +55,17 @@ export class OfflineDownloadManager {
     // pump loops again instead of declaring the queue idle (closes the race
     // between the last empty poll and the pump releasing).
     private rekick = false;
+    // Downloads in flight, by target key: the abort controller, so a single
+    // target can be paused/cancelled (or preempted), and the store it writes to.
+    private running = new Map<string, { abort: AbortController; store: LocalMediaStore }>();
 
     constructor(
-        getStore: () => LocalMediaStore = () => localMediaStore,
+        // Each store is pinned to the DB active when it is taken, so a download
+        // still running across a server switch finishes into its own server's DB.
+        getStore: () => LocalMediaStore = () => {
+            const db = getActiveCacheDb();
+            return new LocalMediaStore(() => db);
+        },
         onChanged: () => Promise<void> = async () => {},
     ) {
         this.getStore = getStore;
@@ -70,7 +74,7 @@ export class OfflineDownloadManager {
 
     /** Abort the in-flight download of a specific target (pause/cancel/preempt). */
     abortTarget(key: string): void {
-        this.aborts.get(key)?.abort();
+        this.running.get(key)?.abort.abort();
     }
 
     /** Upsert a target to `queued` and kick the loop. Idempotent. */
@@ -182,7 +186,7 @@ export class OfflineDownloadManager {
                 } catch (err) {
                     allOk = false;
                     console.warn(`${TAG} healSongMeta: enumerate failed, skipping target`, {
-                        err,
+                        err: (err as Error).message,
                         key: t.Key,
                     });
                 }
@@ -201,11 +205,11 @@ export class OfflineDownloadManager {
     }
 
     /** Pause a target: stop its in-flight download and drop it from the queue. */
-    async pause(key: string): Promise<void> {
+    async pause(key: string, store: LocalMediaStore = this.getStore()): Promise<void> {
         // Abort first so no worker builds a 'downloading' status write after
         // the pause has been recorded.
         this.abortTarget(key);
-        await this.getStore().patchTarget(key, {
+        await store.patchTarget(key, {
             EnqueuedAt: undefined,
             Preempt: false,
             Status: 'paused',
@@ -215,31 +219,56 @@ export class OfflineDownloadManager {
 
     /** Pause whichever target is currently downloading/enumerating (if any). */
     async pauseActive(): Promise<void> {
+        // The one actually running first: after a server switch the active DB
+        // does not list it.
+        const [running] = this.running;
+        if (running) return this.pause(running[0], running[1].store);
         const active = (await this.getStore().listTargets()).find(
             (t) => t.Status === 'downloading' || t.Status === 'enumerating',
         );
         if (active) await this.pause(active.Key);
     }
 
+    /** Pause the whole queue, so no other target starts in place of the active one. */
+    async pauseAll(): Promise<void> {
+        // A running download may belong to a server the user has since switched
+        // away from, so its DB is paused too. The writes start in the same tick
+        // as the abort, so the pump cannot pick another target in between.
+        const stores = [this.getStore()];
+        for (const { abort, store } of this.running.values()) {
+            abort.abort();
+            stores.push(store);
+        }
+        await Promise.all(stores.map((store) => store.pauseTargets(READY)));
+        console.info(`${TAG} paused all`);
+    }
+
     /**
-     * Launch/periodic delta pass: for each settled `complete` target, count the
-     * server's current songs (streamed enumeration) and re-queue only when it
-     * grew. Cheap — enumeration is cache-served. User-owned states
+     * Daily delta pass: for each settled `complete` target, count the server's
+     * current songs and re-queue only when it grew. Enumeration goes to the
+     * server, without backoff retries: a deleted target must stay cheap and a
+     * transient failure is retried on a later pass. User-owned states
      * (partial/error/paused) are left alone.
      */
     async refreshTargets(): Promise<void> {
         for (const t of await this.getStore().listTargets()) {
             if (t.Status !== 'complete') continue;
-            let found = 0;
+            // Unique: a playlist may hold a song twice, but it downloads once.
+            const ids = new Set<string>();
             try {
-                for await (const page of streamTargetSongs(t)) found += page.length;
+                for await (const page of streamTargetSongs(t, undefined, { retry: false })) {
+                    for (const song of page) ids.add(song.id);
+                }
             } catch (err) {
-                console.warn(`${TAG} refresh: enumerate failed`, { err, key: t.Key });
+                console.warn(`${TAG} refresh: enumerate failed`, {
+                    err: (err as Error).message,
+                    key: t.Key,
+                });
                 continue;
             }
-            if (found > (t.DownloadedCount ?? 0)) {
+            if (ids.size > (t.DownloadedCount ?? 0)) {
                 console.info(`${TAG} refresh: target grew, re-queue`, {
-                    found,
+                    found: ids.size,
                     key: t.Key,
                     was: t.DownloadedCount,
                 });
@@ -257,8 +286,8 @@ export class OfflineDownloadManager {
 
     /** Remove every target and wipe all offline blobs. */
     async removeAll(): Promise<void> {
-        for (const [, ac] of this.aborts) ac.abort();
-        this.aborts.clear();
+        for (const { abort } of this.running.values()) abort.abort();
+        this.running.clear();
         await this.getStore().clearAll();
         await this.onChanged();
     }
@@ -397,14 +426,19 @@ export class OfflineDownloadManager {
                         await (this.processHook ?? ((t) => this.processTarget(t)))(fresh);
                     } catch (err) {
                         console.warn(`${TAG} process threw`, { err, key: fresh.Key });
-                        await store.patchTarget(fresh.Key, {
-                            EnqueuedAt: undefined,
-                            LastError: (err as Error).message ?? String(err),
-                            Preempt: false,
-                            Status: 'error',
-                        });
+                        this.running.delete(fresh.Key);
+                        // The target's DB may be gone (server removed, cache
+                        // reset); that must not stop the rest of the queue.
+                        await store
+                            .patchTarget(fresh.Key, {
+                                EnqueuedAt: undefined,
+                                LastError: (err as Error).message ?? String(err),
+                                Preempt: false,
+                                Status: 'error',
+                            })
+                            .catch((e) => console.warn(`${TAG} error not recorded`, e));
                     }
-                    next = this.pickNext(await store.listTargets());
+                    next = this.pickNext(await this.getStore().listTargets());
                 }
             } while (this.rekick);
         } catch (err) {
@@ -440,14 +474,15 @@ export class OfflineDownloadManager {
      * Download every song of a target, streaming enumeration into a bounded
      * worker pool so downloads start on page 1. Dedups against existing blobs
      * (skips a song whose current copy is already on disk), enforces the global
-     * byte cap, and writes a SourceTag on each new blob. Settles the target
-     * complete / partial / error and clears EnqueuedAt.
+     * byte cap (over every target's blobs), and writes a SourceTag on each new
+     * blob. Settles the target complete / partial / error and clears EnqueuedAt.
      */
     protected async processTarget(target: OfflineTargetRow): Promise<void> {
         const store = this.getStore();
+        const db = getActiveCacheDb();
         const { Key: key, Name: name, ServerId: serverId } = target;
         const abort = new AbortController();
-        this.aborts.set(key, abort);
+        this.running.set(key, { abort, store });
         const startedAt = Date.now();
 
         // Conditional on the row still being ready: a pause/remove landing
@@ -458,7 +493,7 @@ export class OfflineDownloadManager {
             (t) => READY.has(t.Status),
         );
         if (!started || abort.signal.aborted) {
-            this.aborts.delete(key);
+            this.running.delete(key);
             console.info(`${TAG} skip stale dequeue`, { key });
             return;
         }
@@ -479,8 +514,10 @@ export class OfflineDownloadManager {
         let total: number | undefined;
         let phase: 'downloading' | 'enumerating' = 'enumerating';
         let pageIndex = 0;
-        // Bytes committed OR reserved by an in-flight worker (cap accounting).
-        let reservedBytes = seededBytes;
+        // Sizes of the downloads in flight, by song id. The storage cap is global
+        // (every target's blobs), so they count on top of store.totalBytes().
+        const pendingSizes = new Map<string, number>();
+        const pendingBytes = (): number => [...pendingSizes.values()].reduce((a, b) => a + b, 0);
         const maxBytes = this.getMaxBytes();
         const streaming = store.supportsStreaming();
         // In-run dedup ONLY (same song enumerated twice across overlapping
@@ -515,6 +552,12 @@ export class OfflineDownloadManager {
 
         const worker = async (): Promise<void> => {
             while (!abort.signal.aborted && !capHit) {
+                // Server removed or cache reset: nothing more can be saved.
+                if (db && !db.isOpen()) {
+                    console.warn(`${TAG} cache DB closed, dropping target`, { key });
+                    abort.abort();
+                    return;
+                }
                 if (cursor >= pending.length) {
                     if (enumerationDone) return;
                     // Wait for more pages to enumerate.
@@ -538,26 +581,31 @@ export class OfflineDownloadManager {
                     continue;
                 }
 
+                // The cap is checked before touching a stale copy, so hitting it
+                // never loses a song that is already downloaded.
+                const staleBytes = existing?.ByteSize ?? 0;
+                const projected = song.size && song.size > 0 ? song.size : 1024 * 1024;
+                // The total is read from disk every time: removing another target
+                // while this one runs frees space.
+                if (
+                    (await store.totalBytes()) - staleBytes + pendingBytes() + projected >
+                    maxBytes
+                ) {
+                    capHit = true;
+                    return;
+                }
+                pendingSizes.set(song.id, projected);
+
                 // Stale existing copy (fingerprint clearly differs): drop it
                 // before re-downloading, preserving its membership under OTHER
                 // targets so those don't silently lose the song.
                 let priorKeys: string[] = [];
                 if (existing) {
                     priorKeys = existing.EntityKeys.filter((k) => k !== key);
-                    if (alreadyHave.has(song.id)) {
-                        bytesDownloaded -= existing.ByteSize;
-                        reservedBytes -= existing.ByteSize;
-                    }
+                    if (alreadyHave.has(song.id)) bytesDownloaded -= staleBytes;
                     await store.deleteBlobBytes(serverId, song.id);
                 }
 
-                const projected = song.size && song.size > 0 ? song.size : 1024 * 1024;
-                if (Number.isFinite(maxBytes) && reservedBytes + projected > maxBytes) {
-                    capHit = true;
-                    return;
-                }
-                reservedBytes += projected;
-                let songReserved = projected;
                 try {
                     // Resolving the stream URL is its own round-trip to the server and
                     // just as susceptible to a transient 502/503 under load as any
@@ -591,11 +639,9 @@ export class OfflineDownloadManager {
                             url,
                         });
                         size = res.size;
-                        reservedBytes += size - projected;
-                        songReserved = size;
-                        if (Number.isFinite(maxBytes) && bytesDownloaded + size > maxBytes) {
+                        pendingSizes.delete(song.id); // on disk now
+                        if ((await store.totalBytes()) + pendingBytes() > maxBytes) {
                             await store.deleteBlobBytes(serverId, song.id);
-                            reservedBytes -= size;
                             capHit = true;
                             return;
                         }
@@ -604,10 +650,9 @@ export class OfflineDownloadManager {
                         if (!resp.ok)
                             throw new Error(`HTTP ${resp.status} downloading offline audio`);
                         const blob = await resp.blob();
-                        reservedBytes += blob.size - projected;
-                        songReserved = blob.size;
-                        if (Number.isFinite(maxBytes) && bytesDownloaded + blob.size > maxBytes) {
-                            reservedBytes -= blob.size;
+                        pendingSizes.set(song.id, blob.size);
+                        if ((await store.totalBytes()) + pendingBytes() > maxBytes) {
+                            pendingSizes.delete(song.id);
                             capHit = true;
                             return;
                         }
@@ -619,13 +664,13 @@ export class OfflineDownloadManager {
                             songId: song.id,
                             sourceTag,
                         });
+                        pendingSizes.delete(song.id);
                         size = blob.size;
                     }
                     // Restore memberships the stale blob had under other targets.
                     for (const k of priorKeys) {
                         await store.addEntityMembership(serverId, song.id, k);
                     }
-                    songReserved = 0;
                     bytesDownloaded += size;
                     done += 1;
                     // Flip the PERSISTED Status the first time real bytes land, not
@@ -646,7 +691,7 @@ export class OfflineDownloadManager {
                     });
                     push();
                 } catch (err) {
-                    reservedBytes -= songReserved;
+                    pendingSizes.delete(song.id);
                     if (abort.signal.aborted) return;
                     failed = true;
                     console.warn(`${TAG} item failed`, { err, key, songId: song.id });
@@ -660,7 +705,7 @@ export class OfflineDownloadManager {
             for await (const page of streamTargetSongs(target, abort.signal)) {
                 // Persist every enumerated song's metadata so the "Available
                 // offline" view can render it regardless of the library sweep.
-                void cacheOfflineSongMeta(page);
+                void cacheOfflineSongMeta(page, db);
                 for (const song of page) {
                     if (seen.has(song.id)) continue;
                     seen.add(song.id);
@@ -680,7 +725,7 @@ export class OfflineDownloadManager {
             enumerationDone = true;
             abort.abort();
             await Promise.allSettled(pool);
-            this.aborts.delete(key);
+            this.running.delete(key);
             publishProgress(undefined);
             // Aborted mid-enumeration (pause / cancel / preempt): leave the
             // status the control set — do NOT mark it error.
@@ -699,7 +744,7 @@ export class OfflineDownloadManager {
 
         enumerationDone = true;
         await Promise.allSettled(pool);
-        this.aborts.delete(key);
+        this.running.delete(key);
         publishProgress(undefined);
 
         // Aborted (paused / cancelled / preempted): leave the Status the control

@@ -13,12 +13,11 @@
 .tab {
     padding: var(--theme-spacing-md);
     font-weight: 500;
-    color: var(--theme-btn-subtle-fg);
+    color: var(--theme-colors-foreground);
     transition: color 0.2s ease-in-out;
 
     &:hover {
-        color: var(--theme-btn-subtle-fg-hover);
-        background: var(--theme-btn-subtle-bg-hover);
+        background: var(--theme-colors-surface);
     }
 }
 
@@ -27,7 +26,7 @@
 }
 
 .tab[data-active] {
-    color: var(--theme-btn-subtle-fg);
+    color: var(--theme-colors-foreground);
     background: none;
     border-color: var(--theme-colors-primary-filled);
 

@@ -169,7 +169,9 @@ export const AlbumListView = ({
             isFilterValueSet(query[FILTER_KEYS.ALBUM._CUSTOM]) ||
             isFilterValueSet(query[FILTER_KEYS.ALBUM.ARTIST_IDS]) ||
             query[FILTER_KEYS.ALBUM.COMPILATION] !== undefined ||
-            query[FILTER_KEYS.ALBUM.FAVORITE] !== undefined ||
+            // A favorite filter the caller fixes (Favorites page) is not the user's.
+            (query[FILTER_KEYS.ALBUM.FAVORITE] !== undefined &&
+                overrideQuery?.favorite === undefined) ||
             isFilterValueSet(query[FILTER_KEYS.ALBUM.GENRE_ID]) ||
             query[FILTER_KEYS.ALBUM.HAS_RATING] !== undefined ||
             isFilterValueSet(query[FILTER_KEYS.ALBUM.MAX_YEAR]) ||
@@ -191,7 +193,6 @@ export const AlbumListView = ({
                     description={t('emptyState.searchDescription')}
                     icon="search"
                     title={t('emptyState.searchTitle')}
-                    {...emptyState}
                 />
             );
         }

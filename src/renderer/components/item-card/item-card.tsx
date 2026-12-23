@@ -108,7 +108,6 @@ export const ItemCard = ({
 }: ItemCardProps) => {
     const showRatings = useShowRatings();
     const showFavorites = useShowFavorites();
-    const imageUrl = getImageUrl(data);
     const rows = providedRows || [];
 
     switch (type) {
@@ -123,7 +122,6 @@ export const ItemCard = ({
                     enableNavigation={enableNavigation}
                     imageAsLink={imageAsLink}
                     imageFetchPriority={imageFetchPriority}
-                    imageUrl={imageUrl}
                     internalState={internalState}
                     isRound={isRound}
                     itemType={itemType}
@@ -145,7 +143,6 @@ export const ItemCard = ({
                     enableNavigation={enableNavigation}
                     imageAsLink={imageAsLink}
                     imageFetchPriority={imageFetchPriority}
-                    imageUrl={imageUrl}
                     internalState={internalState}
                     isRound={isRound}
                     itemType={itemType}
@@ -167,7 +164,6 @@ export const ItemCard = ({
                     enableNavigation={enableNavigation}
                     imageAsLink={imageAsLink}
                     imageFetchPriority={imageFetchPriority}
-                    imageUrl={imageUrl}
                     internalState={internalState}
                     isRound={isRound}
                     itemType={itemType}
@@ -187,7 +183,6 @@ export interface ItemCardDerivativeProps extends Omit<ItemCardProps, 'type'> {
     enableNavigation?: boolean;
     imageAsLink?: boolean;
     imageFetchPriority?: 'auto' | 'high' | 'low';
-    imageUrl: string | undefined;
     internalState?: ItemListStateActions;
     rows: DataRow[];
     showFavorite: boolean;
@@ -307,22 +302,16 @@ const ItemCardStandardImageArea = memo(function ItemCardStandardImageArea({
         },
     });
 
-    // Capture-phase guard: swallow both the post-long-press click (handled by
-    // the hook) AND the post-onPress duplicate-navigation click. Capture runs
-    // before React Router's <Link> onClick, so preventDefault here stops the
-    // native navigation cleanly.
-    const handleAreaClickCapture = useCallback(
-        (event: React.MouseEvent<HTMLElement>) => {
-            if (suppressNextClickRef.current) {
-                suppressNextClickRef.current = false;
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-            }
-            longPressHandlers.onClickCapture(event);
-        },
-        [longPressHandlers],
-    );
+    // Capture-phase guard: swallow the post-onPress duplicate-navigation click.
+    // Capture runs before React Router's <Link> onClick, so preventDefault here
+    // stops the native navigation cleanly.
+    const handleAreaClickCapture = useCallback((event: React.MouseEvent<HTMLElement>) => {
+        if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    }, []);
 
     const isFavorite = 'userFavorite' in data && (data as { userFavorite: boolean }).userFavorite;
     const userRating =
@@ -504,18 +493,13 @@ const CompactItemCardImageArea = memo(function CompactItemCardImageArea({
         },
     });
 
-    const handleAreaClickCapture = useCallback(
-        (event: React.MouseEvent<HTMLElement>) => {
-            if (suppressNextClickRef.current) {
-                suppressNextClickRef.current = false;
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-            }
-            longPressHandlers.onClickCapture(event);
-        },
-        [longPressHandlers],
-    );
+    const handleAreaClickCapture = useCallback((event: React.MouseEvent<HTMLElement>) => {
+        if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    }, []);
 
     const isFavorite = 'userFavorite' in data && (data as { userFavorite: boolean }).userFavorite;
     const userRating =
@@ -1596,14 +1580,6 @@ export const getDataRows = (type?: 'compact' | 'default' | 'poster'): DataRow[] 
 
 export const getDataRowsCount = () => {
     return getDataRows().length;
-};
-
-const getImageUrl = (data: Album | AlbumArtist | Artist | Genre | Playlist | Song | undefined) => {
-    if (data && 'imageUrl' in data) {
-        return data.imageUrl || undefined;
-    }
-
-    return undefined;
 };
 
 const GenreImagePlaceholder = ({ className, name }: { className?: string; name: string }) => {

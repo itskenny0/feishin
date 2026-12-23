@@ -4,12 +4,8 @@ import { useCallback } from 'react';
 
 import { api } from '/@/renderer/api';
 import { queryKeys } from '/@/renderer/api/query-keys';
-import {
-    getActiveCacheDb,
-    isCacheAvailableSync,
-    toCachedSongRow,
-    writeSnapshot,
-} from '/@/renderer/cache';
+import { isCacheAvailableSync, toCachedSongRow, writeSnapshot } from '/@/renderer/cache';
+import { getActiveCacheDbFor } from '/@/renderer/cache/db';
 import { usePlayerEvents } from '/@/renderer/features/player/audio-player/hooks/use-player-events';
 import { updateQueueSong } from '/@/renderer/store/player.store';
 import { logger } from '/@/renderer/utils/logger';
@@ -44,7 +40,7 @@ export const useUpdateCurrentSong = () => {
                         // detail route, etc.) the cache wins on first frame.
                         if (isCacheAvailableSync() && fresh) {
                             try {
-                                const db = getActiveCacheDb();
+                                const db = getActiveCacheDbFor(currentSong._serverId);
                                 if (db) await db.songs.put(toCachedSongRow(fresh));
                             } catch {
                                 /* swallow */
@@ -57,7 +53,7 @@ export const useUpdateCurrentSong = () => {
                 });
 
                 if (updatedSong) {
-                    const { _uniqueId, ...currentSongData } = currentSong;
+                    const { _contextPlaylistId, _uniqueId, ...currentSongData } = currentSong;
 
                     if (!isEqual(currentSongData, updatedSong)) {
                         updateQueueSong(currentSong.id, updatedSong);

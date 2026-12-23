@@ -83,12 +83,16 @@ export const BottomSheet = ({ ariaLabel, children, onClose, opened, title }: Bot
         };
     }, [opened, id, onClose]);
 
-    // Entrance slide-up. We re-arm whenever the sheet (re-)opens so a
-    // re-open after a swipe-dismiss animates back in cleanly.
+    // Slide up on open and back down on close. AnimatePresence keeps the sheet
+    // mounted while the backdrop fades out, and ending off-screen lets the next
+    // open slide in again.
     useEffect(() => {
         if (!opened) return;
         const controls = animate(swipeY, 0, { duration: 0.28, ease: 'easeOut' });
-        return () => controls.stop();
+        return () => {
+            controls.stop();
+            animate(swipeY, window.innerHeight, { duration: 0.18, ease: 'easeIn' });
+        };
     }, [opened, swipeY]);
 
     // Non-passive native touch listener for swipe-to-dismiss. Mirrors
@@ -104,6 +108,7 @@ export const BottomSheet = ({ ariaLabel, children, onClose, opened, title }: Bot
         let startX = 0;
         let lastY = 0;
         let lastTime = 0;
+        let velocityY = 0;
         let active = false;
         let claimed = false;
 
@@ -118,6 +123,7 @@ export const BottomSheet = ({ ariaLabel, children, onClose, opened, title }: Bot
             startY = touch.clientY;
             lastY = startY;
             lastTime = performance.now();
+            velocityY = 0;
             active = true;
             claimed = false;
         };
@@ -148,8 +154,10 @@ export const BottomSheet = ({ ariaLabel, children, onClose, opened, title }: Bot
             e.preventDefault();
             // Mild rubber-band so the drag feels weighty, not 1:1.
             swipeY.set(Math.max(0, dy * 0.75));
+            const now = performance.now();
+            velocityY = ((touch.clientY - lastY) / Math.max(1, now - lastTime)) * 1000;
             lastY = touch.clientY;
-            lastTime = performance.now();
+            lastTime = now;
         };
 
         const onTouchEnd = () => {
@@ -160,9 +168,8 @@ export const BottomSheet = ({ ariaLabel, children, onClose, opened, title }: Bot
             if (!wasClaimed) return;
 
             const offset = swipeY.get();
-            const elapsed = Math.max(16, performance.now() - lastTime);
-            const recentDy = lastY - startY;
-            const velocity = (recentDy / elapsed) * 1000;
+            // velocityY is frozen between moves; drop it once the finger has held still.
+            const velocity = performance.now() - lastTime > 120 ? 0 : velocityY;
 
             const height = el.getBoundingClientRect().height || sheetH;
             if (offset > 120 || velocity > 500) {

@@ -1,3 +1,4 @@
+import { jsonErrorReplacer } from '/@/renderer/utils/json-error-replacer';
 import { LogLevel, LogSeverity } from '/@/shared/logger/types';
 
 export type { LogLevel, LogSeverity };
@@ -110,29 +111,29 @@ export const normalizeLogLevel = (value: null | string | undefined): LogLevel =>
 
 // Debounce configuration
 const DEBOUNCE_INTERVAL = 200; // milliseconds
-const DEBOUNCE_MAP = new Map<string, { count: number; lastLog: number }>();
+const DEBOUNCE_MAP = new Map<string, number>(); // serialised call -> repeat count
 
-// Periodically flush the debounce map
-setInterval(() => {
-    const now = Date.now();
-    for (const [key, value] of DEBOUNCE_MAP.entries()) {
-        if (now - value.lastLog >= DEBOUNCE_INTERVAL) {
-            const [level, message, meta] = JSON.parse(key) as [LogSeverity, string, any];
-            const messageStr = message ? String(message) : '';
-            const logStr = formatLogLine(level, messageStr, value.count);
+// Emits everything collected in the last debounce window.
+const flush = () => {
+    const entries = [...DEBOUNCE_MAP];
+    DEBOUNCE_MAP.clear();
 
-            if (meta !== undefined && meta !== null) {
-                console.log(logStr, meta);
-            } else {
-                console.log(logStr);
-            }
+    for (const [key, count] of entries) {
+        const [level, message, meta] = JSON.parse(key) as [LogSeverity, string, any];
+        const messageStr = message ? String(message) : '';
+        const logStr = formatLogLine(level, messageStr, count);
+        // Chromium devtools hides console.debug by default.
+        const method = level === 'debug' ? 'log' : level;
 
-            forwardToElectronLog(level, messageStr, meta, value.count);
-
-            DEBOUNCE_MAP.delete(key);
+        if (meta !== undefined && meta !== null) {
+            console[method](logStr, meta);
+        } else {
+            console[method](logStr);
         }
+
+        forwardToElectronLog(level, messageStr, meta, count);
     }
-}, DEBOUNCE_INTERVAL);
+};
 
 class ConsoleLogger implements Logger {
     debug: LogFn = NO_OP;
@@ -159,16 +160,17 @@ class ConsoleLogger implements Logger {
     private initializeLoggers(level: LogLevel) {
         const withDebounce = (logLevel: LogSeverity): LogFn => {
             return (message?: any, meta?: any) => {
-                const key = JSON.stringify([logLevel, message, meta]);
-                const now = Date.now();
-                const existing = DEBOUNCE_MAP.get(key);
-
-                if (existing) {
-                    existing.count++;
-                    existing.lastLog = now;
-                } else {
-                    DEBOUNCE_MAP.set(key, { count: 1, lastLog: now });
+                let key: string;
+                try {
+                    key = JSON.stringify([logLevel, message, meta], jsonErrorReplacer);
+                } catch {
+                    // Circular metadata: logging must never throw into the caller.
+                    key = JSON.stringify([logLevel, String(message), String(meta)]);
                 }
+
+                // The timer only runs while something is waiting to be flushed.
+                if (DEBOUNCE_MAP.size === 0) setTimeout(flush, DEBOUNCE_INTERVAL);
+                DEBOUNCE_MAP.set(key, (DEBOUNCE_MAP.get(key) ?? 0) + 1);
             };
         };
 

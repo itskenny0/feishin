@@ -90,35 +90,34 @@ export const PlaylistDetailAlbumView = ({ data }: { data: PlaylistSongListRespon
     const playlistSongs = useMemo(() => data?.items ?? [], [data?.items]);
 
     const albumControlOverrides = useMemo<Partial<ItemControls>>(() => {
+        // Album rows stand for the playlist's own songs, not the whole album.
+        const rowsToSongs = (rows: (PlaylistAlbumRow | Song)[]): Song[] =>
+            rows.flatMap((row) =>
+                row._itemType === LibraryItem.ALBUM
+                    ? sortSongList(
+                          (row as PlaylistAlbumRow)._playlistSongs ?? [],
+                          SongListSort.ALBUM,
+                          SortOrder.ASC,
+                      )
+                    : [row as Song],
+            );
+
         return {
             onFavorite: undefined,
             onMore: ({ event, internalState, item }: DefaultItemControlProps) => {
-                if (!event) return;
+                if (!event || !item) return;
 
-                const selected = internalState?.getSelected();
+                // Act on the selection only if the clicked row is part of it.
+                const rowId = internalState?.extractRowId(item);
+                const isSelected = Boolean(rowId && internalState?.isSelected(rowId));
+                if (!isSelected) internalState?.setSelected([item as any]);
 
-                if (selected?.length === 0 && !item) {
-                    return;
-                }
-
-                let itemsToUse: (PlaylistAlbumRow | Song)[];
-                if ((selected?.length ?? 0) > 0) {
-                    itemsToUse = selected as (PlaylistAlbumRow | Song)[];
-                } else {
-                    itemsToUse = [item as PlaylistAlbumRow | Song];
-                }
-
-                const songs: Song[] = [];
-                for (const item of itemsToUse) {
-                    if (item._itemType === LibraryItem.ALBUM) {
-                        songs.push(...((item as PlaylistAlbumRow)._playlistSongs ?? []));
-                    } else if (item._itemType === LibraryItem.SONG) {
-                        songs.push(item as Song);
-                    }
-                }
+                const rows = (isSelected ? internalState!.getSelected() : [item]) as (
+                    PlaylistAlbumRow | Song
+                )[];
 
                 ContextMenuController.call({
-                    cmd: { items: songs, type: LibraryItem.PLAYLIST_SONG },
+                    cmd: { items: rowsToSongs(rows), type: LibraryItem.PLAYLIST_SONG },
                     event,
                 });
             },
@@ -129,15 +128,24 @@ export const PlaylistDetailAlbumView = ({ data }: { data: PlaylistSongListRespon
             }: DefaultItemControlProps & { playType: Play }) => {
                 if (!item) return;
 
-                const rowSongs = (item as PlaylistAlbumRow)._playlistSongs;
-                if (itemType === LibraryItem.ALBUM && rowSongs?.length) {
-                    player.addToQueueByData(
-                        sortSongList(rowSongs, SongListSort.ALBUM, SortOrder.ASC),
-                        playType,
-                    );
+                if (
+                    itemType === LibraryItem.ALBUM &&
+                    (item as PlaylistAlbumRow)._playlistSongs?.length
+                ) {
+                    player.addToQueueByData(rowsToSongs([item as PlaylistAlbumRow]), playType);
                     return;
                 }
                 player.addToQueueByFetch(item._serverId, [item.id], itemType, playType);
+            },
+            // The play hotkeys go through this one, not onPlay.
+            onPlaySelected: ({
+                internalState,
+                playType,
+            }: DefaultItemControlProps & { playType: Play }) => {
+                const songs = rowsToSongs(
+                    (internalState?.getSelected() ?? []) as (PlaylistAlbumRow | Song)[],
+                );
+                if (songs.length > 0) player.addToQueueByData(songs, playType);
             },
             onRating: undefined,
         };
@@ -151,7 +159,15 @@ export const PlaylistDetailAlbumView = ({ data }: { data: PlaylistSongListRespon
         setListData?.(filteredAndSortedSongs);
     }, [filteredAndSortedSongs, setListData]);
 
-    const { handleOnScrollEnd, scrollOffset } = useItemListScrollPersist({ enabled: true });
+    const isMobileShell = useIsMobileShell();
+    // A Detail choice saved on a wider screen falls back to the grid on phones.
+    const shownDisplay =
+        isMobileShell && display === ListDisplayType.DETAIL ? ListDisplayType.GRID : display;
+
+    const { handleOnScrollEnd, scrollOffset } = useItemListScrollPersist({
+        enabled: true,
+        scope: shownDisplay === ListDisplayType.DETAIL ? 'detail' : undefined,
+    });
     const { handleColumnReordered } = useItemListColumnReorder({
         itemListKey: ItemListKey.PLAYLIST_ALBUM,
     });
@@ -175,13 +191,8 @@ export const PlaylistDetailAlbumView = ({ data }: { data: PlaylistSongListRespon
         );
     }, [table.columns]);
 
-    const isMobileShell = useIsMobileShell();
-
     const renderAlbumList = () => {
-        // A Detail choice saved on a wider screen falls back to the grid on phones.
-        switch (
-            isMobileShell && display === ListDisplayType.DETAIL ? ListDisplayType.GRID : display
-        ) {
+        switch (shownDisplay) {
             case ListDisplayType.DETAIL:
                 return (
                     <ItemDetailList

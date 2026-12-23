@@ -11,6 +11,7 @@ import {
 } from '/@/renderer/features/jellyfin-remote-target/controller/remote-play';
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import {
+    usePlayerMuted,
     usePlayerRepeat,
     usePlayerShuffle,
     usePlayerSong,
@@ -22,6 +23,7 @@ import { PlayerRepeat, PlayerShuffle, PlayerStatus } from '/@/shared/types/types
 export interface ActivePlayerSource {
     capabilities: string[]; // empty in local mode
     deviceName: null | string; // null in local mode
+    isMuted: boolean;
     isPaused: boolean;
     mode: PlayerSourceMode;
     nowPlayingItem: null | Song;
@@ -53,6 +55,7 @@ export const useActivePlayerSource = (): ActivePlayerSource => {
         useShallow((s) => ({
             capabilities: s.mirrored.capabilities,
             deviceName: s.targetDeviceName,
+            isMuted: s.mirrored.playState.isMuted,
             isPaused: s.mirrored.playState.isPaused,
             isRemote: s.targetDeviceId !== null,
             nowPlayingItem: s.mirrored.nowPlayingItem,
@@ -61,6 +64,7 @@ export const useActivePlayerSource = (): ActivePlayerSource => {
             volume: s.mirrored.playState.volume,
         })),
     );
+    const localMuted = usePlayerMuted();
     const localSong = usePlayerSong();
     const localStatus = usePlayerStatus();
     const localVolume = usePlayerVolume();
@@ -70,6 +74,7 @@ export const useActivePlayerSource = (): ActivePlayerSource => {
             return {
                 capabilities: remote.capabilities,
                 deviceName: remote.deviceName,
+                isMuted: remote.isMuted,
                 isPaused: remote.isPaused,
                 mode: 'remote',
                 nowPlayingItem: remote.nowPlayingItem,
@@ -85,6 +90,7 @@ export const useActivePlayerSource = (): ActivePlayerSource => {
         return {
             capabilities: [],
             deviceName: null,
+            isMuted: localMuted,
             isPaused: localStatus !== PlayerStatus.PLAYING,
             mode: 'local',
             nowPlayingItem: (localSong as null | Song) ?? null,
@@ -93,7 +99,7 @@ export const useActivePlayerSource = (): ActivePlayerSource => {
             queueIndex: -1,
             volume: localVolume,
         };
-    }, [remote, localSong, localStatus, localVolume]);
+    }, [remote, localMuted, localSong, localStatus, localVolume]);
 };
 
 /**
@@ -262,6 +268,23 @@ export const buildRemoteQueueView = (mirrored: {
     return out;
 };
 
+/** Table key for row `index` of the remote queue view; the index tells duplicate tracks apart. */
+export const remoteRowId = (songId: string, index: number): string => `remote:${songId}:${index}`;
+
+/**
+ * Position in the mirrored queue of a clicked row: a `remoteRowId`, a queue
+ * `_uniqueId` or a plain song id. -1 when the queue doesn't hold it. The row's
+ * own index wins when that slot has the same song, so the right copy of a
+ * duplicated track is picked.
+ */
+export const findRemoteQueueIndex = (queue: Song[], id: string): number => {
+    const [, songId, row] = /^remote:(.*):(\d+)$/.exec(id) ?? [];
+    if (songId !== undefined && queue[Number(row)]?.id === songId) return Number(row);
+    return queue.findIndex(
+        (s) => (s as { _uniqueId?: string })._uniqueId === id || s.id === (songId ?? id),
+    );
+};
+
 /**
  * The track the active REMOTE target will play next — null in local mode (the
  * local player exposes its own next via `usePlayerData().nextSong`, which is
@@ -283,6 +306,24 @@ export const useActiveNextItem = (): null | Song => {
     );
     return isRemote ? nextItem : null;
 };
+
+/**
+ * Whether a skip in each direction can do something on the active remote
+ * target. `hasNext` prefers the target-reported next id. When the mirror can't
+ * tell (queueIndex unknown / -1) the side stays open: the target enforces the
+ * real boundary, so a skip just no-ops there. Both false in local mode.
+ */
+export const useRemoteQueueBounds = (): { hasNext: boolean; hasPrevious: boolean } =>
+    useRemoteTargetStore(
+        useShallow((s) => {
+            if (s.targetDeviceId === null) return { hasNext: false, hasPrevious: false };
+            const { nextItemId, queue, queueIndex } = s.mirrored;
+            return {
+                hasNext: Boolean(nextItemId) || queueIndex < 0 || queueIndex + 1 < queue.length,
+                hasPrevious: queueIndex !== 0,
+            };
+        }),
+    );
 
 /**
  * Combined pause state for the active source. In remote mode, mirrors the

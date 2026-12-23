@@ -117,7 +117,9 @@ export const AlbumArtistListView = ({
     if (countQuery.data?.totalRecordCount === 0) {
         const isFiltered =
             Boolean((query as { searchTerm?: string }).searchTerm) ||
-            (query as { favorite?: boolean }).favorite !== undefined;
+            // A favorite filter the caller fixes (Favorites page) is not the user's.
+            ((query as { favorite?: boolean }).favorite !== undefined &&
+                overrideQuery?.favorite === undefined);
         const fallback: EmptyStateProps = {
             description: t('emptyState.albumArtistsDescription', {
                 defaultValue: 'Album artists will appear here once your library is scanned.',
@@ -132,7 +134,6 @@ export const AlbumArtistListView = ({
                     description={t('emptyState.searchDescription')}
                     icon="search"
                     title={t('emptyState.searchTitle')}
-                    {...emptyState}
                 />
             );
         }

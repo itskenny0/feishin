@@ -13,9 +13,8 @@ const mocks = vi.hoisted(() => {
     const db = {
         albums: {
             count: vi.fn(async () => albums.length),
-            toArray: vi.fn(async () => [...albums]),
             where: vi.fn(() => ({
-                equals: () => ({ toArray: async () => [] }),
+                above: () => ({ limit: () => ({ toArray: async () => [...albums] }) }),
             })),
         },
         favorites: {
@@ -35,7 +34,7 @@ vi.mock('/@/renderer/cache/capability', () => ({
     isCacheAvailableSync: () => true,
 }));
 
-import { resolveAlbumPage } from '/@/renderer/cache/grid-resolver';
+import { forgetAlbumOrder, resolveAlbumPage } from '/@/renderer/cache/grid-resolver';
 import { resetRowCache } from '/@/renderer/cache/local-cache';
 import { AlbumListSort, SortOrder } from '/@/shared/types/domain-types';
 
@@ -92,5 +91,19 @@ describe('resolveAlbumPage — RANDOM pagination coherence', () => {
         expect(page).toBeDefined();
         expect(page!.startIndex).toBe(10);
         expect(page!.totalRecordCount).toBe(30);
+    });
+});
+
+describe('forgetAlbumOrder', () => {
+    it('reshuffles that list on the next read', async () => {
+        const read = async () =>
+            (await resolveAlbumPage({ limit: 30, query: RANDOM_QUERY, startIndex: 0 }))!.items.map(
+                (a: any) => a.id,
+            );
+        const first = await read();
+        expect(await read()).toEqual(first);
+
+        forgetAlbumOrder(RANDOM_QUERY);
+        expect(await read()).not.toEqual(first);
     });
 });

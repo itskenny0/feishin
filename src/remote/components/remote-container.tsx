@@ -21,6 +21,11 @@ import { Text } from '/@/shared/components/text/text';
 import { Tooltip } from '/@/shared/components/tooltip/tooltip';
 import { PlayerRepeat, PlayerStatus } from '/@/shared/types/types';
 
+// Releases are calendar dates: formatting one in local time shows the previous
+// day west of UTC, and a year or year-month has no day to show at all.
+const formatReleaseDate = (date: string) =>
+    date.length < 10 ? date : new Date(date).toLocaleDateString(undefined, { timeZone: 'UTC' });
+
 export const RemoteContainer = () => {
     const { position, repeat, shuffle, song, status, volume } = useInfo();
     const send = useSend();
@@ -183,7 +188,7 @@ export const RemoteContainer = () => {
                 <Group justify="space-between">
                     {song.releaseDate && (
                         <Text isMuted size="sm">
-                            {new Date(song.releaseDate).toLocaleDateString()}
+                            {formatReleaseDate(song.releaseDate)}
                         </Text>
                     )}
                     <Text isMuted size="sm">
@@ -322,9 +327,9 @@ export const RemoteContainer = () => {
                     <WrappedSlider
                         label={(value) => formatDuration(value * 1e3)}
                         leftLabel={formatDuration(position * 1e3)}
-                        max={song.duration / 1e3}
+                        max={(song.duration || 0) / 1e3}
                         onChangeEnd={(e) => send({ event: 'position', position: e })}
-                        rightLabel={formatDuration(song.duration)}
+                        rightLabel={formatDuration(song.duration || 0)}
                         value={position}
                     />
                 )}

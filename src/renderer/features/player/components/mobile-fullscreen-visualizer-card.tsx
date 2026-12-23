@@ -49,7 +49,7 @@ export const MobileFullscreenVisualizerCard = memo(() => {
         if (!webAudio) {
             setSettings({ playback: { webAudio: true } });
         }
-        setStore({ visualizerExpanded: true });
+        setStore({ visualizerExpanded: true, visualizerReturnToPlayer: true });
     };
 
     return (

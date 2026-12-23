@@ -29,7 +29,8 @@
 .icon-group-bottom {
     right: var(--theme-spacing-sm);
     bottom: calc(
-        var(--theme-spacing-sm) + env(safe-area-inset-bottom, 0px)
+        var(--theme-spacing-sm) +
+            max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px))
     );
 }
 
@@ -39,6 +40,26 @@
 
 .container:hover .icon-group > * {
     opacity: 1;
+}
+
+/*
+ * In the full-screen overlay the lyrics layer (z-index 60) is a sibling of the
+ * container: drop its stacking context so the preset arrows stay above the
+ * lyrics. The overlay decides when they are rendered.
+ */
+.in-overlay {
+    z-index: auto;
+}
+
+.in-overlay .icon-group > * {
+    opacity: 1;
+}
+
+/* On a narrow screen the lyrics action row reaches the corner: sit above it. */
+@media (width < 600px) {
+    .in-overlay .icon-group-bottom {
+        bottom: calc(6rem + max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px)));
+    }
 }
 
 .canvas {

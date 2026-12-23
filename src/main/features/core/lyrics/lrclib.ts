@@ -1,5 +1,5 @@
 // Credits to https://github.com/tranxuanthang/lrcget for API implementation
-import axios, { AxiosResponse } from 'axios';
+import type { AxiosResponse } from 'axios';
 
 import {
     InternetProviderLyricResponse,
@@ -7,14 +7,13 @@ import {
     LyricSearchQuery,
     LyricSource,
 } from '.';
+import { lyricsHttp } from './http';
 import { orderSearchResults } from './shared';
 
 import log from '/@/main/logger';
 
 const FETCH_URL = 'https://lrclib.net/api/get';
 const SEEARCH_URL = 'https://lrclib.net/api/search';
-
-const TIMEOUT_MS = 5000;
 
 export interface LrcLibSearchResponse {
     albumName: string;
@@ -46,7 +45,7 @@ export async function getLyricsBySongId(songId: string): Promise<null | string> 
     let result: AxiosResponse<LrcLibTrackResponse>;
 
     try {
-        result = await axios.get<LrcLibTrackResponse>(`${FETCH_URL}/${songId}`);
+        result = await lyricsHttp.get<LrcLibTrackResponse>(`${FETCH_URL}/${songId}`);
     } catch (e) {
         log.error('LrcLib lyrics request got an error!', (e as Error)?.message);
         return null;
@@ -67,7 +66,7 @@ export async function getSearchResults(
     const searchQuery = [params.name, params.artist].join(' ');
 
     try {
-        result = await axios.get<LrcLibSearchResponse[]>(SEEARCH_URL, {
+        result = await lyricsHttp.get<LrcLibSearchResponse[]>(SEEARCH_URL, {
             params: {
                 q: searchQuery,
             },
@@ -98,7 +97,7 @@ export async function query(
     let result: AxiosResponse<LrcLibTrackResponse>;
 
     try {
-        result = await axios.get<LrcLibTrackResponse>(FETCH_URL, {
+        result = await lyricsHttp.get<LrcLibTrackResponse>(FETCH_URL, {
             headers: {
                 'User-Agent': 'LRCGET v0.2.0 (https://github.com/jeffvli/feishin)',
             },
@@ -108,7 +107,6 @@ export async function query(
                 duration: params.duration,
                 track_name: params.name,
             },
-            timeout: TIMEOUT_MS,
         });
     } catch (e) {
         log.error('LrcLib search request got an error!', (e as Error).message);

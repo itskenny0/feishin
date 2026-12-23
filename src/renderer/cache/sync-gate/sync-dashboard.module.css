@@ -1,6 +1,6 @@
 /* Full-screen first-sync dashboard. Blocks the entire app behind a
  * "library ingest" command-center: an atmospheric radial backdrop, a glowing
- * conic progress ring sweeping around the overall percentage, a scanline
+ * conic progress ring sweeping around the overall percentage, a static scanline
  * texture overlay, and a column of per-entity rows that illuminate as each
  * reaches `full`. Uses the active theme's `--theme-colors-primary` so it adapts
  * to whatever palette the user is running. */
@@ -31,8 +31,9 @@
         var(--theme-colors-background);
 }
 
-/* Faint moving scanline texture for atmosphere. Pure decoration, pointer
- * events off so it never intercepts clicks. */
+/* Faint scanline texture for atmosphere. Pure decoration, pointer events off so
+ * it never intercepts clicks. Static and unblended on purpose: animating it
+ * repainted the full screen every frame, competing with the sync itself. */
 .root::after {
     position: fixed;
     inset: 0;
@@ -45,19 +46,7 @@
         transparent 1px,
         transparent 3px
     );
-    mix-blend-mode: overlay;
     opacity: 0.4;
-    animation: scan 8s linear infinite;
-}
-
-@keyframes scan {
-    from {
-        background-position-y: 0;
-    }
-
-    to {
-        background-position-y: 120px;
-    }
 }
 
 .panel {
@@ -349,4 +338,12 @@
     font-size: 0.72rem;
     color: var(--theme-colors-foreground-muted);
     text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .panel,
+    .ring-sweep,
+    .entity[data-current='true'] .dot {
+        animation: none;
+    }
 }

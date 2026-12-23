@@ -1,6 +1,7 @@
 import { QueryFunctionContext } from '@tanstack/react-query';
 import { Suspense, useCallback, useMemo } from 'react';
 
+import { forgetAlbumOrder, prepareExplicitRefresh } from '/@/renderer/cache';
 import {
     GridCarousel,
     GridCarouselSkeletonFallback,
@@ -85,8 +86,16 @@ const BaseAlbumInfiniteCarousel = (props: AlbumCarouselProps & { rows: DataRow[]
     const handlePrevPage = useCallback(() => {}, []);
 
     const handleRefresh = useCallback(() => {
+        if (sortBy === AlbumListSort.RANDOM) {
+            // A new shuffle of the local library. The order is memoized, so a
+            // bare refetch would return the same albums.
+            forgetAlbumOrder({ sortBy, sortOrder, ...additionalQuery } as AlbumListQuery);
+        } else {
+            // Sync-first serves the cache unless a refresh asks for the server.
+            prepareExplicitRefresh('albums');
+        }
         refetch();
-    }, [refetch]);
+    }, [additionalQuery, refetch, sortBy, sortOrder]);
 
     const firstPageItems = excludeIds
         ? albums?.pages[0]?.items?.filter((album) => !excludeIds.includes(album.id)) || []

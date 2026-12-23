@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import isElectron from 'is-electron';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
     RiCheckboxBlankLine,
     RiCheckboxMultipleBlankLine,
@@ -11,30 +12,20 @@ import {
 import styles from './window-controls.module.css';
 
 const browser = isElectron() ? window.api.browser : null;
-const localSettings = isElectron() ? window.api.localSettings : null;
 
 export const WindowControls = () => {
-    // Seeded like the window bar: a window started maximized otherwise needs two
-    // clicks to restore.
-    const [max, setMax] = useState(localSettings?.env.START_MAXIMIZED || false);
+    const { t } = useTranslation();
+    const [max, setMax] = useState(() => browser?.isMaximized() ?? false);
+
+    useEffect(() => browser?.onMaximizedChange(setMax), []);
 
     const handleMinimize = useCallback(() => {
         browser?.minimize();
     }, []);
 
     const handleMaximize = useCallback(() => {
-        // The maximize state is tracked locally because the main process does
-        // not emit maximize/unmaximize events back to the renderer. This stays
-        // in sync as long as the user toggles via these controls; OS-level
-        // shortcuts or titlebar double-clicks can desync it, in which case the
-        // next click simply corrects course.
-        if (max) {
-            browser?.unmaximize();
-        } else {
-            browser?.maximize();
-        }
-        setMax(!max);
-    }, [max]);
+        browser?.maximize();
+    }, []);
 
     const handleClose = useCallback(() => {
         browser?.exit();
@@ -47,7 +38,7 @@ export const WindowControls = () => {
     return (
         <div className={styles.windowsButtonGroup}>
             <button
-                aria-label="Minimize window"
+                aria-label={t('common.minimize')}
                 className={styles.windowsButton}
                 onClick={handleMinimize}
                 tabIndex={-1}
@@ -56,7 +47,7 @@ export const WindowControls = () => {
                 <RiSubtractLine size={18} />
             </button>
             <button
-                aria-label={max ? 'Restore window' : 'Maximize window'}
+                aria-label={max ? t('common.restore') : t('common.maximize')}
                 className={styles.windowsButton}
                 onClick={handleMaximize}
                 tabIndex={-1}
@@ -69,7 +60,7 @@ export const WindowControls = () => {
                 )}
             </button>
             <button
-                aria-label="Close window"
+                aria-label={t('common.close')}
                 className={clsx(styles.windowsButton, styles.exitButton)}
                 onClick={handleClose}
                 tabIndex={-1}

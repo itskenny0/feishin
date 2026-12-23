@@ -8,7 +8,11 @@ import { useLocation } from 'react-router';
 import styles from './sidebar.module.css';
 
 import { useOfflineSongCount } from '/@/renderer/cache';
-import { ItemImage, useItemImageUrl } from '/@/renderer/components/item-image/item-image';
+import {
+    ItemImage,
+    useCachedItemImageUrl,
+    useItemImageUrl,
+} from '/@/renderer/components/item-image/item-image';
 import { ContextMenuController } from '/@/renderer/features/context-menu/context-menu-controller';
 import {
     useIsRadioActive,
@@ -57,7 +61,7 @@ import { ScrollArea } from '/@/shared/components/scroll-area/scroll-area';
 import { Text } from '/@/shared/components/text/text';
 import { Tooltip } from '/@/shared/components/tooltip/tooltip';
 import { useDisclosure } from '/@/shared/hooks/use-disclosure';
-import { ExplicitStatus, LibraryItem } from '/@/shared/types/domain-types';
+import { ExplicitStatus, LibraryItem, QueueSong } from '/@/shared/types/domain-types';
 import { Platform } from '/@/shared/types/types';
 import { songCoverId } from '/@/shared/utils/song-cover-id';
 
@@ -194,6 +198,7 @@ export const Sidebar = () => {
                         content: styles.accordionContent,
                         control: styles.accordionControl,
                         item: styles.accordionItem,
+                        panel: styles.accordionPanel,
                         root: styles.accordionRoot,
                     }}
                     multiple
@@ -251,12 +256,7 @@ const SidebarImage = () => {
     const { currentStationArt } = useRadioPlayer();
     const blurExplicitImages = useBlurExplicitImages();
 
-    const imageUrl = useItemImageUrl({
-        id: currentSong?.imageId || undefined,
-        itemType: LibraryItem.SONG,
-        serverId: currentSong?._serverId,
-        type: 'sidebar',
-    });
+    const coverId = songCoverId(currentSong);
 
     const radioImageUrl = useItemImageUrl({
         id: isRadioActive ? currentStationArt?.imageId || undefined : undefined,
@@ -269,12 +269,6 @@ const SidebarImage = () => {
     // Request the full-screen-sized cover for the zoom lightbox so it doesn't
     // pixelate when scaled to viewport height. The sidebar variant (~400px)
     // is fine for the small thumbnail but stretches badly at viewport size.
-    const fullResImageUrl = useItemImageUrl({
-        id: currentSong?.imageId || undefined,
-        itemType: LibraryItem.SONG,
-        serverId: currentSong?._serverId,
-        type: 'fullScreenPlayer',
-    });
     const fullResRadioImageUrl = useItemImageUrl({
         id: isRadioActive ? currentStationArt?.imageId || undefined : undefined,
         imageUrl: isRadioActive ? currentStationArt?.imageUrl || undefined : undefined,
@@ -294,9 +288,8 @@ const SidebarImage = () => {
     // Zoom lightbox state — separate from the full-screen player so the user
     // can briefly inspect cover art without opening the whole player UI.
     const [isZoomOpen, zoomHandlers] = useDisclosure(false);
-    const zoomImageUrl = isRadioActive
-        ? fullResRadioImageUrl || radioImageUrl
-        : fullResImageUrl || imageUrl;
+    const radioZoomImageUrl = fullResRadioImageUrl || radioImageUrl;
+    const canZoom = isRadioActive ? Boolean(radioZoomImageUrl) : Boolean(coverId);
 
     const handleToggleContextMenu = (e: MouseEvent<HTMLDivElement>) => {
         e.preventDefault();
@@ -350,7 +343,7 @@ const SidebarImage = () => {
                     >
                         <Icon color="muted" icon="radio" size="40%" />
                     </Center>
-                ) : imageUrl && currentSong?.id ? (
+                ) : coverId && currentSong?.id ? (
                     // Keyed by `imageId` (the album for album-art songs) so
                     // the lookup lands on the SAME Dexie rows the sweep
                     // writes — the previous `CachedImage itemId={song.id}`
@@ -370,7 +363,7 @@ const SidebarImage = () => {
                         fetchPriority="high"
                         // Keyed like the sweep caches it (album cover unless the
                         // track art is distinct). Matches the player cover surfaces.
-                        id={songCoverId(currentSong)}
+                        id={coverId}
                         itemType={LibraryItem.SONG}
                         serverId={currentSong._serverId}
                         thumbHash={currentSong.thumbHash}
@@ -380,7 +373,7 @@ const SidebarImage = () => {
                     <ImageUnloader icon="emptySongImage" />
                 )}
             </Tooltip>
-            {zoomImageUrl && (
+            {canZoom && (
                 <ActionIcon
                     icon="expand"
                     iconProps={{
@@ -426,13 +419,31 @@ const SidebarImage = () => {
                     openDelay: 500,
                 }}
             />
-            <ImageZoomLightbox
-                imageUrl={zoomImageUrl}
-                onClose={zoomHandlers.close}
-                opened={isZoomOpen}
-            />
+            {isRadioActive ? (
+                <ImageZoomLightbox
+                    imageUrl={radioZoomImageUrl}
+                    onClose={zoomHandlers.close}
+                    opened={isZoomOpen}
+                />
+            ) : (
+                isZoomOpen &&
+                currentSong && <SongCoverZoom onClose={zoomHandlers.close} song={currentSong} />
+            )}
         </motion.div>
     );
+};
+
+// Mounted only while zoomed, so the full-size cover is not resolved on every
+// track change. Resolved from the local cache, like the thumbnail.
+const SongCoverZoom = ({ onClose, song }: { onClose: () => void; song: QueueSong }) => {
+    const imageUrl = useCachedItemImageUrl({
+        id: songCoverId(song),
+        itemType: LibraryItem.SONG,
+        serverId: song._serverId,
+        type: 'fullScreenPlayer',
+    });
+
+    return <ImageZoomLightbox imageUrl={imageUrl} onClose={onClose} opened />;
 };
 
 /**

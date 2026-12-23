@@ -1,4 +1,5 @@
 import { createAuthHeader } from '/@/renderer/api/jellyfin/jellyfin-api';
+import { normalizeLyrics } from '/@/renderer/features/lyrics/api/lyrics-utils';
 import { getServerUrl } from '/@/renderer/utils/normalize-server-url';
 import { ServerListItemWithCredential } from '/@/shared/types/domain-types';
 import { FullLyricsMetadata, SynchronizedLyricsArray } from '/@/shared/types/domain-types';
@@ -8,8 +9,8 @@ import { FullLyricsMetadata, SynchronizedLyricsArray } from '/@/shared/types/dom
  * `[mm:ss.xx]text\n` per line, ordered ascending.
  */
 const formatLrc = (synced: SynchronizedLyricsArray): string => {
-    return synced
-        .slice()
+    // Rows cached by older versions hold [startMs, text] tuples.
+    return normalizeLyrics(synced)
         .sort((a, b) => a.startMs - b.startMs)
         .map(({ startMs: timeMs, text }) => {
             const ms = Math.max(0, Math.round(timeMs));

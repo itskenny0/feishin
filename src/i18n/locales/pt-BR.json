@@ -779,7 +779,7 @@
         "title": "Titulo",
         "disc": "Disco",
         "mostPlayed": "Mais tocado",
-        "album": "$t({\"count\": 1}, entity.album)",
+        "album": "$t(entity.album, {\"count\": 1})",
         "name": "Nome",
         "biography": "Biografia",
         "duration": "Duração",

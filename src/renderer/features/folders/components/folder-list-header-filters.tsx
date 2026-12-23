@@ -1,18 +1,22 @@
+import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import styles from './folder-list-header-filters.module.css';
 
+import { queryKeys } from '/@/renderer/api/query-keys';
+import { prepareExplicitRefresh } from '/@/renderer/cache';
 import { SONG_TABLE_COLUMNS } from '/@/renderer/components/item-list/item-table-list/default-columns';
 import { useFolderListFilters } from '/@/renderer/features/folders/hooks/use-folder-list-filters';
 import {
     ListConfigMenu,
     SONG_DISPLAY_TYPES,
 } from '/@/renderer/features/shared/components/list-config-menu';
-import { ListRefreshButton } from '/@/renderer/features/shared/components/list-refresh-button';
 import { ListSortByDropdown } from '/@/renderer/features/shared/components/list-sort-by-dropdown';
 import { ListSortOrderToggleButton } from '/@/renderer/features/shared/components/list-sort-order-toggle-button';
+import { RefreshButton } from '/@/renderer/features/shared/components/refresh-button';
 import { useContainerQuery } from '/@/renderer/hooks';
+import { useCurrentServerId } from '/@/renderer/store';
 import { useShowFilesystemNameForFolders } from '/@/renderer/store/settings.store';
 import { truncateMiddle } from '/@/renderer/utils';
 import { Breadcrumb } from '/@/shared/components/breadcrumb/breadcrumb';
@@ -28,6 +32,24 @@ import { ItemListKey, ListDisplayType } from '/@/shared/types/types';
 import { lastPathSegment } from '/@/shared/utils/album-folder-from-path';
 
 const MAX_BREADCRUMB_TEXT_LENGTH = 26;
+
+const FolderRefreshButton = () => {
+    const serverId = useCurrentServerId();
+    const queryClient = useQueryClient();
+    const queryKey = queryKeys.folders.folder(serverId);
+    const isFetching = useIsFetching({ queryKey }) > 0;
+
+    return (
+        <RefreshButton
+            loading={isFetching}
+            onClick={() => {
+                // No entity: folders have no cached rows to drop.
+                prepareExplicitRefresh();
+                queryClient.invalidateQueries({ queryKey });
+            }}
+        />
+    );
+};
 
 export const FolderListHeaderFilters = () => {
     const { t } = useTranslation();
@@ -249,7 +271,7 @@ export const FolderListHeaderFilters = () => {
                         defaultSortOrder={SortOrder.ASC}
                         listKey={ItemListKey.FOLDER}
                     />
-                    <ListRefreshButton listKey={ItemListKey.SONG} />
+                    <FolderRefreshButton />
                 </Group>
                 <Group gap="sm" wrap="nowrap">
                     <ListConfigMenu

@@ -6,6 +6,7 @@ describe('offline-media back-compat shim', () => {
     it('still exports the names its importers use', () => {
         for (const name of [
             'cancelOfflineSync',
+            'pauseAllOfflineSync',
             'refreshOfflineAvailability',
             'refreshOfflineStats',
         ]) {

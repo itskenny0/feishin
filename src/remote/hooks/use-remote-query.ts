@@ -1,8 +1,12 @@
 import { nanoid } from 'nanoid/non-secure';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useSend } from '/@/remote/store';
 import { ClientEvent } from '/@/shared/types/remote-types';
+
+// Just past the main process's 15s REQUEST_TIMEOUT_MS. Its timeout error
+// carries no requestId, so nothing else ever ends a request it gave up on.
+const REQUEST_TIMEOUT_MS = 16000;
 
 interface RemoteQueryResponse<TItem> {
     hasMore?: boolean;
@@ -34,11 +38,18 @@ export function useRemoteQuery<TItem>({
     const send = useSend();
     const requestIdRef = useRef('');
     const modeRef = useRef<'append' | 'replace'>('replace');
-    const [items, setItems] = useState<TItem[]>([]);
-    const [isLoading, setIsLoading] = useState(false);
+    // Items are tagged with the event they answered: on the first render after
+    // `event` changes the old ones are still here, and must not reach the new
+    // view's rows.
+    const [result, setResult] = useState<{ event: string; items: TItem[] }>({ event, items: [] });
+    const items = useMemo(() => (result.event === event ? result.items : []), [event, result]);
+    // The requestId in flight. Starts non-null because mounting always sends
+    // one, so the first render must not look like an empty result.
+    const [pendingRequestId, setPendingRequestId] = useState<null | string>('');
+    const isLoading = pendingRequestId !== null || result.event !== event;
 
     const sendRequest = (requestId: string, startIndex: number) => {
-        setIsLoading(true);
+        setPendingRequestId(requestId);
         send({ event, limit: pageSize, requestId, searchTerm, startIndex } as ClientEvent);
     };
 
@@ -47,18 +58,26 @@ export function useRemoteQuery<TItem>({
         const requestId = nanoid();
         requestIdRef.current = requestId;
         modeRef.current = 'replace';
-        setItems([]);
+        setResult({ event, items: [] });
         sendRequest(requestId, 0);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [event, searchTerm]);
 
     useEffect(() => {
         if (!response.requestId || response.requestId !== requestIdRef.current) return;
-        setIsLoading(false);
-        setItems((prev) =>
-            modeRef.current === 'replace' ? response.items : [...prev, ...response.items],
-        );
+        setPendingRequestId(null);
+        setResult((prev) => ({
+            event: prev.event,
+            items:
+                modeRef.current === 'replace' ? response.items : [...prev.items, ...response.items],
+        }));
     }, [response]);
+
+    useEffect(() => {
+        if (pendingRequestId === null) return;
+        const timeout = setTimeout(() => setPendingRequestId(null), REQUEST_TIMEOUT_MS);
+        return () => clearTimeout(timeout);
+    }, [pendingRequestId]);
 
     const loadMore = () => {
         if (isLoading) return;

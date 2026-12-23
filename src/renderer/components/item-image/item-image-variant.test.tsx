@@ -3,7 +3,7 @@ import { cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 
-import { LibraryItem } from '/@/shared/types/domain-types';
+import { LibraryItem, ServerType } from '/@/shared/types/domain-types';
 
 const TEST_URL = 'https://music.example/Items/abc/Images/Primary?width=80';
 
@@ -21,6 +21,8 @@ vi.mock('/@/renderer/api', () => ({
     },
 }));
 
+const server = vi.hoisted(() => ({ type: 'jellyfin' }));
+
 // Mock the store: ItemImage only needs these selectors + a value-shaped
 // GeneralSettingsSchema (the component reads `z.infer<...>['imageRes']` as a
 // type; the runtime value is erased, but the import must resolve).
@@ -34,7 +36,7 @@ vi.mock('/@/renderer/store', () => ({
             table: z.number(),
         }),
     }),
-    getServerById: () => undefined,
+    getServerById: (id: string) => ({ id, type: server.type }),
     useAuthStore: { getState: () => ({ currentServer: { id: 'srv' } }) },
     useBlurExplicitImages: () => false,
     useCurrentServerId: () => 'srv',
@@ -70,6 +72,7 @@ beforeEach(() => {
 
 afterEach(() => {
     cleanup();
+    server.type = ServerType.JELLYFIN;
     registerThumbnailResolver(null);
     vi.clearAllMocks();
 });
@@ -94,6 +97,27 @@ describe('useItemImageRequest → variant mapping', () => {
         expect(variantFor('fullScreenPlayer')).toBe('fullScreen'));
     it('defaults a missing type → fullScreen', () =>
         expect(variantFor(undefined)).toBe('fullScreen'));
+});
+
+describe('useItemImageRequest → cache tagging', () => {
+    const requestFor = (args: Partial<Parameters<typeof useItemImageRequest>[0]>) =>
+        renderHook(() =>
+            useItemImageRequest({ id: 'abc', itemType: LibraryItem.ALBUM, type: 'table', ...args }),
+        ).result.current;
+
+    it('routes Jellyfin covers through the local cache', () =>
+        expect(requestFor({})?.cacheItemId).toBe('abc'));
+
+    it('leaves covers of other server types to a direct fetch', () => {
+        // They have no cover cache; a tagged request would wait for one and
+        // then show the "not cached" placeholder.
+        server.type = ServerType.NAVIDROME;
+        expect(requestFor({})?.cacheItemId).toBeUndefined();
+        expect(requestFor({ imageUrl: 'https://nd/rest?id=abc' })?.cacheItemId).toBeUndefined();
+    });
+
+    it('leaves covers of a server that is not the current one to a direct fetch', () =>
+        expect(requestFor({ serverId: 'other' })?.cacheItemId).toBeUndefined());
 });
 
 describe('ItemImage → thumbnail resolver (end-to-end variant)', () => {

@@ -3,13 +3,13 @@ import { useTranslation } from 'react-i18next';
 
 import styles from './drag-preview.module.css';
 
-import { CachedImage } from '/@/renderer/cache';
-import { useItemImageUrl } from '/@/renderer/components/item-image/item-image';
+import { useCachedItemImageUrl } from '/@/renderer/components/item-image/item-image';
 import { useImagePlaceholderPriority } from '/@/renderer/store';
 import { Icon } from '/@/shared/components/icon/icon';
 import { useImageHashUrl } from '/@/shared/hooks/use-image-hash-url';
 import { LibraryItem } from '/@/shared/types/domain-types';
 import { DragData, DragTarget } from '/@/shared/types/drag-and-drop';
+import { songCoverId } from '/@/shared/utils/song-cover-id';
 
 interface DragPreviewProps {
     data: DragData;
@@ -35,11 +35,6 @@ export const DragPreview = memo(({ data }: DragPreviewProps) => {
     const folderName = data.type === DragTarget.SIDEBAR_PLAYLIST_FOLDER ? data.id[0] : undefined;
     const itemName = folderName || (firstItem ? getItemName(firstItem) : 'Item');
 
-    const itemImage = useItemImageUrl({
-        id: (firstItem as { imageId: string })?.imageId,
-        itemType: data.itemType || LibraryItem.SONG,
-        type: 'table',
-    });
     const item = firstItem as
         | undefined
         | {
@@ -47,11 +42,18 @@ export const DragPreview = memo(({ data }: DragPreviewProps) => {
               albumId?: null | string;
               blurHash?: null | string;
               dominantColor?: null | string;
+              hasOwnCover?: boolean;
+              imageId?: null | string;
               thumbHash?: null | string;
           };
-    // Songs are cache-keyed by their album cover (the sweep never caches song ids).
-    const cacheItemId =
-        (item?._itemType === LibraryItem.SONG && item.albumId) || data.id[0] || undefined;
+    // Same cache key as the dragged row or card, so its cover is normally
+    // already in memory and available on the first render.
+    const coverId = item?._itemType === LibraryItem.SONG ? songCoverId(item) : item?.imageId;
+    const itemImage = useCachedItemImageUrl({
+        id: coverId,
+        itemType: data.itemType || LibraryItem.SONG,
+        type: 'table',
+    });
     const imagePlaceholderPriority = useImagePlaceholderPriority();
     const hashUrl = useImageHashUrl(
         item?.thumbHash,
@@ -66,7 +68,7 @@ export const DragPreview = memo(({ data }: DragPreviewProps) => {
         <div className={styles.container}>
             <div className={styles.preview}>
                 <div className={styles.content}>
-                    {(itemImage && cacheItemId) || hashUrl ? (
+                    {itemImage || hashUrl ? (
                         <div
                             className={styles['image-container']}
                             style={
@@ -79,19 +81,15 @@ export const DragPreview = memo(({ data }: DragPreviewProps) => {
                                     : undefined
                             }
                         >
-                            {/* Sync-only: render the cover through the cache
-                                (CachedImage) ONLY - never a plain <img> of the
-                                raw server URL, which downloads on demand. Without
-                                an entity id we can't key the cache, so only the
-                                hash placeholder (if any) shows. */}
-                            {itemImage && cacheItemId ? (
-                                <CachedImage
+                            {/* A plain <img> of the already cached URL: the
+                                browser captures the preview during dragstart, so
+                                an async image would still be blank. */}
+                            {itemImage ? (
+                                <img
                                     alt={itemName}
                                     className={styles.image}
-                                    itemId={cacheItemId}
-                                    size={96}
+                                    decoding="sync"
                                     src={itemImage}
-                                    variant="itemCard"
                                 />
                             ) : null}
                             <div className={styles['image-overlay']} />

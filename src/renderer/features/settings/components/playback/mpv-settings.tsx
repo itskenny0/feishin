@@ -29,6 +29,22 @@ import { PlayerType } from '/@/shared/types/types';
 const localSettings = isElectron() ? window.api.localSettings : null;
 const mpvPlayer = isElectron() ? window.api.mpvPlayer : null;
 
+const useSetMpvProperty = () => {
+    const { setSettings } = useSettingsStoreActions();
+
+    return (setting: keyof SettingsState['playback']['mpvProperties'], value: any) => {
+        setSettings({
+            playback: {
+                mpvProperties: {
+                    [setting]: value,
+                },
+            },
+        });
+
+        mpvPlayer?.setProperties(getMpvSetting(setting, value));
+    };
+};
+
 export const MpvSettings = memo(() => {
     const { t } = useTranslation();
     const settings = usePlaybackSettings();
@@ -47,11 +63,8 @@ export const MpvSettings = memo(() => {
 
         const result = await localSettings?.openFileSelector();
 
-        if (result === null) {
-            localSettings?.set('mpv_path', undefined);
-            setMpvPath('');
-            return;
-        }
+        // Cancelled: keep the current path (the X button clears it)
+        if (!result) return;
 
         localSettings?.set('mpv_path', result);
         setMpvPath(result);
@@ -67,22 +80,7 @@ export const MpvSettings = memo(() => {
         getMpvPath();
     }, []);
 
-    const handleSetMpvProperty = (
-        setting: keyof SettingsState['playback']['mpvProperties'],
-        value: any,
-    ) => {
-        setSettings({
-            playback: {
-                mpvProperties: {
-                    [setting]: value,
-                },
-            },
-        });
-
-        const mpvSetting = getMpvSetting(setting, value);
-
-        mpvPlayer?.setProperties(mpvSetting);
-    };
+    const handleSetMpvProperty = useSetMpvProperty();
 
     const player = usePlayer();
 
@@ -103,15 +101,17 @@ export const MpvSettings = memo(() => {
         {
             control: (
                 <Group gap="sm">
-                    <ActionIcon
-                        icon="refresh"
-                        onClick={handleReloadMpv}
-                        tooltip={{
-                            label: t('common.reload'),
-                            openDelay: 400,
-                        }}
-                        variant="subtle"
-                    />
+                    {settings.type === PlayerType.LOCAL && (
+                        <ActionIcon
+                            icon="refresh"
+                            onClick={handleReloadMpv}
+                            tooltip={{
+                                label: t('common.reload'),
+                                openDelay: 400,
+                            }}
+                            variant="subtle"
+                        />
+                    )}
                     <TextInput
                         onChange={(e) => {
                             setMpvPath(e.currentTarget.value);
@@ -138,8 +138,9 @@ export const MpvSettings = memo(() => {
             description: t('setting.mpvExecutablePath', {
                 context: 'description',
             }),
-            isHidden: settings.type !== PlayerType.LOCAL,
-            note: 'Restart required',
+            // Not tied to the mpv engine: a wrong path or parameter falls back to
+            // the web player, and these two rows are where it gets corrected.
+            isHidden: !isElectron(),
             title: t('setting.mpvExecutablePath'),
         },
         {
@@ -150,7 +151,10 @@ export const MpvSettings = memo(() => {
                         defaultValue={settings.mpvExtraParameters.join('\n')}
                         minRows={4}
                         onBlur={(e) => {
-                            handleSetExtraParameters(e.currentTarget.value.split('\n'));
+                            const value = e.currentTarget.value;
+                            // A new array restarts mpv, even with the same content
+                            if (value === settings.mpvExtraParameters.join('\n')) return;
+                            handleSetExtraParameters(value.split('\n'));
                         }}
                         placeholder={`(${t('setting.mpvExtraParameters', {
                             context: 'help',
@@ -177,7 +181,7 @@ export const MpvSettings = memo(() => {
                     </Text>
                 </Stack>
             ),
-            isHidden: settings.type !== PlayerType.LOCAL,
+            isHidden: !isElectron(),
             note: t('common.restartRequired'),
             title: t('setting.mpvExtraParameters'),
         },
@@ -250,6 +254,20 @@ export const MpvSettings = memo(() => {
         },
     ];
 
+    return (
+        <>
+            <SettingsSection options={options} />
+            <SettingsSection options={generalOptions} />
+        </>
+    );
+});
+
+// Its own page because the web player applies ReplayGain too.
+export const ReplayGainSettings = memo(() => {
+    const { t } = useTranslation();
+    const settings = usePlaybackSettings();
+    const handleSetMpvProperty = useSetMpvProperty();
+
     const replayGainOptions: SettingOption[] = [
         {
             control: (
@@ -283,14 +301,23 @@ export const MpvSettings = memo(() => {
 
                 ReplayGain: 'ReplayGain',
             }),
-            note: t('common.restartRequired'),
+            note: settings.type === PlayerType.LOCAL ? t('common.restartRequired') : undefined,
             title: t('setting.replayGainMode', { ReplayGain: 'ReplayGain' }),
         },
         {
             control: (
                 <NumberInput
                     defaultValue={settings.mpvProperties.replayGainPreampDB}
-                    onChange={(e) => handleSetMpvProperty('replayGainPreampDB', Number(e) || 0)}
+                    // Committed on blur: every change restarts mpv
+                    onBlur={(e) =>
+                        handleSetMpvProperty(
+                            'replayGainPreampDB',
+                            Number(e.currentTarget.value) || 0,
+                        )
+                    }
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                    }}
                     width={75}
                 />
             ),
@@ -320,16 +347,13 @@ export const MpvSettings = memo(() => {
             control: (
                 <NumberInput
                     defaultValue={settings.mpvProperties.replayGainFallbackDB}
-                    onBlur={(e) => {
-                        const raw = e.currentTarget.value;
-                        // Empty input clears the fallback (untagged tracks left
-                        // untouched); a number — including 0 — is an explicit
-                        // fallback applied library-wide to untagged tracks.
+                    // Empty means 0, i.e. no fallback gain for untagged tracks
+                    onBlur={(e) =>
                         handleSetMpvProperty(
                             'replayGainFallbackDB',
-                            raw === '' ? undefined : Number(raw),
-                        );
-                    }}
+                            Number(e.currentTarget.value) || 0,
+                        )
+                    }
                     rightSection={<Text size="xs">dB</Text>}
                     step={0.5}
                     width={90}
@@ -343,11 +367,5 @@ export const MpvSettings = memo(() => {
         },
     ];
 
-    return (
-        <>
-            <SettingsSection options={options} />
-            <SettingsSection options={generalOptions} />
-            <SettingsSection options={replayGainOptions} />
-        </>
-    );
+    return <SettingsSection options={replayGainOptions} />;
 });

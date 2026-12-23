@@ -20,6 +20,7 @@ import React, {
     useState,
     useSyncExternalStore,
 } from 'react';
+import { useTranslation } from 'react-i18next';
 import { CellComponentProps } from 'react-window-v2';
 
 import styles from './item-table-list-column.module.css';
@@ -417,52 +418,28 @@ const ItemTableListColumnBase = (props: ItemTableListColumn) => {
 };
 
 /**
- * Cell memo comparator — exported for direct regression testing.
- *
- * NOTE: `prevItem === nextItem` below is NOT a change detector — both
- * sides call the same live accessor reading the CURRENT backing map, so
- * for in-place mutations they always agree. The real change signal is
- * `dataVersion`: omitting it froze every cell that mounted before its
- * page's data landed (playlists table: first rows stuck as skeletons
- * forever, device 2026-06-10). It still catches accessor-identity swaps.
+ * Comparator for every cell memo (router, per-column wrapper and column): a
+ * shallow comparison of ALL props. A hand-picked subset silently dropped
+ * display settings, and `dataVersion` must stay included: accessor-mode items
+ * mutate in place, so it is the only prop that reflects a page write.
  */
 export const itemTableListColumnPropsEqual = (
     prevProps: ItemTableListColumn,
     nextProps: ItemTableListColumn,
 ): boolean => {
-    const prevItem = prevProps.getRowItem?.(prevProps.rowIndex);
-    const nextItem = nextProps.getRowItem?.(nextProps.rowIndex);
+    const keys = Object.keys(nextProps) as (keyof ItemTableListColumn)[];
 
     return (
-        prevProps.dataVersion === nextProps.dataVersion &&
-        prevProps.rowIndex === nextProps.rowIndex &&
-        prevProps.columnIndex === nextProps.columnIndex &&
-        prevProps.data === nextProps.data &&
-        prevProps.columns === nextProps.columns &&
-        // Compare style by VALUE: react-window-v2 hands every render a fresh
-        // `style` object, so a reference check would never bail out here.
-        isSameCellStyle(prevProps.style, nextProps.style) &&
-        prevProps.columnType === nextProps.columnType &&
-        prevProps.itemType === nextProps.itemType &&
-        prevProps.enableHeader === nextProps.enableHeader &&
-        prevProps.enableDrag === nextProps.enableDrag &&
-        prevProps.groups === nextProps.groups &&
-        prevProps.groupHeaderInfoByRowIndex === nextProps.groupHeaderInfoByRowIndex &&
-        prevProps.pinnedLeftColumnCount === nextProps.pinnedLeftColumnCount &&
-        prevProps.pinnedLeftColumnWidths === nextProps.pinnedLeftColumnWidths &&
-        prevProps.pinnedRightColumnWidths === nextProps.pinnedRightColumnWidths &&
-        prevProps.calculatedColumnWidths === nextProps.calculatedColumnWidths &&
-        prevProps.size === nextProps.size &&
-        prevProps.enableAlternateRowColors === nextProps.enableAlternateRowColors &&
-        prevProps.enableHorizontalBorders === nextProps.enableHorizontalBorders &&
-        prevProps.enableVerticalBorders === nextProps.enableVerticalBorders &&
-        prevProps.enableRowHoverHighlight === nextProps.enableRowHoverHighlight &&
-        prevProps.enableSelection === nextProps.enableSelection &&
-        prevProps.enableColumnResize === nextProps.enableColumnResize &&
-        prevProps.enableColumnReorder === nextProps.enableColumnReorder &&
-        prevProps.cellPadding === nextProps.cellPadding &&
-        prevProps.playlistId === nextProps.playlistId &&
-        prevItem === nextItem
+        keys.length === Object.keys(prevProps).length &&
+        keys.every(
+            (key) =>
+                // react-window-v2 rebuilds both objects on every grid render. No
+                // cell reads `ariaAttributes`; `style` is compared by value.
+                key === 'ariaAttributes' ||
+                (key === 'style'
+                    ? isSameCellStyle(prevProps.style, nextProps.style)
+                    : prevProps[key] === nextProps[key]),
+        )
     );
 };
 
@@ -987,7 +964,9 @@ const ColumnResizeHandle = ({
             document.removeEventListener('pointermove', handlePointerMove);
             document.removeEventListener('pointerup', handlePointerUp);
             document.removeEventListener('pointercancel', handlePointerUp);
-            onResizeRef.current(columnId, finalWidthRef.current);
+            if (finalWidthRef.current !== startWidthRef.current) {
+                onResizeRef.current(columnId, finalWidthRef.current);
+            }
             columnResizeLiveRef.current?.clearColumnResizePreview();
         };
 
@@ -1015,6 +994,7 @@ const ColumnResizeHandle = ({
         event.stopPropagation();
         setIsDragging(true);
         startWidthRef.current = initialWidth;
+        finalWidthRef.current = initialWidth;
         startXRef.current = event.clientX;
         document.body.style.cursor = 'col-resize';
         document.body.style.userSelect = 'none';
@@ -1042,6 +1022,8 @@ export const TableColumnHeaderContainer = (
         type: TableColumn;
     },
 ) => {
+    // Subscribes the memoized header to language changes; columnLabelMap translates on read
+    useTranslation();
     const columnConfig = props.columns[props.columnIndex];
     // Use the actual rendered width from style if available, otherwise fall back to config width
     const currentWidth = (props.style?.width as number | undefined) || columnConfig.width;
@@ -1194,35 +1176,63 @@ export const columnLabelMap: Record<TableColumn, ReactNode | string> = {
             <Icon fill="default" icon="ellipsisHorizontal" />
         </Flex>
     ),
-    [TableColumn.ALBUM]: i18n.t('table.column.album', { postProcess: 'upperCase' }) as string,
-    [TableColumn.ALBUM_ARTIST]: i18n.t('table.column.albumArtist', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.ALBUM_COUNT]: i18n.t('table.column.albumCount', {
-        postProcess: 'upperCase',
-    }) as string,
+    get [TableColumn.ALBUM]() {
+        return i18n.t('table.column.album', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.ALBUM_ARTIST]() {
+        return i18n.t('table.column.albumArtist', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.ALBUM_COUNT]() {
+        return i18n.t('table.column.albumCount', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
     [TableColumn.ALBUM_GROUP]: '',
-    [TableColumn.ARTIST]: i18n.t('table.column.artist', { postProcess: 'upperCase' }) as string,
-    [TableColumn.BIOGRAPHY]: i18n.t('table.column.biography', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.BIT_DEPTH]: i18n.t('table.column.bitDepth', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.BIT_RATE]: i18n.t('table.column.bitrate', { postProcess: 'upperCase' }) as string,
-    [TableColumn.BPM]: i18n.t('table.column.bpm', { postProcess: 'upperCase' }) as string,
-    [TableColumn.CHANNELS]: i18n.t('table.column.channels', { postProcess: 'upperCase' }) as string,
-    [TableColumn.CODEC]: i18n.t('table.column.codec', { postProcess: 'upperCase' }) as string,
-    [TableColumn.COMMENT]: i18n.t('table.column.comment', { postProcess: 'upperCase' }) as string,
-    [TableColumn.COMPOSER]: i18n.t('table.config.label.composer', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.DATE]: i18n.t('table.column.date', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.DATE_ADDED]: i18n.t('table.column.dateAdded', {
-        postProcess: 'upperCase',
-    }) as string,
+    get [TableColumn.ARTIST]() {
+        return i18n.t('table.column.artist', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.BIOGRAPHY]() {
+        return i18n.t('table.column.biography', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.BIT_DEPTH]() {
+        return i18n.t('table.column.bitDepth', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.BIT_RATE]() {
+        return i18n.t('table.column.bitrate', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.BPM]() {
+        return i18n.t('table.column.bpm', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.CHANNELS]() {
+        return i18n.t('table.column.channels', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.CODEC]() {
+        return i18n.t('table.column.codec', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.COMMENT]() {
+        return i18n.t('table.column.comment', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.COMPOSER]() {
+        return i18n.t('table.config.label.composer', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.DATE]() {
+        return i18n.t('table.column.date', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.DATE_ADDED]() {
+        return i18n.t('table.column.dateAdded', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
     [TableColumn.DISC_NUMBER]: (
         <Flex className={styles.headerIconWrapper}>
             <Icon icon="disc" />
@@ -1233,55 +1243,85 @@ export const columnLabelMap: Record<TableColumn, ReactNode | string> = {
             <Icon icon="duration" />
         </Flex>
     ),
-    [TableColumn.FOLDER_NAME]: i18n.t('table.column.folderName', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.GENRE]: i18n.t('table.column.genre', { postProcess: 'upperCase' }) as string,
-    [TableColumn.GENRE_BADGE]: i18n.t('table.column.genre', {
-        postProcess: 'upperCase',
-    }) as string,
+    get [TableColumn.FOLDER_NAME]() {
+        return i18n.t('table.column.folderName', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.GENRE]() {
+        return i18n.t('table.column.genre', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.GENRE_BADGE]() {
+        return i18n.t('table.column.genre', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
     [TableColumn.ID]: 'ID',
     [TableColumn.IMAGE]: '',
-    [TableColumn.LAST_PLAYED]: i18n.t('table.column.lastPlayed', {
-        postProcess: 'upperCase',
-    }) as string,
+    get [TableColumn.LAST_PLAYED]() {
+        return i18n.t('table.column.lastPlayed', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
     [TableColumn.LAYOUT_FILL]: '',
-    [TableColumn.OWNER]: i18n.t('table.column.owner', { postProcess: 'upperCase' }) as string,
-    [TableColumn.PATH]: i18n.t('table.column.path', { postProcess: 'upperCase' }) as string,
-    [TableColumn.PLAY_COUNT]: i18n.t('table.column.playCount', {
-        postProcess: 'upperCase',
-    }) as string,
+    get [TableColumn.OWNER]() {
+        return i18n.t('table.column.owner', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.PATH]() {
+        return i18n.t('table.column.path', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.PLAY_COUNT]() {
+        return i18n.t('table.column.playCount', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
     [TableColumn.PLAYLIST_REORDER]: (
         <Flex className={styles.headerIconWrapper}>
             <Icon icon="dragVertical" />
         </Flex>
     ),
-    [TableColumn.RELEASE_DATE]: i18n.t('table.column.releaseDate', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.RELEASE_YEAR]: i18n.t('table.column.releaseYear', {
-        postProcess: 'upperCase',
-    }) as string,
+    get [TableColumn.RELEASE_DATE]() {
+        return i18n.t('table.column.releaseDate', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.RELEASE_YEAR]() {
+        return i18n.t('table.column.releaseYear', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
     [TableColumn.ROW_INDEX]: (
         <Flex className={styles.headerIconWrapper}>
             <Icon icon="hash" />
         </Flex>
     ),
-    [TableColumn.SAMPLE_RATE]: i18n.t('table.column.sampleRate', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.SIZE]: i18n.t('table.column.size', { postProcess: 'upperCase' }) as string,
+    get [TableColumn.SAMPLE_RATE]() {
+        return i18n.t('table.column.sampleRate', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.SIZE]() {
+        return i18n.t('table.column.size', { postProcess: 'upperCase' }) as string;
+    },
     [TableColumn.SKIP]: '',
-    [TableColumn.SONG_COUNT]: i18n.t('table.column.songCount', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.TITLE]: i18n.t('table.column.title', { postProcess: 'upperCase' }) as string,
-    [TableColumn.TITLE_ARTIST]: i18n.t('table.column.title', {
-        postProcess: 'upperCase',
-    }) as string,
-    [TableColumn.TITLE_COMBINED]: i18n.t('table.column.title', {
-        postProcess: 'upperCase',
-    }) as string,
+    get [TableColumn.SONG_COUNT]() {
+        return i18n.t('table.column.songCount', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.TITLE]() {
+        return i18n.t('table.column.title', { postProcess: 'upperCase' }) as string;
+    },
+    get [TableColumn.TITLE_ARTIST]() {
+        return i18n.t('table.column.title', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
+    get [TableColumn.TITLE_COMBINED]() {
+        return i18n.t('table.column.title', {
+            postProcess: 'upperCase',
+        }) as string;
+    },
     [TableColumn.TRACK_NUMBER]: (
         <Flex className={styles.headerIconWrapper}>
             <Icon icon="itemSong" />
@@ -1297,7 +1337,9 @@ export const columnLabelMap: Record<TableColumn, ReactNode | string> = {
             <Icon icon="star" />
         </Flex>
     ),
-    [TableColumn.YEAR]: i18n.t('table.column.year', { postProcess: 'upperCase' }) as string,
+    get [TableColumn.YEAR]() {
+        return i18n.t('table.column.year', { postProcess: 'upperCase' }) as string;
+    },
 };
 
 export const ColumnNullFallback = (props: ItemTableListInnerColumn) => {

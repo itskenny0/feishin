@@ -396,6 +396,12 @@ export const useDefaultItemListControls = (args?: UseDefaultItemListControlsArgs
                     return;
                 }
 
+                // Playlist and queue rows are full songs the fetch path has no case for
+                if (itemType === LibraryItem.PLAYLIST_SONG || itemType === LibraryItem.QUEUE_SONG) {
+                    playerRef.current.addToQueueByData([item as Song], playType);
+                    return;
+                }
+
                 playerRef.current.addToQueueByFetch(item._serverId, [item.id], itemType, playType);
             },
 
@@ -423,6 +429,17 @@ export const useDefaultItemListControls = (args?: UseDefaultItemListControlsArgs
                     );
 
                 if (selected.length === 0) {
+                    return;
+                }
+
+                // Song rows already hold the full songs. The fetch path has no case for
+                // playlist and queue rows, so it would replace the queue with nothing.
+                if (
+                    itemType === LibraryItem.SONG ||
+                    itemType === LibraryItem.PLAYLIST_SONG ||
+                    itemType === LibraryItem.QUEUE_SONG
+                ) {
+                    playerRef.current.addToQueueByData(selected as unknown as Song[], playType);
                     return;
                 }
 

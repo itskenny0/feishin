@@ -98,7 +98,7 @@ export const mirrorSession = (
 
     const result: MirrorResult = {
         hydrateQueue: null,
-        mirrored: { capabilities, nowPlayingItem, playState },
+        mirrored: { capabilities, nowPlayingItem, playState, queueIds },
         queueIndex: -1,
     };
 

@@ -356,7 +356,6 @@ const FavoriteButton = memo(
             />
         );
     },
-    (prev, next) => prev.isFavorite === next.isFavorite,
 );
 
 const RatingButton = memo(
@@ -384,7 +383,6 @@ const RatingButton = memo(
             />
         );
     },
-    (prev, next) => prev.rating === next.rating,
 );
 
 interface SecondaryButtonProps {

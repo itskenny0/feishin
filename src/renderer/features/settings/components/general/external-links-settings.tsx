@@ -13,6 +13,9 @@ export const ExternalLinksSettings = memo(() => {
     const settings = useGeneralSettings();
     const { setSettings } = useSettingsStoreActions();
 
+    // The album and artist pages need both switches on to show any provider
+    const linksHidden = !settings.socialLinksDisplay || !settings.externalLinks;
+
     const options: SettingOption[] = [
         {
             control: (
@@ -93,7 +96,7 @@ export const ExternalLinksSettings = memo(() => {
                 context: 'description',
             }),
             indent: true,
-            isHidden: !settings.externalLinks,
+            isHidden: linksHidden,
             title: t('setting.lastfm'),
         },
         {
@@ -114,7 +117,7 @@ export const ExternalLinksSettings = memo(() => {
                 context: 'description',
             }),
             indent: true,
-            isHidden: !settings.externalLinks,
+            isHidden: linksHidden,
             title: t('setting.listenbrainz'),
         },
         {
@@ -135,7 +138,7 @@ export const ExternalLinksSettings = memo(() => {
                 context: 'description',
             }),
             indent: true,
-            isHidden: !settings.externalLinks,
+            isHidden: linksHidden,
             title: t('setting.musicbrainz'),
         },
         {
@@ -156,7 +159,7 @@ export const ExternalLinksSettings = memo(() => {
                 context: 'description',
             }),
             indent: true,
-            isHidden: !settings.externalLinks,
+            isHidden: linksHidden,
             title: t('setting.qobuz'),
         },
         {
@@ -177,7 +180,7 @@ export const ExternalLinksSettings = memo(() => {
                 context: 'description',
             }),
             indent: true,
-            isHidden: !settings.externalLinks,
+            isHidden: linksHidden,
             title: t('setting.spotify'),
         },
         {
@@ -198,7 +201,7 @@ export const ExternalLinksSettings = memo(() => {
                 context: 'description',
             }),
             indent: true,
-            isHidden: !settings.externalLinks || !settings.spotify,
+            isHidden: linksHidden || !settings.spotify,
             title: t('setting.nativeSpotify'),
         },
     ];

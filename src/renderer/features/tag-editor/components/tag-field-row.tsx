@@ -179,11 +179,9 @@ export const TagFieldRow = ({
                         onChange={(v) => onChange(v === undefined ? '' : String(v))}
                         placeholder={mixedPlaceholder}
                         size="sm"
-                        value={
-                            isMixed || value === '' || Array.isArray(value)
-                                ? undefined
-                                : Number(value)
-                        }
+                        // '' rather than undefined: undefined makes the input
+                        // uncontrolled, and it keeps the typed digit after undo.
+                        value={isMixed || value === '' || Array.isArray(value) ? '' : Number(value)}
                     />
                 ) : meta.type === 'boolean' ? (
                     <Checkbox

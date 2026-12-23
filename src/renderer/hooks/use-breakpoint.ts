@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
-import { useMediaQuery } from '@mantine/hooks';
 
 import { useSettingsStore } from '/@/renderer/store/settings.store';
+import { useMediaQuery } from '/@/shared/hooks/use-media-query';
 
 /**
  * Named breakpoints for the responsive redesign.
@@ -58,9 +58,7 @@ export const BIG_PHONE_QUERY = '(min-width: 361px) and (max-width: 430px)';
 /**
  * Returns the currently active named breakpoint.
  *
- * SSR-safe: useMediaQuery returns false on the server, so we fall back to
- * `desktop` (the densest layout) to avoid mobile UI flashing on hydration
- * for desktop users.
+ * Falls back to `desktop`, the densest layout.
  */
 export const useBreakpoint = (): Breakpoint => {
     const isPhone = useMediaQuery(BREAKPOINT_QUERIES.phone);
@@ -105,20 +103,27 @@ export const MOBILE_SHELL_QUERY =
  * the desktop shell.
  */
 export const useIsMobileShell = () => {
-    // getInitialValueInEffect:false — read window.matchMedia synchronously on the
-    // FIRST render instead of returning false and flipping in an effect. This
-    // hook gates the whole layout subtree (DefaultLayout vs MobileLayout); the
-    // default deferred behaviour mounts the DESKTOP shell for one frame on every
-    // phone cold-load, then unmounts/remounts the entire tree — losing route
-    // mount state + scroll position and double-running every route effect. The
-    // synchronous read is free in an Electron/SPA renderer (no SSR) and lines up
-    // with the CSS, which already evaluates the media query synchronously.
-    const matches = useMediaQuery(MOBILE_SHELL_QUERY, undefined, {
-        getInitialValueInEffect: false,
-    });
+    // Must match on the FIRST render (the shared useMediaQuery reads matchMedia
+    // synchronously). This hook gates the whole layout subtree (DefaultLayout vs
+    // MobileLayout); a deferred read mounts the DESKTOP shell for one frame on
+    // every phone cold-load, then remounts the entire tree - losing route mount
+    // state + scroll position and double-running every route effect.
+    const matches = useMediaQuery(MOBILE_SHELL_QUERY);
     const force = useSettingsStore((state) => state.general.mobileShellForce);
     return matches || force;
 };
+
+/**
+ * True for the tablet tier (768-1199px) of the desktop shell, where the left
+ * sidebar is forced to its 80px rail whatever `sidebar.collapsed` stores: the
+ * expanded 240px+ sidebar leaves the library grid only 2 oversized columns at
+ * 835-960px. Anything that depends on the sidebar being expanded has to check
+ * this too.
+ *
+ * Wider than `useIsTabletRange` on purpose: that one also suppresses the queue
+ * sidebar, which already floats as an overlay from 835px up.
+ */
+export const useIsTabletShell = () => useMediaQuery(BREAKPOINT_QUERIES.tablet);
 
 /**
  * True for sub-360px viewports — Pixel 4a, Galaxy S10e, iPhone SE 1st gen,

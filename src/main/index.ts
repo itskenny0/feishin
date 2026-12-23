@@ -20,7 +20,6 @@ import {
     Tray,
 } from 'electron';
 import electronLocalShortcut from 'electron-localshortcut';
-import { autoUpdater } from 'electron-updater';
 import { constants } from 'fs';
 import { access } from 'fs/promises';
 import path, { join } from 'path';
@@ -31,7 +30,7 @@ import { disableMediaKeys, enableMediaKeys } from './features/core/player/media-
 import { shutdownServer } from './features/core/remote';
 import { store } from './features/core/settings';
 import { canHandleVisualizerDisplayMedia } from './features/core/visualizer';
-import log, { autoUpdaterLogInterface } from './logger';
+import log from './logger';
 import './features';
 import MenuBuilder, { MenuPlaybackState } from './menu';
 import { hotkeyToElectronAccelerator } from './utils';
@@ -44,101 +43,13 @@ import {
 } from '/@/main/utils/window-bounds';
 import { PlayerRepeat, PlayerStatus, PlayerType, TitleTheme } from '/@/shared/types/types';
 
-// Point the desktop autoUpdater at the fork's releases rather than upstream
-// jeffvli/feishin so users on this build actually receive the fork's updates.
-// The web/Android side polls the same repo via use-github-releases-updater.ts
-// so every platform converges on a single source of truth.
-const GITHUB_UPDATER_CONFIG = {
-    owner: 'itskenny0',
-    provider: 'github' as const,
-    repo: 'feishin',
-};
-
-type UpdaterInstance = typeof autoUpdater;
-
-// The fork is a single rolling release channel: always pull the newest GitHub
-// release from GITHUB_UPDATER_CONFIG. A leftover upstream `release_channel`
-// (alpha/beta) in the main store must not steer the updater, since the fork
-// publishes no alpha/beta channel files.
-class AppUpdater {
-    constructor() {
-        const updater = configureAndGetUpdater();
-        attachUpdaterMilestoneLogs(updater);
-
-        if (isMacOS()) {
-            autoUpdater.autoDownload = false;
-            autoUpdater
-                .checkForUpdates()
-                .then((result) => {
-                    if (result?.isUpdateAvailable) {
-                        log.info('Updater check complete', {
-                            available: true,
-                            version: result.updateInfo.version,
-                        });
-                        getMainWindow()?.webContents.send(
-                            'update-available',
-                            result.updateInfo.version,
-                        );
-                    } else {
-                        log.info('Updater check complete', { available: false });
-                    }
-                })
-                .catch((err) => log.error('Check for updates failed', err));
-        } else {
-            autoUpdater
-                .checkForUpdatesAndNotify()
-                .catch((err) => log.error('Check for updates failed', err));
-        }
-    }
-}
-
-function attachUpdaterMilestoneLogs(updater: UpdaterInstance): void {
-    let downloadStarted = false;
-
-    updater.on('checking-for-update', () => {
-        log.info('Updater checking for update');
-    });
-
-    updater.on('update-available', (info) => {
-        log.info('Updater update available', { version: info.version });
-    });
-
-    updater.on('update-not-available', (info) => {
-        log.info('Updater update not available', { version: info.version });
-    });
-
-    updater.on('download-progress', () => {
-        if (!downloadStarted) {
-            downloadStarted = true;
-            log.info('Updater download starting');
-        }
-    });
-
-    updater.on('update-downloaded', (info) => {
-        log.info('Updater download complete', { version: info.version });
-    });
-
-    updater.on('error', (error) => {
-        log.error('Updater error', error);
-    });
-}
-
-function configureAndGetUpdater(): UpdaterInstance {
-    autoUpdater.logger = autoUpdaterLogInterface;
-    autoUpdater.autoInstallOnAppQuit = true;
-    autoUpdater.autoRunAppAfterInstall = true;
-    // Pin the feed at runtime so the fork always pulls releases from
-    // itskenny0/feishin regardless of the bundled app-update.yml.
-    autoUpdater.setFeedURL(GITHUB_UPDATER_CONFIG);
-    autoUpdater.channel = 'latest';
-    autoUpdater.allowDowngrade = false;
-    autoUpdater.allowPrerelease = false;
-
-    return autoUpdater;
-}
-
 protocol.registerSchemesAsPrivileged([
     { privileges: { bypassCSP: true, corsEnabled: true }, scheme: 'feishin' },
+    // Lets V8 cache the compiled renderer bundle, which file:// does not get by default. The
+    // origin stays file://, so existing localStorage and IndexedDB are kept; a custom app://
+    // scheme would orphan them. registerSchemesAsPrivileged may only be called once, so all
+    // schemes belong in this call.
+    { privileges: { codeCache: true, standard: true }, scheme: 'file' },
 ]);
 
 process.on('uncaughtException', (error: any) => {
@@ -155,16 +66,20 @@ if (store.get('ignore_ssl')) {
 
 // From https://github.com/tutao/tutanota/commit/92c6ed27625fcf367f0fbcc755d83d7ff8fde94b
 if (isLinux() && !process.argv.some((a) => a.startsWith('--password-store='))) {
-    const passwordStore = store.get('password_store', 'gnome-libsecret') as string;
+    // The settings UI stores 'gnome_libsecret', but the switch only knows the hyphen spelling.
+    const passwordStore = (store.get('password_store', 'gnome-libsecret') as string).replace(
+        '_',
+        '-',
+    );
     app.commandLine.appendSwitch('password-store', passwordStore);
 }
 
 let mainWindow: BrowserWindow | null = null;
 let tray: null | Tray = null;
-// [sync-only] The currently-shown background-sync notification (replaced as
-// progress advances) + a throttle timestamp so we don't re-post on every tick.
+// [sync-only] The background-sync notification, posted once per hidden period:
+// Electron cannot update one in place, and re-posting it pops a new banner. It
+// carries no counts, which would go stale; the taskbar progress bar stays live.
 let syncProgressNotification: Notification | null = null;
-let lastSyncNotificationAt = 0;
 let exitFromTray = false;
 let forceQuit = false;
 let powerSaveBlockerId: null | number = null;
@@ -188,6 +103,7 @@ app.on('before-quit', () => {
 // cold-start critical path). This guards against firing it more than once
 // for the primary window.
 let appUpdaterStarted = false;
+const UPDATE_CHECK_DELAY_MS = 5000;
 
 ipcMain.on('input-focus-state', (_event, focused: boolean) => {
     const next = !!focused;
@@ -489,11 +405,12 @@ async function createWindow(first = true): Promise<void> {
     });
 
     ipcMain.on('window-maximize', () => {
-        mainWindow?.maximize();
-    });
-
-    ipcMain.on('window-unmaximize', () => {
-        mainWindow?.unmaximize();
+        // Toggled on the real state: the window can also be maximized at startup or by the OS.
+        if (mainWindow?.isMaximized()) {
+            mainWindow.unmaximize();
+        } else {
+            mainWindow?.maximize();
+        }
     });
 
     ipcMain.on('window-minimize', () => {
@@ -522,18 +439,15 @@ async function createWindow(first = true): Promise<void> {
 
     // [sync-only] First-sync / background-sync progress → taskbar/dock progress
     // bar + a persistent OS notification while the window is hidden. The
-    // renderer pushes { fraction, title, body, active } updates as the library
+    // renderer pushes { fraction, title, active } updates as the library
     // cache sweep advances; we mirror them onto the OS chrome so the user sees
     // progress without the window in front. `fraction` is 0..1, or -1 for an
     // indeterminate phase. `active: false` clears everything (sync done/idle).
     ipcMain.on(
         'sync-progress',
-        (
-            _event,
-            payload: { active: boolean; body?: string; fraction?: number; title?: string },
-        ) => {
+        (_event, payload: { active: boolean; fraction?: number; title?: string }) => {
             if (!mainWindow) return;
-            const { active, body, fraction, title } = payload ?? {};
+            const { active, fraction, title } = payload ?? {};
             if (!active) {
                 mainWindow.setProgressBar(-1);
                 if (syncProgressNotification) {
@@ -550,12 +464,8 @@ async function createWindow(first = true): Promise<void> {
             // — when it's visible the in-app dashboard already shows progress.
             const hidden = !mainWindow.isVisible() || mainWindow.isMinimized();
             if (hidden && Notification.isSupported()) {
-                const now = Date.now();
-                if (now - lastSyncNotificationAt >= 4000) {
-                    lastSyncNotificationAt = now;
-                    if (syncProgressNotification) syncProgressNotification.close();
+                if (!syncProgressNotification) {
                     syncProgressNotification = new Notification({
-                        body: body ?? '',
                         silent: true,
                         title: title ?? 'Syncing library',
                     });
@@ -644,8 +554,14 @@ async function createWindow(first = true): Promise<void> {
             store.get('disable_auto_updates') !== true
         ) {
             appUpdaterStarted = true;
-            console.info('[startup] ready-to-show: starting AppUpdater check');
-            new AppUpdater();
+            // Delayed because loading electron-updater blocks the main process while the
+            // renderer is still mounting.
+            setTimeout(() => {
+                console.info('[startup] starting AppUpdater check');
+                import('./updater')
+                    .then(({ AppUpdater }) => new AppUpdater(getMainWindow))
+                    .catch((error) => log.error('Failed to start the updater', error));
+            }, UPDATE_CHECK_DELAY_MS);
         }
 
         log.info('Main window created', { startMinimized: startWindowMinimized && first });
@@ -662,6 +578,29 @@ async function createWindow(first = true): Promise<void> {
         log.error('Renderer process unresponsive');
     });
 
+    // With backgroundThrottling off the page never sees document.hidden, so the renderer is told
+    // when nobody can see it. Restoring a window on its way to the tray must not count as
+    // visible, and some Wayland compositors only report focus when a window is restored.
+    const sendState = (channel: string, value: boolean) => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value);
+    };
+    const sendVisibility = (visible: boolean) => sendState('window-visibility', visible);
+    const sendMaximized = (maximized: boolean) => sendState('window-maximized', maximized);
+
+    mainWindow.on('hide', () => sendVisibility(false));
+    mainWindow.on('minimize', () => sendVisibility(false));
+    mainWindow.on('show', () => sendVisibility(true));
+    mainWindow.on('restore', () => sendVisibility(!!mainWindow?.isVisible()));
+    mainWindow.on('focus', () => sendVisibility(!!mainWindow?.isVisible()));
+    mainWindow.on('maximize', () => sendMaximized(true));
+    mainWindow.on('unmaximize', () => sendMaximized(false));
+    // A fresh page (first load or reload) starts without any state.
+    mainWindow.webContents.on('dom-ready', () => {
+        if (!mainWindow) return;
+        sendVisibility(mainWindow.isVisible() && !mainWindow.isMinimized());
+        sendMaximized(mainWindow.isMaximized());
+    });
+
     mainWindow.on('swipe', (_event, direction) => {
         if (direction === 'right' && mainWindow?.webContents.navigationHistory.canGoForward()) {
             mainWindow.webContents.navigationHistory.goForward();
@@ -673,16 +612,15 @@ async function createWindow(first = true): Promise<void> {
     mainWindow.on('closed', () => {
         log.info('Main window closed');
         ipcMain.removeHandler('window-clear-cache');
-        // createWindow() registers these ipcMain.on listeners and the local
-        // shortcut on every invocation (macOS re-activate, tray "open main
-        // window"). Without tearing them down on close they accumulate, so a
-        // single renderer IPC fires its handler N times after a reopen —
-        // download-url downloads N times, app-restart relaunches repeatedly,
-        // window-quit calls app.exit() N times. Each channel is registered ONLY
-        // here, so removeAllListeners targets exactly our listener.
+        // createWindow() registers these ipcMain.on listeners on every invocation
+        // (macOS re-activate, tray "open main window"). Without tearing them down
+        // on close they accumulate, so a single renderer IPC fires its handler N
+        // times after a reopen: download-url downloads N times, app-restart
+        // relaunches repeatedly, window-quit calls app.exit() N times. Each channel
+        // is registered ONLY here, so removeAllListeners targets exactly our
+        // listener.
         for (const channel of [
             'window-maximize',
-            'window-unmaximize',
             'window-minimize',
             'window-close',
             'window-quit',
@@ -695,7 +633,6 @@ async function createWindow(first = true): Promise<void> {
         ]) {
             ipcMain.removeAllListeners(channel);
         }
-        if (mainWindow) electronLocalShortcut.unregisterAll(mainWindow);
         mainWindow = null;
     });
 
@@ -1052,11 +989,21 @@ if (!singleInstance) {
             // Chromium 43 enforces Local Network Access: a request from the file:// renderer
             // to a private address needs this permission, which is denied without a handler,
             // so a server on a LAN address cannot be reached at all (jeffvli/feishin#2430).
+            // Installing a handler turns Electron's default allow into deny, so this list must
+            // cover every web permission the renderer uses.
             const ALLOWED_PERMISSIONS = new Set([
+                'clipboard-read',
+                'clipboard-sanitized-write',
+                'display-capture',
+                'fullscreen',
                 'local-fonts',
                 'local-network',
                 'local-network-access',
                 'loopback-network',
+                'media',
+                'notifications',
+                'persistent-storage',
+                'speaker-selection',
             ]);
             session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
                 ALLOWED_PERMISSIONS.has(permission),

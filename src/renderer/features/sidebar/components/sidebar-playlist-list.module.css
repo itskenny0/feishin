@@ -58,7 +58,7 @@
         margin-right: 100px;
     }
 
-    background-color: var(--theme-colors-surface);
+    background-color: var(--mantine-color-default-hover, rgb(255 255 255 / 6%));
 }
 
 .row-compact {
@@ -80,7 +80,7 @@
     top: 50%;
     right: var(--theme-spacing-xs);
     padding: var(--theme-spacing-md);
-    background: var(--theme-colors-surface);
+    background: none;
     transform: translateY(-50%);
 }
 

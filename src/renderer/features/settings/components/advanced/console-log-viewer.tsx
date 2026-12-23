@@ -7,7 +7,8 @@ import type { ConsoleEntry } from '/@/renderer/utils/console-capture';
 
 import { Button, Group, Modal, ScrollArea, Stack, Text } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { useEffect, useState } from 'react';
+import throttle from 'lodash/throttle';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -16,6 +17,7 @@ import {
     getConsoleBuffer,
     subscribeToConsoleBuffer,
 } from '/@/renderer/utils/console-capture';
+import { copyText } from '/@/renderer/utils/save-text-file';
 import { toast } from '/@/shared/components/toast/toast';
 
 const levelColor: Record<ConsoleEntry['level'], string> = {
@@ -38,50 +40,48 @@ const formatTime = (timestamp: number): string => {
 export const ConsoleLogViewer = () => {
     const { t } = useTranslation();
     const [opened, { close, open }] = useDisclosure(false);
-    const [tick, setTick] = useState(0);
+    // A snapshot, because the ring buffer is mutated in place.
+    const [entries, setEntries] = useState<ConsoleEntry[]>([]);
 
     // Subscribe to buffer changes only while the modal is open so we don't
-    // re-render the rest of the app every time console.info fires.
+    // re-render the rest of the app every time console.info fires, and at most
+    // a few times a second when logging is chatty.
     useEffect(() => {
         if (!opened) return undefined;
-        return subscribeToConsoleBuffer(() => setTick((n) => n + 1));
+        const sync = throttle(() => setEntries([...getConsoleBuffer()]), 250);
+        const unsubscribe = subscribeToConsoleBuffer(sync);
+        return () => {
+            unsubscribe();
+            sync.cancel();
+        };
     }, [opened]);
 
-    const entries = opened ? getConsoleBuffer() : [];
+    const handleOpen = () => {
+        setEntries([...getConsoleBuffer()]);
+        open();
+    };
+
+    // Newest entries are at the bottom: start there, once per opening.
+    const scrollToBottom = useCallback((viewport: HTMLDivElement | null) => {
+        if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    }, []);
 
     const handleCopy = async () => {
-        const text = formatConsoleBuffer();
         try {
-            if (navigator.clipboard) {
-                await navigator.clipboard.writeText(text);
-                toast.success({
-                    message: t('page.setting.consoleLogViewer.copySuccess', {
-                        defaultValue: `Copied ${entries.length} log entries to clipboard`,
-                    }),
-                });
-            }
+            await copyText(formatConsoleBuffer());
+            toast.success({
+                message: t('page.setting.consoleLogViewer.copySuccess', {
+                    count: entries.length,
+                }),
+            });
         } catch {
-            // Fallback for old WebViews that block the clipboard API.
-            const textarea = document.createElement('textarea');
-            textarea.value = text;
-            document.body.appendChild(textarea);
-            textarea.select();
-            try {
-                document.execCommand('copy');
-                toast.success({
-                    message: t('page.setting.consoleLogViewer.copySuccess', {
-                        defaultValue: `Copied ${entries.length} log entries to clipboard`,
-                    }),
-                });
-            } finally {
-                document.body.removeChild(textarea);
-            }
+            toast.error({ message: t('common.copyFailed') });
         }
     };
 
     return (
         <>
-            <Button onClick={open} size="xs" variant="default">
+            <Button onClick={handleOpen} size="xs" variant="default">
                 {t('page.setting.consoleLogViewer.openButton', { defaultValue: 'Show logs' })}
             </Button>
             <Modal
@@ -89,9 +89,7 @@ export const ConsoleLogViewer = () => {
                 opened={opened}
                 size="xl"
                 styles={{ body: { padding: 0 }, content: { maxHeight: '90vh' } }}
-                title={t('page.setting.consoleLogViewer.title', {
-                    defaultValue: `Console log (${entries.length} entries, newest at bottom)`,
-                })}
+                title={t('page.setting.consoleLogViewer.title', { count: entries.length })}
             >
                 <Stack gap={0}>
                     <Group justify="flex-end" p="sm">
@@ -111,7 +109,7 @@ export const ConsoleLogViewer = () => {
                             })}
                         </Button>
                     </Group>
-                    <ScrollArea h="70vh" type="auto">
+                    <ScrollArea h="70vh" type="auto" viewportRef={scrollToBottom}>
                         <Stack gap={2} p="sm">
                             {entries.length === 0 ? (
                                 <Text c="dimmed" size="sm" ta="center">
@@ -120,16 +118,11 @@ export const ConsoleLogViewer = () => {
                                     })}
                                 </Text>
                             ) : (
-                                entries.map((entry, idx) => (
+                                entries.map((entry) => (
                                     <Text
                                         c={levelColor[entry.level]}
                                         ff="monospace"
-                                        // ring buffer indices are stable for the duration of
-                                        // a modal session; using array index as the key is
-                                        // safe and avoids hashing the (potentially large)
-                                        // args string on every render.
-
-                                        key={`${entry.timestamp}-${idx}`}
+                                        key={entry.id}
                                         size="xs"
                                         style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
                                     >
@@ -140,8 +133,6 @@ export const ConsoleLogViewer = () => {
                             )}
                         </Stack>
                     </ScrollArea>
-                    {/* swallow the unused-state warning — tick is intentional */}
-                    <span data-tick={tick} style={{ display: 'none' }} />
                 </Stack>
             </Modal>
         </>

@@ -66,7 +66,9 @@ export interface CustomTheme {
     id: string;
     label: string;
     mantineOverride?: Record<string, unknown>;
-    mode: 'dark' | 'light';
+    // Undefined when neither the theme nor its custom parents set it; the
+    // renderer then falls back to the built-in base's mode.
+    mode?: 'dark' | 'light';
     // Absolute paths on disk. The renderer never sees these directly, it
     // gets the resolved CSS text via `stylesheetContents` instead.
     stylesheetContents?: string[];
@@ -191,12 +193,12 @@ const resolveExtends = (
     const raw = byId.get(id);
 
     if (!raw) {
-        return { fields: { mode: 'dark' }, invalidColorKeys: [] };
+        return { fields: {}, invalidColorKeys: [] };
     }
 
     if (visited.has(id) || depth > MAX_EXTENDS_DEPTH) {
         log.warn(`Custom theme "${id}" has a circular or too-deep "extends" chain, ignoring it`);
-        return { fields: { mode: 'dark' }, invalidColorKeys: [] };
+        return { fields: {}, invalidColorKeys: [] };
     }
 
     visited.add(id);
@@ -207,7 +209,7 @@ const resolveExtends = (
         app: raw.app,
         colors: sanitizedColors,
         mantineOverride: raw.mantineOverride,
-        mode: raw.mode ?? 'dark',
+        mode: raw.mode,
         stylesheetPaths: ownStylesheetPaths,
     };
 
@@ -217,13 +219,13 @@ const resolveExtends = (
 
     // extends points at another custom theme we have on disk
     if (byId.has(raw.extends)) {
-        const { fields: parentFields, invalidColorKeys: parentInvalidKeys } = resolveExtends(
-            raw.extends,
-            byId,
-            visited,
-            depth + 1,
-        );
+        const {
+            extendsBuiltIn,
+            fields: parentFields,
+            invalidColorKeys: parentInvalidKeys,
+        } = resolveExtends(raw.extends, byId, visited, depth + 1);
         return {
+            extendsBuiltIn,
             fields: mergeThemeFields(parentFields, ownFields),
             invalidColorKeys: [...parentInvalidKeys, ...invalidKeys],
         };

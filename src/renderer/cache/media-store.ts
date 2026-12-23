@@ -373,6 +373,18 @@ export class LocalMediaStore {
         });
     }
 
+    /** Pause every target whose status is in `statuses`, as a single write. */
+    async pauseTargets(statuses: ReadonlySet<OfflineTargetStatus>): Promise<void> {
+        await this.db()
+            .offlineTargets.filter((t) => statuses.has(t.Status))
+            .modify({
+                EnqueuedAt: undefined,
+                Preempt: false,
+                Status: 'paused',
+                UpdatedAt: Date.now(),
+            });
+    }
+
     async putTarget(row: OfflineTargetRow): Promise<void> {
         const db = this.db();
         await db.offlineTargets.put(row);

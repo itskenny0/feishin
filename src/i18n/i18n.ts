@@ -74,6 +74,10 @@ export const languages = [
         value: 'es',
     },
     {
+        label: 'Eesti',
+        value: 'et',
+    },
+    {
         label: 'Basque',
         value: 'eu',
     },
@@ -170,6 +174,14 @@ export const languages = [
         value: 'ta',
     },
     {
+        label: 'Thai',
+        value: 'th',
+    },
+    {
+        label: 'Tagalog',
+        value: 'tl',
+    },
+    {
         label: 'Türkçe',
         value: 'tr',
     },
@@ -244,6 +256,8 @@ i18n.use(lowerCasePostProcessor)
             escapeValue: false, // react already safes from xss
         },
         resources,
+        // Untranslated entries ship as "" in some locale files; fall back to English
+        returnEmptyString: false,
     });
 
 export default i18n;

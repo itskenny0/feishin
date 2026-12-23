@@ -10,7 +10,7 @@
 //
 // Pipelines:
 //   - 'images'    ← cache store `sweep`        (cancel via cancelHydration)
-//   - 'downloads' ← cache store `offlineSync`  (cancel via cancelOfflineSync)
+//   - 'downloads' ← cache store `offlineSync`  (cancel via pauseAllOfflineSync)
 //
 // The sweep has no standalone exported abort entry point: the whole hydration
 // runs under a single AbortController and `cancelHydration()` aborts it and
@@ -30,10 +30,11 @@ import {
     updateSyncService,
 } from './sync-foreground-bridge';
 
+import i18n from '/@/i18n/i18n';
 import { formatBytes, formatCount } from '/@/renderer/cache/format';
-import { cancelOfflineSync } from '/@/renderer/cache/offline-media';
+import { pauseAllOfflineSync } from '/@/renderer/cache/offline-media';
 import { useCacheStore } from '/@/renderer/cache/store';
-import { cancelHydration } from '/@/renderer/cache/sync';
+import { cancelHydration } from '/@/renderer/cache/sync/hydrate';
 
 const TAG = '[sync-service]';
 
@@ -72,7 +73,7 @@ const buildImagesUpdate = (progress: SweepProgress, entity: string): SyncUpdateA
     const { bytesDownloaded, done, paused, total } = progress;
     const hasTotal = typeof total === 'number' && total > 0;
     const text = paused
-        ? 'Paused (offline)'
+        ? i18n.t('page.syncGate.pausedOffline', { defaultValue: 'Paused (offline)' })
         : `${formatCount(done)}${hasTotal ? `/${formatCount(total)}` : ''} · ${formatBytes(
               bytesDownloaded,
           )}`;
@@ -82,7 +83,7 @@ const buildImagesUpdate = (progress: SweepProgress, entity: string): SyncUpdateA
         max: hasTotal ? Math.round(total) : 0,
         progress: hasTotal ? Math.round(done) : 0,
         text,
-        title: `Syncing ${entity}`,
+        title: i18n.t(`page.home.syncChip.${entity}`, { defaultValue: `Syncing ${entity}` }),
     };
 };
 
@@ -93,7 +94,10 @@ const buildDownloadsUpdate = (
     const hasTotal = typeof total === 'number' && total > 0;
     const text =
         phase === 'enumerating'
-            ? `Preparing · ${formatCount(foundCount ?? 0)} songs`
+            ? `${formatCount(foundCount ?? 0)} ${i18n.t('page.setting.offlineMedia.songsFound', {
+                  count: foundCount ?? 0,
+                  defaultValue: 'songs found',
+              })}`
             : `${formatCount(done)}${hasTotal ? `/${formatCount(total)}` : ''} · ${formatBytes(
                   bytesDownloaded,
               )}`;
@@ -103,7 +107,10 @@ const buildDownloadsUpdate = (
         max: hasTotal ? Math.round(total) : 0,
         progress: hasTotal ? Math.round(done) : 0,
         text,
-        title: `Downloading ${name}`,
+        title: i18n.t('page.setting.offlineMedia.downloading', {
+            defaultValue: 'Downloading {{name}}',
+            name,
+        }),
     };
 };
 
@@ -181,10 +188,10 @@ export const startSyncForegroundController = (): SyncForegroundController => {
     const onAction = (event: SyncActionEvent): void => {
         console.info(`${TAG} action received`, event);
         if (event.kind === 'downloads') {
-            // Both pause and stop abort the active download run; pause also marks
-            // it resumable so the UI can offer Resume / auto-resume next launch.
+            // Both pause and stop halt the whole queue, not just the running
+            // target; pause also marks it resumable.
             downloadsPaused = event.action === 'pause';
-            cancelOfflineSync();
+            pauseAllOfflineSync();
         } else {
             // images: cancelHydration aborts the running sweep + clears state.
             imagesPaused = event.action === 'pause';

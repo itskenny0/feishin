@@ -10,6 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PeerCommand } from '/@/renderer/features/peer-sync/types';
 
+const cancelPendingAppend = vi.hoisted(() => vi.fn());
+vi.mock(
+    '/@/renderer/features/jellyfin-remote-target/api/remote-target-api',
+    async (importOriginal) => ({ ...(await importOriginal<object>()), cancelPendingAppend }),
+);
+
 const published: PeerCommand[] = [];
 vi.mock('/@/renderer/features/peer-sync/controller/peer-client', () => ({
     publishCommand: (_peer: unknown, cmd: PeerCommand) => published.push(cmd),
@@ -89,5 +95,25 @@ describe('peer-dispatcher MQTT coalescing (J5)', () => {
         // Final values land.
         expect((seeksAfter[1].a as { positionMs: number }).positionMs).toBe(29_000);
         expect((volsAfter[1].a as { volume: number }).volume).toBe(30);
+    });
+});
+
+describe('peer-dispatcher and a transfer that is still appending', () => {
+    beforeEach(() => cancelPendingAppend.mockClear());
+
+    it.each([
+        ['play', () => peerDispatcher.play(ctx(), { itemIds: ['a'] })],
+        ['stop', () => peerDispatcher.stop(ctx())],
+    ])('%s cancels it', (kind, send) => {
+        send();
+        expect(published.map((c) => c.k)).toEqual([kind]);
+        expect(cancelPendingAppend).toHaveBeenCalledOnce();
+    });
+
+    it('resume and PlayLast leave it running', () => {
+        peerDispatcher.play(ctx());
+        peerDispatcher.play(ctx(), { itemIds: ['a'], playCommand: 'PlayLast' });
+        expect(published).toHaveLength(2);
+        expect(cancelPendingAppend).not.toHaveBeenCalled();
     });
 });

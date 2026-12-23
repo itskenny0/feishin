@@ -150,12 +150,16 @@ class SessionsSink {
             // re-trigger hydration on every poll tick.
             const requestedIds = mirror.queueIds ?? [];
             this.prevQueueIdsByDevice[match.deviceId] = requestedIds;
+            // A newer queue, or a reset, replaces the cached array. A result for
+            // the old one must not paint over it.
+            const isCurrent = () => this.prevQueueIdsByDevice[match.deviceId] === requestedIds;
             void mirror
                 .hydrateQueue()
                 .then((queue) => {
                     // The user may have picked another target while this was in
                     // flight; never paint this device's queue into its mirror.
                     if (useRemoteTargetStore.getState().targetDeviceId !== match.deviceId) return;
+                    if (!isCurrent()) return;
                     // queue list is fresh metadata; queueIndex routes through the
                     // hold-aware path (Finding 1).
                     actions.setMirrored({ queue });
@@ -164,6 +168,7 @@ class SessionsSink {
                 })
                 .catch((err) => {
                     console.warn('[remote-target] queue hydrate failed', err);
+                    if (!isCurrent()) return;
                     // Roll back the cache so the next tick can retry — a
                     // transient network failure shouldn't masquerade as
                     // "queue successfully hydrated".

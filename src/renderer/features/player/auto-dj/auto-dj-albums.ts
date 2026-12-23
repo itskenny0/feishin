@@ -147,8 +147,12 @@ const collectAlbumsSimilar = async (args: AutoDjAlbumCollectArgs): Promise<strin
                 }),
             });
 
-            if (!args.trySimilarSongs) {
-                const randomAlbumMixCount = Math.max(1, Math.ceil(genreLimit * 0.2));
+            // A fifth of the request is random "spice"; the rest stays in the genre
+            const spiceCount = Math.floor(args.itemCount * 0.2);
+
+            if (!args.trySimilarSongs && spiceCount > 0) {
+                // Larger pool than needed so queued albums can be filtered out
+                const randomAlbumMixCount = 10;
                 const randomAlbumsMix = await args.queryClient.fetchQuery({
                     ...albumQueries.list({
                         query: {
@@ -165,7 +169,7 @@ const collectAlbumsSimilar = async (args: AutoDjAlbumCollectArgs): Promise<strin
                     }),
                 });
 
-                const spiceSlotsToFill = Math.min(randomAlbumMixCount, remainingCount());
+                const spiceSlotsToFill = Math.min(spiceCount, remainingCount());
                 const shuffledSpiceAlbumIds = shuffle(
                     randomAlbumsMix.items
                         .map((album) => album.id)

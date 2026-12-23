@@ -11,7 +11,6 @@ import type Fuse from 'fuse.js';
 import Dexie from 'dexie';
 
 import {
-    type ChunkTable,
     createSearchFuse,
     readSearchEntries,
     type SearchEntity,
@@ -46,7 +45,7 @@ const build = async (dbName: string, entity: SearchEntity, id: number) => {
     try {
         await db.open();
         const entries = await readSearchEntries(
-            db.table(entity) as unknown as ChunkTable,
+            db.table(entity),
             entity,
             () => epoch === started,
             false,

@@ -426,6 +426,7 @@ const normalizePlaylist = (
         size: null,
         songCount: item.songCount,
         thumbHash: null,
+        updatedAt: item.changed ?? null,
     };
 };
 

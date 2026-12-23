@@ -29,6 +29,7 @@ const net = vi.hoisted(() => {
 
 vi.mock('/@/renderer/lib/network-status', () => ({
     getIsOnline: () => net.online,
+    getNavigatorOnline: () => net.online,
     subscribeIsOnline: (cb: () => void) => {
         net.listeners.add(cb);
         return () => net.listeners.delete(cb);

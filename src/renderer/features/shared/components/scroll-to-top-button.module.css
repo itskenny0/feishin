@@ -1,19 +1,24 @@
 /*
  * Floating "scroll to top" affordance for long routes. Anchored to
- * the bottom-right of the viewport (well above the playerbar so the
- * two never overlap) with a subtle drop shadow + circular border to
+ * the bottom-right of the content column (not the window, where it would
+ * cover the play queue) with a subtle drop shadow + circular border to
  * read as a floating action button. Fades + slides in so its
  * appearance doesn't feel like a layout glitch.
  */
 
+/* Zero-height slot below the page's scroll area; the button hangs above it. */
+.anchor {
+    position: relative;
+    flex: none;
+    height: 0;
+}
+
 .fab {
-    position: fixed;
+    position: absolute;
     right: 24px;
 
-    /* The playerbar at the bottom is ~90px tall, plus extra breathing
-     * room. Sits clear of the play queue toggle in the corner of the
-     * right controls so the two don't fight visually. */
-    bottom: 120px;
+    /* Clears the pagination bar on paginated lists. */
+    bottom: 72px;
     z-index: 30;
     border-radius: 50%;
     box-shadow: 0 4px 12px rgb(0 0 0 / 24%);

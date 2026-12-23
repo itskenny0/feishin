@@ -31,7 +31,7 @@ import {
     useSidebarPlaylistFolderTreeLineColor,
     useSidebarPlaylistFolderView,
 } from '/@/renderer/store';
-import { Accordion } from '/@/shared/components/accordion/accordion';
+import { Accordion, DIV_CONTROL_PROPS } from '/@/shared/components/accordion/accordion';
 import { Icon } from '/@/shared/components/icon/icon';
 import { Text } from '/@/shared/components/text/text';
 import { toast } from '/@/shared/components/toast/toast';
@@ -64,7 +64,10 @@ const PlaylistFolderCollapse = ({ children, className, open }: PlaylistFolderCol
         style={{ display: 'grid' }}
         transition={FOLDER_COLLAPSE_TRANSITION}
     >
-        <div style={{ minHeight: 0, overflow: 'hidden' }}>{children}</div>
+        {/* inert: clipped rows must not stay in the tab order */}
+        <div inert={!open} style={{ minHeight: 0, overflow: 'hidden' }}>
+            {children}
+        </div>
     </motion.div>
 );
 
@@ -220,6 +223,7 @@ export const usePlaylistRootDrop = (allPlaylists: Playlist[]) => {
     const { t } = useTranslation();
     const serverId = useCurrentServerId();
     const separator = useSidebarPlaylistFolderSeparator();
+    const foldersEnabled = useSidebarPlaylistFolders();
     const folderMoveMutation = useSidebarPlaylistFolderMove();
 
     const handleDrop = useCallback(
@@ -301,7 +305,8 @@ export const usePlaylistRootDrop = (allPlaylists: Playlist[]) => {
                 void handleDrop(source);
             },
         },
-        isEnabled: true,
+        // With folders off a "/" is part of the name, not a path to strip.
+        isEnabled: foldersEnabled,
     });
 
     return { isDraggedOver, ref };
@@ -327,10 +332,8 @@ export const PlaylistRootAccordionControl = ({
             className={clsx(className, {
                 [styles.rootDropTargetDraggedOver]: isDraggedOver,
             })}
-            component="div"
             ref={ref}
-            role="button"
-            style={{ userSelect: 'none' }}
+            {...DIV_CONTROL_PROPS}
             {...controlProps}
         >
             {children}

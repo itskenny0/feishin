@@ -12,8 +12,9 @@
 import isElectron from 'is-electron';
 import { useEffect } from 'react';
 
-import { formatBytes, formatCount } from '../format';
 import { useCacheStore } from '../store';
+
+import i18n from '/@/i18n/i18n';
 
 const ipc = isElectron() ? window.api?.ipc : null;
 const THROTTLE_MS = 1000;
@@ -42,40 +43,32 @@ export const useSyncNotification = (): void => {
             // The library sweep takes precedence; when it's idle but an offline
             // download is running, surface that instead.
             if (sweep) {
-                const { bytesDownloaded, done, paused, total } = sweep.progress;
+                const { done, total } = sweep.progress;
                 const hasTotal = typeof total === 'number' && total > 0;
                 const fraction = hasTotal ? Math.min(1, done / total) : -1;
-                const body = paused
-                    ? 'Paused (offline)'
-                    : `${formatCount(done)}${
-                          hasTotal ? ` / ${formatCount(total)}` : ''
-                      } · ${formatBytes(bytesDownloaded)}`;
                 ipc.send('sync-progress', {
                     active: true,
-                    body,
                     fraction,
-                    title: `Syncing ${sweep.entity}`,
+                    title: i18n.t(`page.home.syncChip.${sweep.entity}`, {
+                        defaultValue: `Syncing ${sweep.entity}`,
+                    }),
                 });
                 return;
             }
 
             const os = offlineSync!;
             const hasTotal = typeof os.total === 'number' && os.total > 0;
-            const body =
-                os.phase === 'enumerating'
-                    ? `Preparing · ${formatCount(os.foundCount ?? 0)} songs`
-                    : `${formatCount(os.done)}${
-                          hasTotal ? ` / ${formatCount(os.total as number)}` : ''
-                      } · ${formatBytes(os.bytesDownloaded)}`;
             const fraction =
                 os.phase !== 'enumerating' && hasTotal && os.total
                     ? Math.min(1, os.done / os.total)
                     : -1;
             ipc.send('sync-progress', {
                 active: true,
-                body,
                 fraction,
-                title: `Downloading ${os.name}`,
+                title: i18n.t('page.setting.offlineMedia.downloading', {
+                    defaultValue: 'Downloading {{name}}',
+                    name: os.name,
+                }),
             });
         };
 

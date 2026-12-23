@@ -1,4 +1,3 @@
-import i18n from 'i18next';
 import { z } from 'zod';
 
 export enum NDAlbumArtistListSort {
@@ -215,105 +214,105 @@ export const NDSongQueryFieldsLabelMap: Record<string, string> = NDSongQueryFiel
 
 export const NDSongQueryPlaylistOperators = [
     {
-        label: i18n.t('filterOperator.inPlaylist'),
+        labelKey: 'filterOperator.inPlaylist',
         value: 'inPlaylist',
     },
     {
-        label: i18n.t('filterOperator.notInPlaylist'),
+        labelKey: 'filterOperator.notInPlaylist',
         value: 'notInPlaylist',
     },
 ];
 
 const NDPresenceOperators = [
     {
-        label: i18n.t('filterOperator.isMissing'),
+        labelKey: 'filterOperator.isMissing',
         value: 'isMissing',
     },
     {
-        label: i18n.t('filterOperator.isPresent'),
+        labelKey: 'filterOperator.isPresent',
         value: 'isPresent',
     },
 ];
 
 export const NDSongQueryDateOperators = [
     {
-        label: i18n.t('filterOperator.is'),
+        labelKey: 'filterOperator.is',
         value: 'is',
     },
     {
-        label: i18n.t('filterOperator.isNot'),
+        labelKey: 'filterOperator.isNot',
         value: 'isNot',
     },
     ...NDPresenceOperators,
     {
-        label: i18n.t('filterOperator.before'),
+        labelKey: 'filterOperator.before',
         value: 'before',
     },
     {
-        label: i18n.t('filterOperator.after'),
+        labelKey: 'filterOperator.after',
         value: 'after',
     },
     {
-        label: i18n.t('filterOperator.inTheLast'),
+        labelKey: 'filterOperator.inTheLast',
         value: 'inTheLast',
     },
     {
-        label: i18n.t('filterOperator.notInTheLast'),
+        labelKey: 'filterOperator.notInTheLast',
         value: 'notInTheLast',
     },
     {
-        label: i18n.t('filterOperator.inTheRange'),
+        labelKey: 'filterOperator.inTheRange',
         value: 'inTheRange',
     },
     {
-        label: i18n.t('filterOperator.beforeDate'),
+        labelKey: 'filterOperator.beforeDate',
         value: 'beforeDate',
     },
     {
-        label: i18n.t('filterOperator.afterDate'),
+        labelKey: 'filterOperator.afterDate',
         value: 'afterDate',
     },
     {
-        label: i18n.t('filterOperator.inTheRangeDate'),
+        labelKey: 'filterOperator.inTheRangeDate',
         value: 'inTheRangeDate',
     },
 ];
 
 export const NDSongQueryStringOperators = [
     {
-        label: i18n.t('filterOperator.is'),
+        labelKey: 'filterOperator.is',
         value: 'is',
     },
     {
-        label: i18n.t('filterOperator.isNot'),
+        labelKey: 'filterOperator.isNot',
         value: 'isNot',
     },
     ...NDPresenceOperators,
     {
-        label: i18n.t('filterOperator.contains'),
+        labelKey: 'filterOperator.contains',
         value: 'contains',
     },
     {
-        label: i18n.t('filterOperator.notContains'),
+        labelKey: 'filterOperator.notContains',
         value: 'notContains',
     },
     {
-        label: i18n.t('filterOperator.startsWith'),
+        labelKey: 'filterOperator.startsWith',
         value: 'startsWith',
     },
     {
-        label: i18n.t('filterOperator.endsWith'),
+        labelKey: 'filterOperator.endsWith',
         value: 'endsWith',
     },
 ];
 
 export const NDSongQueryBooleanOperators = [
     {
-        label: i18n.t('filterOperator.is'),
+        labelKey: 'filterOperator.is',
         value: 'is',
     },
     {
-        label: i18n.t('filterOperator.isNot'),
+        labelKey: 'filterOperator.isNot',
         value: 'isNot',
     },
     ...NDPresenceOperators,
@@ -321,32 +320,32 @@ export const NDSongQueryBooleanOperators = [
 
 export const NDSongQueryNumberOperators = [
     {
-        label: i18n.t('filterOperator.is'),
+        labelKey: 'filterOperator.is',
         value: 'is',
     },
     {
-        label: i18n.t('filterOperator.isNot'),
+        labelKey: 'filterOperator.isNot',
         value: 'isNot',
     },
     ...NDPresenceOperators,
     {
-        label: i18n.t('filterOperator.contains'),
+        labelKey: 'filterOperator.contains',
         value: 'contains',
     },
     {
-        label: i18n.t('filterOperator.notContains'),
+        labelKey: 'filterOperator.notContains',
         value: 'notContains',
     },
     {
-        label: i18n.t('filterOperator.isGreaterThan'),
+        labelKey: 'filterOperator.isGreaterThan',
         value: 'gt',
     },
     {
-        label: i18n.t('filterOperator.isLessThan'),
+        labelKey: 'filterOperator.isLessThan',
         value: 'lt',
     },
     {
-        label: i18n.t('filterOperator.inTheRange'),
+        labelKey: 'filterOperator.inTheRange',
         value: 'inTheRange',
     },
 ];

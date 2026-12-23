@@ -205,7 +205,7 @@ export const applyPeerCommand = (from: PeerAddress, cmd: PeerCommand): ApplyResu
         toast.warn({
             message: i18n.t('page.remoteTarget.controlTakeover', {
                 defaultValue:
-                    'Another device took control of this player — remote control of the other device has ended.',
+                    'Another device took control of this player - remote control of the other device has ended.',
             }),
         });
     }
@@ -553,13 +553,17 @@ const applyQueueInsert = (index: number, itemIds: string[], from: PeerAddress): 
         // Bound `index` into [0, order.length] — a publisher that
         // overshoots gets pinned to the tail rather than dropped.
         const safe = Math.min(Math.max(0, Math.floor(index)), order.length);
-        if (safe >= order.length) {
-            const anchor = order[order.length - 1];
-            store.addToQueueByUniqueId(songs, anchor._uniqueId, 'bottom');
-        } else {
-            const anchor = order[safe];
-            store.addToQueueByUniqueId(songs, anchor._uniqueId, 'top');
-        }
+        const isTail = safe >= order.length;
+        const anchor = order[isTail ? order.length - 1 : safe];
+        // 'default' space: wire indices are default-order (see applyQueueReorder)
+        store.addToQueueByUniqueId(
+            songs,
+            anchor._uniqueId,
+            isTail ? 'bottom' : 'top',
+            undefined,
+            false,
+            'default',
+        );
         log('apply cmd queueInsert', {
             count: songs.length,
             index: safe,
@@ -632,7 +636,7 @@ const applyQueueReorder = (fromIdx: number, toIdx: number, from: PeerAddress): A
     }
     const moving = order[fromIdx];
     if (toIdx >= order.length) {
-        store.moveSelectedToBottom([moving]);
+        store.moveSelectedToBottom([moving], 'default');
     } else {
         const anchor = order[toIdx];
         // moveSelectedTo filters the moving id out of the queue FIRST, then

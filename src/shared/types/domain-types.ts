@@ -357,6 +357,7 @@ export type Playlist = {
     songCount: null | number;
     sync?: boolean | null;
     thumbHash: null | string;
+    updatedAt?: null | string;
     uploadedImage?: string;
 };
 
@@ -1398,13 +1399,16 @@ export type ScrobbleQuery = {
     event?: 'pause' | 'start' | 'stop' | 'timeupdate' | 'unpause';
     id: string;
     mediaType: 'podcast' | 'song';
+    // ISO time of a play whose start report never reached the server
+    offlinePlayedAt?: string;
     playbackRate: number;
     position?: number;
     submission: boolean;
 };
 
 // Scrobble
-export type ScrobbleResponse = null;
+// false: a start report that never reached the server
+export type ScrobbleResponse = false | null;
 
 export type SearchArgs = BaseEndpointArgs & {
     query: SearchQuery;

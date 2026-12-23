@@ -1,5 +1,4 @@
 import { forwardRef, useMemo } from 'react';
-import { useEffect } from 'react';
 
 import { playSongFromItemListControl } from '/@/renderer/components/item-list/helpers/play-row-from-list';
 import { useItemListColumnReorder } from '/@/renderer/components/item-list/helpers/use-item-list-column-reorder';
@@ -7,15 +6,13 @@ import { useItemListColumnResize } from '/@/renderer/components/item-list/helper
 import { useItemListScrollPersist } from '/@/renderer/components/item-list/helpers/use-item-list-scroll-persist';
 import { ItemListWithPagination } from '/@/renderer/components/item-list/item-list-pagination/item-list-pagination';
 import { ItemTableList } from '/@/renderer/components/item-list/item-table-list/item-table-list';
-import { ItemTableListColumn } from '/@/renderer/components/item-list/item-table-list/item-table-list-column';
+import {
+    isAlbumGroupingActive,
+    ItemTableListColumn,
+} from '/@/renderer/components/item-list/item-table-list/item-table-list-column';
 import { ItemControls, ItemListTableComponentProps } from '/@/renderer/components/item-list/types';
-import { useListContext } from '/@/renderer/context/list-context';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
-import { usePlaylistSongListFilters } from '/@/renderer/features/playlists/hooks/use-playlist-song-list-filters';
-import { useSearchTermFilter } from '/@/renderer/features/shared/hooks/use-search-term-filter';
-import { searchLibraryItems } from '/@/renderer/features/shared/utils';
 import { usePlayerSong } from '/@/renderer/store';
-import { sortSongList } from '/@/shared/api/utils';
 import {
     LibraryItem,
     PlaylistSongListQuery,
@@ -24,19 +21,22 @@ import {
 } from '/@/shared/types/domain-types';
 import { ItemListKey, TableColumn } from '/@/shared/types/types';
 
-// Spotify-style detail tracklist density (56px). Scoped to the playlist
-// detail route; the shared TableItemSize.DEFAULT (64px) is untouched. On
+// Spotify-style 56px density for the default size only: compact and large keep
+// their own height, and album grouping sizes its rows from the table size. On
 // mobile ItemTableList overrides this to 64px tap targets via
 // useMobileTrackRows.
 const DETAIL_TRACKLIST_ROW_HEIGHT = 56;
+
+type PlaylistDetailSongListEditTableProps = Omit<PlaylistDetailSongListTableProps, 'items'> & {
+    data: PlaylistSongListResponse;
+};
 
 interface PlaylistDetailSongListTableProps extends Omit<
     ItemListTableComponentProps<PlaylistSongListQuery>,
     'query'
 > {
     currentPage?: number;
-    data: PlaylistSongListResponse;
-    items?: Song[];
+    items: Song[];
     itemsPerPage?: number;
     onPageChange?: (page: number) => void;
 }
@@ -47,14 +47,13 @@ export const PlaylistDetailSongListTable = forwardRef<any, PlaylistDetailSongLis
             autoFitColumns = false,
             columns,
             currentPage,
-            data,
             enableAlternateRowColors = false,
             enableHeader = true,
             enableHorizontalBorders = false,
             enableRowHoverHighlight = true,
             enableSelection = true,
             enableVerticalBorders = false,
-            items: itemsProp,
+            items: songData,
             itemsPerPage,
             onPageChange,
             saveScrollOffset = true,
@@ -74,30 +73,9 @@ export const PlaylistDetailSongListTable = forwardRef<any, PlaylistDetailSongLis
             itemListKey: ItemListKey.PLAYLIST_SONG,
         });
 
-        const { searchTerm } = useSearchTermFilter();
-        const { query } = usePlaylistSongListFilters();
-
         const albumGroupingEnabled = columns.some(
             (col) => col.id === TableColumn.ALBUM_GROUP && col.isEnabled,
         );
-
-        const songDataFromData = useMemo(() => {
-            let list = data?.items || [];
-            if (searchTerm) {
-                list = searchLibraryItems(list, searchTerm, LibraryItem.SONG);
-                return list;
-            }
-            return sortSongList(list, query.sortBy, query.sortOrder);
-        }, [data?.items, searchTerm, query.sortBy, query.sortOrder]);
-
-        const { setListData } = useListContext();
-        const songData = itemsProp ?? songDataFromData;
-
-        useEffect(() => {
-            if (itemsProp == null && setListData) {
-                setListData(songDataFromData);
-            }
-        }, [itemsProp, songDataFromData, setListData]);
 
         const player = usePlayer();
 
@@ -174,7 +152,11 @@ export const PlaylistDetailSongListTable = forwardRef<any, PlaylistDetailSongLis
                 onScrollEnd={handleOnScrollEnd}
                 overrideControls={overrideControls}
                 ref={ref}
-                rowHeight={DETAIL_TRACKLIST_ROW_HEIGHT}
+                rowHeight={
+                    size === 'default' && !isAlbumGroupingActive(columns)
+                        ? DETAIL_TRACKLIST_ROW_HEIGHT
+                        : undefined
+                }
                 size={size}
             />
         );
@@ -197,7 +179,10 @@ export const PlaylistDetailSongListTable = forwardRef<any, PlaylistDetailSongLis
     },
 );
 
-export const PlaylistDetailSongListEditTable = forwardRef<any, PlaylistDetailSongListTableProps>(
+export const PlaylistDetailSongListEditTable = forwardRef<
+    any,
+    PlaylistDetailSongListEditTableProps
+>(
     (
         {
             autoFitColumns = false,
@@ -284,7 +269,11 @@ export const PlaylistDetailSongListEditTable = forwardRef<any, PlaylistDetailSon
                 onScrollEnd={handleOnScrollEnd}
                 overrideControls={overrideControls}
                 ref={ref}
-                rowHeight={DETAIL_TRACKLIST_ROW_HEIGHT}
+                rowHeight={
+                    size === 'default' && !isAlbumGroupingActive(columns)
+                        ? DETAIL_TRACKLIST_ROW_HEIGHT
+                        : undefined
+                }
                 size={size}
             />
         );

@@ -106,7 +106,7 @@ export const getIsOnline = (): boolean => computeOnline();
 // scheduled — markServerUnreachable behaves exactly as before.
 let reachabilityProbe: (() => Promise<boolean>) | null = null;
 let probeTimer: null | ReturnType<typeof setInterval> = null;
-let probeInFlight = false;
+let probeInFlight: null | Promise<void> = null;
 const PROBE_INTERVAL_MS = 6_000;
 
 export const registerReachabilityProbe = (probe: () => Promise<boolean>): void => {
@@ -120,25 +120,30 @@ const stopReachabilityProbe = (): void => {
     }
 };
 
+/** Probe the server now and clear the offline latch if it answers. */
+export const probeReachability = async (): Promise<void> => {
+    // Single in-flight probe only - never stack requests on a recovering
+    // server.
+    probeInFlight ??= (reachabilityProbe?.() ?? Promise.resolve(false))
+        .then((reachable) => {
+            if (reachable) {
+                console.info('[net] reachability probe succeeded - clearing offline latch');
+                markServerReachable();
+            }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+            probeInFlight = null;
+        });
+    return probeInFlight;
+};
+
 const startReachabilityProbe = (): void => {
     if (probeTimer !== null || !reachabilityProbe || !hasWindow) return;
-    probeTimer = setInterval(() => {
-        // Single in-flight probe only — never stack requests on a recovering
-        // server.
-        if (probeInFlight || !reachabilityProbe) return;
-        probeInFlight = true;
-        reachabilityProbe()
-            .then((reachable) => {
-                if (reachable) {
-                    console.info('[net] reachability probe succeeded — clearing offline latch');
-                    markServerReachable();
-                }
-            })
-            .catch(() => undefined)
-            .finally(() => {
-                probeInFlight = false;
-            });
-    }, PROBE_INTERVAL_MS);
+    // Ask at once: one failed request is weak evidence, and until the latch
+    // clears every song that is not downloaded is shown as unplayable.
+    void probeReachability();
+    probeTimer = setInterval(() => void probeReachability(), PROBE_INTERVAL_MS);
 };
 
 /**

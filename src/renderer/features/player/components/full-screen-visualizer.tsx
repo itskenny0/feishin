@@ -103,11 +103,8 @@ export const FullScreenVisualizer = () => {
     // touch / key activity (shared useIdleControls hook).
     const { controlsVisible, revealControls } = useIdleControls();
 
+    // The unmount effect below also leaves fullscreen
     const handleCloseVisualizer = () => {
-        // While fullscreen, Escape is the browser's own "leave fullscreen" gesture.
-        // Let it drop back to the expanded-but-windowed visualizer instead of closing.
-        if (document.fullscreenElement) return;
-
         setStore({
             expanded: visualizerReturnToPlayer,
             visualizerExpanded: false,
@@ -115,7 +112,21 @@ export const FullScreenVisualizer = () => {
         });
     };
 
-    useOverlayAwareEscape(handleCloseVisualizer);
+    useOverlayAwareEscape(() => {
+        // While fullscreen, Escape is the browser's own "leave fullscreen" gesture.
+        // Let it drop back to the expanded-but-windowed visualizer instead of closing.
+        if (document.fullscreenElement) return;
+
+        handleCloseVisualizer();
+    });
+
+    // The modal renders outside the fullscreened element, so leave fullscreen first
+    const handleOpenSettings = async () => {
+        if (document.fullscreenElement) {
+            await document.exitFullscreen().catch(() => {});
+        }
+        openVisualizerSettingsModal();
+    };
 
     // Never leave the window stuck in fullscreen if the visualizer goes away while
     // fullscreened (route change, close button, etc.).
@@ -141,71 +152,72 @@ export const FullScreenVisualizer = () => {
             onActivity={revealControls}
             windowBarStyle={windowBarStyle}
         >
-            {/*
-             * Floating close button. Without this the visualizer overlay
-             * had no visible dismiss affordance on mobile (only Escape
-             * worked, which requires a keyboard). Positioned via CSS in
-             * the top-right with safe-area-top respected so it doesn't
-             * sit under the Android status-bar clock. Auto-hides with the
-             * other top controls when idle.
-             */}
-            <ActionIcon
-                aria-label={t('common.close', { defaultValue: 'Close' })}
-                className={`${styles.closeButton} ${styles.topControl} ${
-                    controlsVisible ? '' : styles.topControlHidden
-                }`}
-                icon="x"
-                iconProps={{ size: 'xl' }}
-                onClick={handleCloseVisualizer}
-                size="lg"
-                variant="default"
-            />
-            {/*
-             * Configure-visualizer button. The visualizer components' own
-             * built-in settings/expand cluster is suppressed in this overlay
-             * (hideTopControls) because it sat behind / collided with the
-             * close button. Surface a single settings affordance here in the
-             * overlay's own control layer, slotted immediately left of the
-             * close button so the two never overlap.
-             */}
-            <ActionIcon
-                aria-label={t('common.settings')}
-                className={`${styles.configButton} ${styles.topControl} ${
-                    controlsVisible ? '' : styles.topControlHidden
-                }`}
-                icon="settings2"
-                iconProps={{ size: 'xl' }}
-                onClick={openVisualizerSettingsModal}
-                size="lg"
-                variant="default"
-            />
-            {/*
-             * In-line lyrics toggle. The "show lyrics over visualizer"
-             * setting was previously buried in the fullscreen-player
-             * config popover; surfacing it inside the visualizer itself
-             * gives users the same one-tap combined view that desktop's
-             * sidebar variant has.
-             */}
-            <ActionIcon
-                aria-label={t('page.fullscreenPlayer.config.visualizerLyricsOverlay', {
-                    defaultValue: 'Show lyrics over visualizer',
-                })}
-                aria-pressed={visualizerLyricsOverlay !== false}
-                className={`${styles.lyricsToggleButton} ${styles.topControl} ${
-                    controlsVisible ? '' : styles.topControlHidden
-                }`}
-                icon="microphone"
-                iconProps={{
-                    fill: visualizerLyricsOverlay !== false ? 'primary' : undefined,
-                    size: 'xl',
-                }}
-                onClick={() =>
-                    setStore({ visualizerLyricsOverlay: visualizerLyricsOverlay === false })
-                }
-                size="lg"
-                variant="default"
-            />
             <div className={styles.visualizerContainer} id={VISUALIZER_FULLSCREEN_TARGET_ID}>
+                {/* Controls live inside the F11 target: only its subtree is painted then. */}
+                {/*
+                 * Floating close button. Without this the visualizer overlay
+                 * had no visible dismiss affordance on mobile (only Escape
+                 * worked, which requires a keyboard). Positioned via CSS in
+                 * the top-right with safe-area-top respected so it doesn't
+                 * sit under the Android status-bar clock. Auto-hides with the
+                 * other top controls when idle.
+                 */}
+                <ActionIcon
+                    aria-label={t('common.close', { defaultValue: 'Close' })}
+                    className={`${styles.closeButton} ${styles.topControl} ${
+                        controlsVisible ? '' : styles.topControlHidden
+                    }`}
+                    icon="x"
+                    iconProps={{ size: 'xl' }}
+                    onClick={handleCloseVisualizer}
+                    size="lg"
+                    variant="default"
+                />
+                {/*
+                 * Configure-visualizer button. The visualizer components' own
+                 * built-in settings/expand cluster is suppressed in this overlay
+                 * (hideTopControls) because it sat behind / collided with the
+                 * close button. Surface a single settings affordance here in the
+                 * overlay's own control layer, slotted immediately left of the
+                 * close button so the two never overlap.
+                 */}
+                <ActionIcon
+                    aria-label={t('common.settings')}
+                    className={`${styles.configButton} ${styles.topControl} ${
+                        controlsVisible ? '' : styles.topControlHidden
+                    }`}
+                    icon="settings2"
+                    iconProps={{ size: 'xl' }}
+                    onClick={handleOpenSettings}
+                    size="lg"
+                    variant="default"
+                />
+                {/*
+                 * In-line lyrics toggle. The "show lyrics over visualizer"
+                 * setting was previously buried in the fullscreen-player
+                 * config popover; surfacing it inside the visualizer itself
+                 * gives users the same one-tap combined view that desktop's
+                 * sidebar variant has.
+                 */}
+                <ActionIcon
+                    aria-label={t('page.fullscreenPlayer.config.visualizerLyricsOverlay', {
+                        defaultValue: 'Show lyrics over visualizer',
+                    })}
+                    aria-pressed={visualizerLyricsOverlay !== false}
+                    className={`${styles.lyricsToggleButton} ${styles.topControl} ${
+                        controlsVisible ? '' : styles.topControlHidden
+                    }`}
+                    icon="microphone"
+                    iconProps={{
+                        fill: visualizerLyricsOverlay !== false ? 'primary' : undefined,
+                        size: 'xl',
+                    }}
+                    onClick={() =>
+                        setStore({ visualizerLyricsOverlay: visualizerLyricsOverlay === false })
+                    }
+                    size="lg"
+                    variant="default"
+                />
                 {webAudio ? (
                     <Suspense fallback={<></>}>
                         {visualizerType === 'butterchurn' ? (

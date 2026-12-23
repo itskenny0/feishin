@@ -17,9 +17,10 @@ import type {
 } from '/@/shared/types/domain-types';
 
 import { isCacheAvailableSync } from './capability';
-import { getActiveCacheDb } from './db';
+import { getActiveCacheDbFor } from './db';
 import { markRowsChangedFromPage, pageRefsFromItems } from './local-cache';
 import {
+    putArtistRows,
     toCachedAlbumRow,
     toCachedArtistRow,
     toCachedGenreRow,
@@ -35,9 +36,10 @@ type PageItems = ReadonlyArray<{ id?: string; updatedAt?: string }>;
 export const applyListPageToCache = async (
     itemType: LibraryItem,
     items: unknown[],
+    serverId: string,
 ): Promise<void> => {
     if (!items || items.length === 0) return;
-    const db = isCacheAvailableSync() ? getActiveCacheDb() : undefined;
+    const db = isCacheAvailableSync() ? getActiveCacheDbFor(serverId) : undefined;
     if (!db) return;
 
     try {
@@ -48,14 +50,16 @@ export const applyListPageToCache = async (
                 markRowsChangedFromPage('albums', pageRefsFromItems(items as PageItems));
                 break;
             case LibraryItem.ALBUM_ARTIST:
-                await db.artists.bulkPut(
+                await putArtistRows(
+                    db,
                     (items as AlbumArtist[]).map((a) => toCachedArtistRow(a, 'AlbumArtist')),
                 );
                 markSearchDirty('artists');
                 markRowsChangedFromPage('albumArtists', pageRefsFromItems(items as PageItems));
                 break;
             case LibraryItem.ARTIST:
-                await db.artists.bulkPut(
+                await putArtistRows(
+                    db,
                     (items as Artist[]).map((a) => toCachedArtistRow(a, 'Artist')),
                 );
                 markSearchDirty('artists');

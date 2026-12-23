@@ -19,7 +19,7 @@ import { Button } from '/@/shared/components/button/button';
 import { Group } from '/@/shared/components/group/group';
 import { NumberInput } from '/@/shared/components/number-input/number-input';
 import { Select } from '/@/shared/components/select/select';
-import { Slider } from '/@/shared/components/slider/slider';
+import { CommitSlider } from '/@/shared/components/slider/slider';
 import { Stack } from '/@/shared/components/stack/stack';
 import { Switch } from '/@/shared/components/switch/switch';
 import { TextInput } from '/@/shared/components/text-input/text-input';
@@ -559,17 +559,10 @@ export const EqSettings = memo(() => {
                   {
                       control: (
                           <Group gap="xs">
-                              <Slider
+                              <CommitSlider
                                   label={(v) => `${v > 0 ? '+' : ''}${v} dB`}
                                   max={EQ_MAX}
                                   min={EQ_MIN}
-                                  onChange={(v) => {
-                                      setSettings({
-                                          playback: {
-                                              equalizer: { ...settings.equalizer, preamp: v },
-                                          },
-                                      });
-                                  }}
                                   onChangeEnd={handlePreampChangeEnd}
                                   step={EQ_STEP}
                                   value={settings.equalizer.preamp}
@@ -613,7 +606,13 @@ export const EqSettings = memo(() => {
                           // EqBandSlider uses useMove for correct vertical drag direction
                           // (up = higher value, down = lower value). The NumberInput above
                           // each band allows precise manual entry.
-                          <Group align="flex-end" gap={2} wrap="nowrap">
+                          <Group
+                              align="flex-end"
+                              gap={2}
+                              // Twelve bands are wider than a phone or a narrow pane
+                              style={{ maxWidth: '100%', overflowX: 'auto' }}
+                              wrap="nowrap"
+                          >
                               {settings.equalizer.bands.map((band, i) => (
                                   <EqBandSlider
                                       freq={band.freq}
@@ -690,7 +689,7 @@ export const EqSettings = memo(() => {
         {
             description: t('setting.compressorKnee', { context: 'description' }),
             key: 'knee',
-            max: 10,
+            max: 8, // the most ffmpeg's acompressor accepts
             min: 1,
             step: 0.5,
             title: t('setting.compressorKnee'),
@@ -780,17 +779,10 @@ export const EqSettings = memo(() => {
                   ...compParams.map(({ description, key, max, min, step, title, unit }) => ({
                       control: (
                           <Group align="center" gap="xs">
-                              <Slider
+                              <CommitSlider
                                   label={(v) => `${v}${unit}`}
                                   max={max}
                                   min={min}
-                                  onChange={(v) => {
-                                      setSettings({
-                                          playback: {
-                                              compressor: { ...settings.compressor, [key]: v },
-                                          },
-                                      });
-                                  }}
                                   onChangeEnd={(v) => handleCompChangeEnd(key, v)}
                                   step={step}
                                   value={settings.compressor[key] as number}
@@ -825,6 +817,8 @@ export const EqSettings = memo(() => {
                           </Group>
                       ),
                       description,
+                      // Makeup gain only exists in the mpv filter chain
+                      isHidden: key === 'makeup' && settings.type !== PlayerType.LOCAL,
                       title,
                   })),
                   {

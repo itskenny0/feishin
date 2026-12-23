@@ -32,6 +32,7 @@ vi.mock('/@/renderer/features/peer-sync/controller/peer-client', () => ({
     stopPeerClient: () => stopPeerClient(),
 }));
 
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import {
     MQTT_PRESENCE_TTL_MS,
     pickTransport,
@@ -45,6 +46,7 @@ import { useSettingsStore } from '/@/renderer/store/settings.store';
 
 type PeerEventsArg = {
     onPong?: (from: { peerId: string; userId: string }, pong: unknown) => void;
+    onState?: (from: { peerId: string; userId: string }, state: unknown) => void;
 };
 
 const seedServer = (username: string | undefined) => {
@@ -163,6 +165,66 @@ describe('usePeerSync pong → presence freshness (SEV-1)', () => {
             (Date as unknown as { now: () => number }).now = realNow;
         }
         expect(pickTransport('peer-remote', now + MQTT_PRESENCE_TTL_MS + 1)).toBe('mqtt');
+    });
+});
+
+describe('usePeerSync target mirror', () => {
+    beforeEach(() => resetTransportSelector());
+    afterEach(() => {
+        useRemoteTargetStore.getState().actions.clearTarget();
+        resetTransportSelector();
+    });
+
+    const pick = (deviceId: string) =>
+        useRemoteTargetStore.getState().actions.setTarget({
+            capabilities: [],
+            deviceId,
+            deviceName: 'B',
+            sessionId: 's',
+        });
+    const nowPlayingId = () => useRemoteTargetStore.getState().mirrored.nowPlayingItem?.id;
+
+    it('shows a paused peer whose only state frame came before it was picked', () => {
+        seedServer('carol');
+        seedPeerSync();
+        render(<PeerSyncHook />);
+        const events = startPeerClient.mock.calls[0][1] as PeerEventsArg;
+        // Retained frames arrive once, on subscribe: state before presence here.
+        events.onState?.(
+            { peerId: 'peer-b', userId: 'user-1' },
+            {
+                dur: 200_000,
+                paused: true,
+                pos: 5_000,
+                rep: 'off',
+                shuf: false,
+                t: 'state',
+                track: { id: 'song-1', title: 'One' },
+                ts: 1,
+                v: 1,
+                vol: 40,
+            },
+        );
+        pick('dev-b');
+        expect(nowPlayingId()).toBeUndefined();
+        recordPresence('peer-b', true, Date.now(), 'dev-b');
+        expect(nowPlayingId()).toBe('song-1');
+        expect(useRemoteTargetStore.getState().mirrored.playState.volume).toBe(40);
+
+        // Picking it again later replays the same frame.
+        useRemoteTargetStore.getState().actions.clearTarget();
+        pick('dev-b');
+        expect(nowPlayingId()).toBe('song-1');
+    });
+
+    it('leaves the MQTT lane at once when the feature is turned off', () => {
+        seedServer('carol');
+        seedPeerSync();
+        const { unmount } = render(<PeerSyncHook />);
+        recordPresence('peer-b', true, Date.now(), 'dev-b');
+        expect(pickTransport('peer-b')).toBe('mqtt');
+        unmount();
+        expect(pickTransport('peer-b')).toBe('jellyfin');
     });
 });
 

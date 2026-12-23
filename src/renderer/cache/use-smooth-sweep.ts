@@ -20,6 +20,7 @@ export interface SmoothSweepView {
     itemsPerSec: number;
     pageIndex: number | undefined;
     pageTotal: number | undefined;
+    paused: 'offline' | undefined;
     phase: 'fetching' | 'processing' | undefined;
     startedAt: number | undefined;
     total: number | undefined;
@@ -34,6 +35,7 @@ const EMPTY_VIEW: SmoothSweepView = {
     itemsPerSec: 0,
     pageIndex: undefined,
     pageTotal: undefined,
+    paused: undefined,
     phase: undefined,
     startedAt: undefined,
     total: undefined,
@@ -52,6 +54,7 @@ const sweepToView = (
         itemsPerSec: sweep.progress.itemsPerSec,
         pageIndex: sweep.progress.pageIndex,
         pageTotal: sweep.progress.pageTotal,
+        paused: sweep.progress.paused,
         phase: sweep.progress.phase,
         startedAt: sweep.progress.startedAt,
         total: sweep.progress.total,

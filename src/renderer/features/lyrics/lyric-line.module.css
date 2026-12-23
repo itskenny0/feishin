@@ -7,18 +7,17 @@
     word-break: normal;
     overflow-wrap: break-word;
 
-    /* Legibility halo so lyrics stay readable over busy backgrounds
-       (e.g. the visualizer canvas), independent of the theme's text color. */
+    /* Legibility halo for busy backgrounds. The theme background color keeps it
+       in contrast with the text color in light and dark themes alike. */
     text-shadow:
-        0 1px 4px rgb(0 0 0 / 55%),
-        0 0 2px rgb(0 0 0 / 45%);
+        0 1px 4px var(--theme-colors-background),
+        0 0 2px var(--theme-colors-background);
     opacity: var(--lyric-opacity);
     transform: scale(var(--lyric-scale));
     transform-origin: var(--lyric-scale-origin) center;
     transition:
         opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1),
         transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: opacity, transform;
 }
 
 .lyric-line:global(.lyrics-line-active),

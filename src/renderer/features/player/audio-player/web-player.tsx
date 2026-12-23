@@ -31,6 +31,7 @@ import {
     usePlayerTransition,
     usePlayerVolume,
 } from '/@/renderer/store';
+import { useTimestampStoreBase } from '/@/renderer/store/timestamp.store';
 import { logger } from '/@/renderer/utils/logger';
 import { toast } from '/@/shared/components/toast/toast';
 import { QueueSong } from '/@/shared/types/domain-types';
@@ -169,6 +170,21 @@ export function WebPlayer() {
         [num, repeat, setTimestamp],
     );
 
+    // Transitions tick every 10 ms for their timing and volume maths; the timestamp
+    // store, which re-renders and pushes over IPC, keeps the normal 250 ms cadence.
+    const reportProgress = useCallback(
+        (playedSeconds: number) => {
+            if (
+                isTransitioning &&
+                Math.abs(playedSeconds - useTimestampStoreBase.getState().timestamp) < 0.25
+            ) {
+                return;
+            }
+            setTimestamp(playedSeconds);
+        },
+        [isTransitioning, setTimestamp],
+    );
+
     const onProgressPlayer1 = useCallback(
         (e: PlayerOnProgressProps) => {
             if (!playerRef.current?.player1()) {
@@ -180,7 +196,7 @@ export function WebPlayer() {
             }
 
             if (num === 1) {
-                setTimestamp(e.playedSeconds);
+                reportProgress(e.playedSeconds);
             }
 
             if (repeat === PlayerRepeat.ONE) {
@@ -226,7 +242,7 @@ export function WebPlayer() {
             num,
             player2,
             repeat,
-            setTimestamp,
+            reportProgress,
             transitionType,
             volume,
         ],
@@ -243,7 +259,7 @@ export function WebPlayer() {
             }
 
             if (num === 2) {
-                setTimestamp(e.playedSeconds);
+                reportProgress(e.playedSeconds);
             }
 
             if (repeat === PlayerRepeat.ONE) {
@@ -289,7 +305,7 @@ export function WebPlayer() {
             num,
             player1,
             repeat,
-            setTimestamp,
+            reportProgress,
             transitionType,
             volume,
         ],

@@ -267,7 +267,7 @@ const SkipBackwardButton = memo(({ buttonSize, disabled, t }: TransportButtonPro
         <PlayerButton
             disabled={disabled}
             icon={<Icon fill="default" icon="mediaStepBackward" size={buttonSize} />}
-            onClick={mediaSkipBackward}
+            onClick={() => mediaSkipBackward()}
             tooltip={{
                 label: t('player.skip', {
                     context: 'back',
@@ -312,7 +312,7 @@ const SkipForwardButton = memo(({ buttonSize, disabled, t }: TransportButtonProp
         <PlayerButton
             disabled={disabled}
             icon={<Icon fill="default" icon="mediaStepForward" size={buttonSize} />}
-            onClick={mediaSkipForward}
+            onClick={() => mediaSkipForward()}
             tooltip={{
                 label: t('player.skip', {
                     context: 'forward',

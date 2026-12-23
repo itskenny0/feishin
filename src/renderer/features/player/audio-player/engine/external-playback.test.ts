@@ -13,6 +13,7 @@ const el = (over: Partial<MediaElementSnapshot> = {}): MediaElementSnapshot => (
     ended: false,
     error: null,
     paused: true,
+    src: 'https://server/Audio/1/stream',
     ...over,
 });
 
@@ -44,6 +45,12 @@ describe('isExternalPause', () => {
 
     it('ignores the pause the spec fires right before ended', () => {
         expect(isExternalPause(pauseCheck({ element: el({ ended: true }) }))).toBe(false);
+    });
+
+    it('ignores the silent placeholder running out before the first song has loaded', () => {
+        expect(
+            isExternalPause(pauseCheck({ element: el({ src: 'data:audio/mp3;base64,AA' }) })),
+        ).toBe(false);
     });
 
     it('ignores a pause the engine already undid (reload + play in the same task)', () => {

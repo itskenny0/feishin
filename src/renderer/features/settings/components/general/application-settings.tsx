@@ -1,11 +1,11 @@
 import type { ImagePlaceholderPriority } from '/@/shared/utils/image-hash';
 
-import { t } from 'i18next';
+import { TFunction } from 'i18next';
 import isElectron from 'is-electron';
 import { memo, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import i18n, { languages } from '/@/i18n/i18n';
+import { languages } from '/@/i18n/i18n';
 import { ImageResolutionSettings } from '/@/renderer/features/settings/components/general/art-resolution-settings';
 import {
     ArtistPageSectionsSettings,
@@ -19,8 +19,8 @@ import {
     SettingOption,
     SettingsSection,
 } from '/@/renderer/features/settings/components/settings-section';
+import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import {
-    HomeFeatureStyle,
     SideQueueLayout,
     SideQueueType,
     useFontSettings,
@@ -44,22 +44,7 @@ const utils = isElectron() ? window.api.utils : null;
 // Electron 32+ removed file.path, use this which is exposed in preload to get real path
 const getPathForFile = isElectron() ? window.api.getPathForFile : null;
 
-const HOME_FEATURE_STYLE_OPTIONS = [
-    {
-        label: t('setting.homeFeatureStyle', {
-            context: 'optionSingle',
-        }),
-        value: HomeFeatureStyle.SINGLE,
-    },
-    {
-        label: t('setting.homeFeatureStyle', {
-            context: 'optionMultiple',
-        }),
-        value: HomeFeatureStyle.MULTIPLE,
-    },
-];
-
-const SIDE_QUEUE_OPTIONS = [
+const getSideQueueOptions = (t: TFunction) => [
     {
         label: t('setting.sidePlayQueueStyle', {
             context: 'optionAttached',
@@ -74,7 +59,7 @@ const SIDE_QUEUE_OPTIONS = [
     },
 ];
 
-const SIDE_QUEUE_LAYOUT_OPTIONS = [
+const getSideQueueLayoutOptions = (t: TFunction) => [
     {
         label: t('setting.sidePlayQueueLayout', {
             context: 'optionHorizontal',
@@ -97,7 +82,7 @@ const GRID_GAP_OPTIONS = [
     { label: 'XL', value: 'xl' },
 ];
 
-const GRID_CARD_SIZE_OPTIONS = [
+const getGridCardSizeOptions = (t: TFunction) => [
     {
         label: t('setting.gridCardSize', { context: 'optionCompact', defaultValue: 'Compact' }),
         value: 'compact',
@@ -112,7 +97,7 @@ const GRID_CARD_SIZE_OPTIONS = [
     },
 ];
 
-const GRID_CORNER_RADIUS_OPTIONS = [
+const getGridCornerRadiusOptions = (t: TFunction) => [
     {
         label: t('setting.gridCardCornerRadius', {
             context: 'optionSquare',
@@ -147,7 +132,7 @@ const GRID_CORNER_RADIUS_OPTIONS = [
     },
 ];
 
-const GRID_METADATA_ROW_OPTIONS = [
+const getGridMetadataRowOptions = (t: TFunction) => [
     { label: t('table.column.title', { defaultValue: 'Title' }), value: 'name' },
     {
         label: t('table.column.albumArtist', { defaultValue: 'Album artist' }),
@@ -171,7 +156,7 @@ const GRID_METADATA_ROW_OPTIONS = [
     { label: t('table.column.favorite', { defaultValue: 'Favorite' }), value: 'userFavorite' },
 ];
 
-const IMAGE_PLACEHOLDER_PRIORITY_OPTIONS = [
+const getImagePlaceholderPriorityOptions = (t: TFunction) => [
     {
         label: t('setting.imagePlaceholderPriority', {
             context: 'optionThumbhash',
@@ -198,31 +183,36 @@ const IMAGE_PLACEHOLDER_PRIORITY_OPTIONS = [
     },
 ];
 
-const FONT_TYPES: Font[] = [
-    {
-        label: i18n.t('setting.fontType', {
-            context: 'optionBuiltIn',
-        }),
-        value: FontType.BUILT_IN,
-    },
-];
+const getFontTypes = (t: TFunction): Font[] => {
+    const types: Font[] = [
+        {
+            label: t('setting.fontType', {
+                context: 'optionBuiltIn',
+            }),
+            value: FontType.BUILT_IN,
+        },
+    ];
 
-if (window.queryLocalFonts) {
-    FONT_TYPES.push({
-        label: i18n.t('setting.fontType', { context: 'optionSystem' }),
-        value: FontType.SYSTEM,
-    });
-}
+    if (window.queryLocalFonts) {
+        types.push({
+            label: t('setting.fontType', { context: 'optionSystem' }),
+            value: FontType.SYSTEM,
+        });
+    }
 
-if (isElectron()) {
-    FONT_TYPES.push({
-        label: i18n.t('setting.fontType', { context: 'optionCustom' }),
-        value: FontType.CUSTOM,
-    });
-}
+    if (isElectron()) {
+        types.push({
+            label: t('setting.fontType', { context: 'optionCustom' }),
+            value: FontType.CUSTOM,
+        });
+    }
+
+    return types;
+};
 
 export const ApplicationSettings = memo(() => {
     const { t } = useTranslation();
+    const isMobileShell = useIsMobileShell();
     const settings = useGeneralSettings();
     const fontSettings = useFontSettings();
     const { setSettings } = useSettingsStoreActions();
@@ -316,6 +306,8 @@ export const ApplicationSettings = memo(() => {
         });
     };
 
+    const fontTypes = getFontTypes(t);
+
     const options: SettingOption[] = [
         {
             control: (
@@ -337,7 +329,7 @@ export const ApplicationSettings = memo(() => {
         {
             control: (
                 <Select
-                    data={FONT_TYPES}
+                    data={fontTypes}
                     onChange={(e) => {
                         if (!e) return;
                         setSettings({
@@ -353,7 +345,7 @@ export const ApplicationSettings = memo(() => {
             description: t('setting.fontType', {
                 context: 'description',
             }),
-            isHidden: FONT_TYPES.length === 1,
+            isHidden: fontTypes.length === 1,
             title: t('setting.fontType'),
         },
         {
@@ -497,93 +489,6 @@ export const ApplicationSettings = memo(() => {
         {
             control: (
                 <Switch
-                    aria-label={t('setting.homeFeature')}
-                    defaultChecked={settings.homeFeature}
-                    onChange={(e) =>
-                        setSettings({
-                            general: {
-                                ...settings,
-                                homeFeature: e.currentTarget.checked,
-                            },
-                        })
-                    }
-                />
-            ),
-            description: t('setting.homeFeature', {
-                context: 'description',
-            }),
-            isHidden: false,
-            title: t('setting.homeFeature'),
-        },
-        {
-            control: (
-                <SegmentedControl
-                    aria-label={t('setting.homeFeatureStyle')}
-                    data={HOME_FEATURE_STYLE_OPTIONS}
-                    defaultValue={settings.homeFeatureStyle}
-                    onChange={(e) =>
-                        setSettings({
-                            general: {
-                                ...settings,
-                                homeFeatureStyle: e as HomeFeatureStyle,
-                            },
-                        })
-                    }
-                />
-            ),
-            description: t('setting.homeFeatureStyle', {
-                context: 'description',
-            }),
-            isHidden: false,
-            title: t('setting.homeFeatureStyle'),
-        },
-        {
-            control: (
-                <Select
-                    allowDeselect={false}
-                    aria-label={t('setting.homeFeatureContent')}
-                    data={[
-                        { label: t('page.home.featureVariant_artist'), value: 'artist' },
-                        { label: t('page.home.featureVariant_genre'), value: 'genre' },
-                        {
-                            label: t('page.home.featureVariant_recentlyPlayed'),
-                            value: 'recentlyPlayed',
-                        },
-                        { label: t('page.home.featureVariant_topPlayed'), value: 'topPlayed' },
-                        { label: t('page.home.featureVariant_favorites'), value: 'favorites' },
-                        { label: t('page.home.featureVariant_unplayed'), value: 'unplayed' },
-                        {
-                            label: t('page.home.featureVariant_forgottenFavorites'),
-                            value: 'forgottenFavorites',
-                        },
-                        { label: t('page.home.featureVariant_timeMachine'), value: 'timeMachine' },
-                        { label: t('page.home.featureVariant_decade'), value: 'decade' },
-                        {
-                            label: t('page.home.featureVariant_albumOfTheDay'),
-                            value: 'albumOfTheDay',
-                        },
-                        { label: t('page.home.featureVariant_album'), value: 'album' },
-                        { label: t('page.home.featureVariant_surpriseMe'), value: 'surpriseMe' },
-                    ]}
-                    onChange={(next) => {
-                        if (!next) return;
-                        setSettings({
-                            general: {
-                                ...settings,
-                                homeFeatureContent: next as (typeof settings)['homeFeatureContent'],
-                            },
-                        });
-                    }}
-                    value={settings.homeFeatureContent}
-                />
-            ),
-            description: t('setting.homeFeatureContent', { context: 'description' }),
-            isHidden: false,
-            title: t('setting.homeFeatureContent'),
-        },
-        {
-            control: (
-                <Switch
                     aria-label={t('setting.homeFeelingLucky')}
                     defaultChecked={settings.homeFeelingLucky}
                     onChange={(e) =>
@@ -623,92 +528,6 @@ export const ApplicationSettings = memo(() => {
             }),
             isHidden: false,
             title: t('setting.homeGreetingVisible', { defaultValue: 'Show greeting' }),
-        },
-        {
-            control: (
-                <NumberInput
-                    max={50}
-                    min={5}
-                    onBlur={(e) => {
-                        if (!e) return;
-                        const newVal = e.currentTarget.value
-                            ? Math.min(Math.max(Number(e.currentTarget.value), 5), 50)
-                            : settings.homeCarouselItemsPerPage;
-                        setSettings({
-                            general: {
-                                ...settings,
-                                homeCarouselItemsPerPage: newVal,
-                            },
-                        });
-                    }}
-                    value={settings.homeCarouselItemsPerPage}
-                />
-            ),
-            description: t('setting.homeCarouselItemsPerPage', {
-                context: 'description',
-                defaultValue: 'Number of items loaded per page in home carousels',
-            }),
-            isHidden: false,
-            title: t('setting.homeCarouselItemsPerPage', {
-                defaultValue: 'Home carousel items per page',
-            }),
-        },
-        {
-            control: (
-                <NumberInput
-                    max={20}
-                    min={5}
-                    onBlur={(e) => {
-                        if (!e) return;
-                        const newVal = e.currentTarget.value
-                            ? Math.min(Math.max(Number(e.currentTarget.value), 5), 20)
-                            : settings.homeFeatureCardSongsPerCard;
-                        setSettings({
-                            general: {
-                                ...settings,
-                                homeFeatureCardSongsPerCard: newVal,
-                            },
-                        });
-                    }}
-                    value={settings.homeFeatureCardSongsPerCard}
-                />
-            ),
-            description: t('setting.homeFeatureCardSongsPerCard', {
-                context: 'description',
-                defaultValue: 'Number of songs shown in each home feature card',
-            }),
-            isHidden: false,
-            title: t('setting.homeFeatureCardSongsPerCard', {
-                defaultValue: 'Feature card songs per card',
-            }),
-        },
-        {
-            control: (
-                <Slider
-                    defaultValue={settings.homeFeatureCardRotationIntervalSeconds}
-                    label={(e) => `${e}s`}
-                    max={120}
-                    min={5}
-                    onChangeEnd={(e) => {
-                        setSettings({
-                            general: {
-                                ...settings,
-                                homeFeatureCardRotationIntervalSeconds: e,
-                            },
-                        });
-                    }}
-                    step={5}
-                    w={140}
-                />
-            ),
-            description: t('setting.homeFeatureCardRotationInterval', {
-                context: 'description',
-                defaultValue: 'Seconds before home feature cards auto-rotate',
-            }),
-            isHidden: false,
-            title: t('setting.homeFeatureCardRotationInterval', {
-                defaultValue: 'Feature card rotation interval',
-            }),
         },
         {
             control: (
@@ -826,7 +645,7 @@ export const ApplicationSettings = memo(() => {
         {
             control: (
                 <Select
-                    data={SIDE_QUEUE_OPTIONS}
+                    data={getSideQueueOptions(t)}
                     defaultValue={settings.sideQueueType}
                     onChange={(e) => {
                         setSettings({
@@ -848,7 +667,7 @@ export const ApplicationSettings = memo(() => {
             control: (
                 <SegmentedControl
                     aria-label={t('setting.sidePlayQueueLayout')}
-                    data={SIDE_QUEUE_LAYOUT_OPTIONS}
+                    data={getSideQueueLayoutOptions(t)}
                     defaultValue={settings.sideQueueLayout}
                     onChange={(e) =>
                         setSettings({
@@ -932,7 +751,7 @@ export const ApplicationSettings = memo(() => {
             control: (
                 <Select
                     aria-label={t('setting.gridCardSize', { defaultValue: 'Grid card size' })}
-                    data={GRID_CARD_SIZE_OPTIONS}
+                    data={getGridCardSizeOptions(t)}
                     onChange={(e) => {
                         if (!e) return;
                         setSettings({
@@ -982,7 +801,7 @@ export const ApplicationSettings = memo(() => {
                     aria-label={t('setting.gridCardCornerRadius', {
                         defaultValue: 'Grid card corner radius',
                     })}
-                    data={GRID_CORNER_RADIUS_OPTIONS}
+                    data={getGridCornerRadiusOptions(t)}
                     onChange={(e) => {
                         if (!e) return;
                         setSettings({
@@ -1010,7 +829,7 @@ export const ApplicationSettings = memo(() => {
                         defaultValue: 'Grid card metadata rows',
                     })}
                     clearable
-                    data={GRID_METADATA_ROW_OPTIONS}
+                    data={getGridMetadataRowOptions(t)}
                     onChange={(values) => {
                         setSettings({
                             general: {
@@ -1055,7 +874,7 @@ export const ApplicationSettings = memo(() => {
         {
             control: (
                 <Select
-                    data={IMAGE_PLACEHOLDER_PRIORITY_OPTIONS}
+                    data={getImagePlaceholderPriorityOptions(t)}
                     defaultValue={settings.imagePlaceholderPriority}
                     onChange={(e) => {
                         if (!e) return;
@@ -1205,7 +1024,8 @@ export const ApplicationSettings = memo(() => {
                     <ArtistSettings />
                     <ArtistPageSectionsSettings />
                     <ArtistReleaseTypeSettings />
-                    <FullscreenPlayerSettings />
+                    {/* The phone player has a fixed layout and ignores these items. */}
+                    {!isMobileShell && <FullscreenPlayerSettings />}
                     <PathSettings />
                 </>
             }

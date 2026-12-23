@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { FIELD_PRIORITY, KNOWN_TAG_MAP, KNOWN_TAGS, type KnownTag } from '../utils/known-tags';
-import { base64ToBytes, bytesToBase64, formatBatchFileErrors } from '../utils/utils';
+import { base64ToBytes, bytesToBase64, formatBatchFileErrors, mergeArtwork } from '../utils/utils';
 
 import { controller } from '/@/renderer/api/controller';
 import { eventEmitter } from '/@/renderer/events/event-emitter';
@@ -531,48 +531,18 @@ export const useMetadataEditor = ({ browser, songs: songsProp, utils }: UseMetad
                         nextFileArtwork[path] = nextArtwork;
                     }
                     setFileArtwork(nextFileArtwork);
-                    if (editScope === EDIT_SCOPE_ALL || Object.keys(nextFileTags).length === 1) {
-                        setMergedArtwork(nextArtwork);
-                        setMergedArtworkKind('common');
-                    } else {
-                        const artworkEntries = Object.values(nextFileArtwork);
-                        const allHaveArt = Object.keys(nextFileTags).every(
-                            (path) => nextFileArtwork[path],
-                        );
-                        const sameArt =
-                            allHaveArt &&
-                            artworkEntries.length > 0 &&
-                            artworkEntries.every(
-                                (entry) =>
-                                    entry.data === artworkEntries[0].data &&
-                                    entry.mimeType === artworkEntries[0].mimeType,
-                            );
-                        setMergedArtwork(sameArt ? artworkEntries[0] : null);
-                        setMergedArtworkKind(sameArt ? 'common' : 'mixed');
-                    }
+                    const merged = mergeArtwork(Object.keys(nextFileTags), nextFileArtwork);
+                    setMergedArtwork(merged.artwork);
+                    setMergedArtworkKind(merged.kind);
                     setArtworkDisplayUrl(toArtworkDataUrl(nextArtwork));
                 } else if (artworkOp?.type === 'clear') {
                     for (const path of paths) {
                         delete nextFileArtwork[path];
                     }
                     setFileArtwork(nextFileArtwork);
-                    const remaining = Object.values(nextFileArtwork);
-                    if (remaining.length === 0) {
-                        setMergedArtwork(null);
-                        setMergedArtworkKind('none');
-                    } else if (
-                        remaining.every(
-                            (entry) =>
-                                entry.data === remaining[0].data &&
-                                entry.mimeType === remaining[0].mimeType,
-                        )
-                    ) {
-                        setMergedArtwork(remaining[0]);
-                        setMergedArtworkKind('common');
-                    } else {
-                        setMergedArtwork(null);
-                        setMergedArtworkKind('mixed');
-                    }
+                    const merged = mergeArtwork(Object.keys(nextFileTags), nextFileArtwork);
+                    setMergedArtwork(merged.artwork);
+                    setMergedArtworkKind(merged.kind);
                     setArtworkDisplayUrl(null);
                 }
 
@@ -598,7 +568,6 @@ export const useMetadataEditor = ({ browser, songs: songsProp, utils }: UseMetad
             artworkOp,
             batchMultiValueKeys,
             browser,
-            editScope,
             editedFields,
             fileArtwork,
             fileTags,

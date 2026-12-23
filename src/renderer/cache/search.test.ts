@@ -85,27 +85,20 @@ const ROWS = {
     ],
 };
 
-// The chunked index build pages through `.offset(o).limit(l).toArray()`, so the
-// shim exposes a chainable collection (offset/limit return a sliced collection)
-// alongside the where('Kind').equals() hop the artist index uses.
-interface CollectionShim<T> {
-    limit: (l: number) => CollectionShim<T>;
-    offset: (o: number) => CollectionShim<T>;
-    toArray: () => Promise<T[]>;
-}
-const collectionShim = <T>(rows: T[]): CollectionShim<T> => ({
-    limit: (l: number) => collectionShim(rows.slice(0, l)),
-    offset: (o: number) => collectionShim(rows.slice(o)),
-    toArray: async () => rows,
-});
+// The index build pages through `where(':id').above(id).limit(n).toArray()`,
+// and reads the artists through `where('Kind').equals(kind)`.
 const tableShim = <T extends { Id: string }>(rows: T[]) => ({
-    ...collectionShim(rows),
     bulkGet: async (ids: string[]) => ids.map((id) => rows.find((r) => r.Id === id)),
-    where: (_k: string) => ({
-        equals: (_v: string) =>
-            collectionShim(
-                rows.filter((r) => (r as { Kind?: string }).Kind === _v || _k !== 'Kind'),
-            ),
+    where: (_index: string) => ({
+        above: (id: number | string) => ({
+            limit: (n: number) => ({
+                toArray: async () =>
+                    rows.filter((r) => typeof id === 'number' || r.Id > id).slice(0, n),
+            }),
+        }),
+        equals: (kind: string) => ({
+            toArray: async () => rows.filter((r) => (r as { Kind?: string }).Kind === kind),
+        }),
     }),
 });
 
@@ -164,7 +157,7 @@ describe('search projection', () => {
     });
 
     it('returns an empty list for a blank query without touching the index', async () => {
-        const spy = vi.spyOn(mockDb.albums, 'offset');
+        const spy = vi.spyOn(mockDb.albums, 'where');
         expect(await searchAlbumsLocal('   ')).toEqual([]);
         expect(spy).not.toHaveBeenCalled();
     });
@@ -214,7 +207,7 @@ describe('search projection', () => {
     });
 
     it('shares one in-flight build and does not install it after a dirty mark overtook it', async () => {
-        const spy = vi.spyOn(mockDb.albums, 'offset');
+        const spy = vi.spyOn(mockDb.albums, 'where');
         const [a, b] = await Promise.all([
             searchAlbumsLocal('Abbey Road'),
             searchAlbumsLocal('Abbey Road'),
@@ -242,5 +235,30 @@ describe('search projection', () => {
 
         ROWS.albums.pop();
         markSearchDirty('albums');
+    });
+
+    it('keeps the index and the row cache after a sweep that wrote no rows', async () => {
+        const { useCacheStore } = await import('/@/renderer/cache/store');
+        const { debugLocalCache, loadAlbumsRows, resetRowCache } =
+            await import('/@/renderer/cache/local-cache');
+        const finishSweep = (rowsWritten: number) => {
+            const { setSweep } = useCacheStore.getState().actions;
+            setSweep({ entity: 'albums', progress: { rowsWritten } } as never);
+            setSweep(undefined);
+        };
+        await searchAlbumsLocal('Abbey Road');
+        await loadAlbumsRows(mockDb as never);
+        const spy = vi.spyOn(mockDb.albums, 'where');
+
+        finishSweep(0);
+        await searchAlbumsLocal('Abbey Road');
+        expect(spy).not.toHaveBeenCalled();
+        expect(debugLocalCache().rows.albums.count).toBe(2);
+
+        finishSweep(1);
+        await searchAlbumsLocal('Abbey Road');
+        expect(spy).toHaveBeenCalled();
+        expect(debugLocalCache().rows.albums.count).toBeUndefined();
+        resetRowCache();
     });
 });

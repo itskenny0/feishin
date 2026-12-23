@@ -54,6 +54,25 @@ const schedulePersist = (): void => {
     }, PERSIST_DEBOUNCE_MS);
 };
 
+// Serialized length per stored value. Every write stores a new object, so an
+// unchanged entry is stringified once, not again on every persist.
+const serializedLengths = new WeakMap<object, number>();
+
+const serializedLength = (value: unknown): number => {
+    const known =
+        typeof value === 'object' && value !== null ? serializedLengths.get(value) : undefined;
+    if (known !== undefined) return known;
+    let length = Infinity;
+    try {
+        length = JSON.stringify(value)?.length ?? Infinity;
+    } catch {
+        // Non-serializable payload (e.g. circular). It never fits the mirror,
+        // but can still live in memory for the current session.
+    }
+    if (typeof value === 'object' && value !== null) serializedLengths.set(value, length);
+    return length;
+};
+
 const buildPayload = (budget: number): string => {
     // Walk newest-to-oldest, dropping entries once we hit either cap.
     // Store raw objects (not pre-serialized strings) so the final
@@ -65,18 +84,10 @@ const buildPayload = (budget: number): string => {
     let bytes = 0;
     for (const [k, v] of reversed) {
         if (kept.length >= MAX_ENTRIES) break;
-        let serialized: string;
-        try {
-            serialized = JSON.stringify(v);
-        } catch {
-            // Non-serializable payload (e.g. holds a Blob). Skip it —
-            // it can still live in memory for the current session.
-            continue;
-        }
         // +10 accounts for key quoting, array brackets, and comma overhead
         // in the outer JSON.stringify — keep the estimate tight so we never
         // cut too many entries when objects are small.
-        const entryBytes = k.length + serialized.length + 10;
+        const entryBytes = k.length + serializedLength(v) + 10;
         if (bytes + entryBytes > budget) continue;
         bytes += entryBytes;
         kept.push([k, v]);
@@ -154,13 +165,13 @@ restoreFromStorage();
 // backgrounded) and `pagehide` (fires when the document is being
 // discarded, more reliable on mobile). Both handlers cancel the pending
 // timer and run `persistNow` synchronously so the data hits
-// localStorage before the document is suspended.
+// localStorage before the document is suspended. Every change to the map
+// arms the timer, so without one the stored mirror is already current.
 if (isBrowser) {
     const flushOnHide = (): void => {
-        if (persistTimer !== undefined) {
-            clearTimeout(persistTimer);
-            persistTimer = undefined;
-        }
+        if (persistTimer === undefined) return;
+        clearTimeout(persistTimer);
+        persistTimer = undefined;
         persistNow();
     };
     window.addEventListener('visibilitychange', () => {

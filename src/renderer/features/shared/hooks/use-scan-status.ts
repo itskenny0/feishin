@@ -4,8 +4,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
 
 import { queryKeys } from '/@/renderer/api/query-keys';
+import { prepareExplicitRefresh } from '/@/renderer/cache';
 import { eventEmitter } from '/@/renderer/events/event-emitter';
+import { ITEM_LIST_REFRESH_ALL } from '/@/renderer/events/events';
 import { sharedQueries } from '/@/renderer/features/shared/api/shared-api';
+import { queryClient as appQueryClient } from '/@/renderer/lib/react-query';
 import { useCurrentServerId } from '/@/renderer/store';
 
 const SCAN_STATUS_POLL_INTERVAL_MS = 2000;
@@ -49,18 +52,6 @@ const stopWatchingScan = () => {
     setIsWatchingScan(false);
 };
 
-export const startScanWatch = () => {
-    clearWatchTimeout();
-    hasSeenScanStart = false;
-    setIsWatchingScan(true);
-    watchTimeoutId = setTimeout(() => {
-        watchTimeoutId = null;
-        if (isWatchingScan && !hasSeenScanStart) {
-            stopWatchingScan();
-        }
-    }, SCAN_WATCH_TIMEOUT_MS);
-};
-
 const invalidateLibraryQueriesAfterScan = (queryClient: QueryClient, serverId: string) => {
     return Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.songs.root(serverId) }),
@@ -79,6 +70,30 @@ const invalidateLibraryQueriesAfterScan = (queryClient: QueryClient, serverId: s
     ]);
 };
 
+const refreshLibrary = (queryClient: QueryClient, serverId: string) => {
+    // Under sync-first an invalidated query only re-reads the cache unless the
+    // explicit-refresh window is open, and mounted lists need the event.
+    prepareExplicitRefresh('all');
+    eventEmitter.emit('ITEM_LIST_REFRESH', { key: ITEM_LIST_REFRESH_ALL });
+    invalidateLibraryQueriesAfterScan(queryClient, serverId);
+};
+
+// A short scan can be over before a poll sees it, and a Jellyfin tag edit
+// refreshes items without starting one, so a watch that sees no scan still
+// refreshes.
+export const startScanWatch = (serverId: string) => {
+    clearWatchTimeout();
+    hasSeenScanStart = false;
+    setIsWatchingScan(true);
+    watchTimeoutId = setTimeout(() => {
+        watchTimeoutId = null;
+        if (isWatchingScan && !hasSeenScanStart) {
+            stopWatchingScan();
+            refreshLibrary(appQueryClient, serverId);
+        }
+    }, SCAN_WATCH_TIMEOUT_MS);
+};
+
 const finishScanWatch = (queryClient: QueryClient, serverId: string) => {
     if (!hasSeenScanStart) {
         return;
@@ -87,12 +102,10 @@ const finishScanWatch = (queryClient: QueryClient, serverId: string) => {
     clearWatchTimeout();
     hasSeenScanStart = false;
     setIsWatchingScan(false);
-    invalidateLibraryQueriesAfterScan(queryClient, serverId);
+    refreshLibrary(queryClient, serverId);
 };
 
-eventEmitter.on('TAG_EDITED', () => {
-    startScanWatch();
-});
+eventEmitter.on('TAG_EDITED', ({ serverId }) => startScanWatch(serverId));
 
 export const useScanStatus = () => {
     const serverId = useCurrentServerId();
@@ -135,4 +148,11 @@ export const useScanStatus = () => {
         isScanning: query.data?.scanning === true,
         isWatching,
     };
+};
+
+// The sidebar that shows the scan state is unmounted while the phone drawer is
+// closed, so the layout mounts this to keep the polling going.
+export const ScanStatusWatcher = () => {
+    useScanStatus();
+    return null;
 };

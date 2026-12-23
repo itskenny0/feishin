@@ -24,6 +24,16 @@ const levelColors: Record<string, string> = {
     warn: '\x1B[38;2;225;125;50m', // #e17d32
 };
 
+// Stream and image URLs carry the server credentials in their query string.
+export const redactUrlCredentials = (text: string): string =>
+    text.replace(
+        /([?&](?:amp;)?(?:api_?key|access_?token|token|t|s|p)=)[^&\s"'<>]+/gi,
+        '$1[Redacted]',
+    );
+
+const readLogForExport = async (filePath: string): Promise<Buffer> =>
+    Buffer.from(redactUrlCredentials(await fs.readFile(filePath, 'utf8')), 'utf8');
+
 const formatLogLine = ({
     colorize = false,
     data,
@@ -57,7 +67,9 @@ const formatLogLine = ({
         })
         .join(' ');
 
-    return [`${message.date.toISOString()} ${levelLabel} ${processLabel} ${text}`];
+    return [
+        `${message.date.toISOString()} ${levelLabel} ${processLabel} ${redactUrlCredentials(text)}`,
+    ];
 };
 
 const isLogLevel = (value: unknown): value is LogLevel => {
@@ -178,7 +190,7 @@ const exportDiagnosticsArchive = async (payload: ExportDiagnosticsPayload = {}) 
                 continue;
             }
             const filePath = path.join(logsDir, fileName);
-            const data = await fs.readFile(filePath);
+            const data = await readLogForExport(filePath);
             entries.push({ data, name: `logs/${fileName}` });
         }
     } catch (error) {
@@ -188,7 +200,7 @@ const exportDiagnosticsArchive = async (payload: ExportDiagnosticsPayload = {}) 
     if (!entries.some((entry) => entry.name.startsWith('logs/'))) {
         try {
             entries.push({
-                data: await fs.readFile(logFile.path),
+                data: await readLogForExport(logFile.path),
                 name: `logs/${path.basename(logFile.path)}`,
             });
         } catch (error) {

@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { Navigate, useNavigate } from 'react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 
 import { CommandPalettePages } from '/@/renderer/features/search/components/command';
 import {
@@ -12,6 +12,7 @@ import { PageErrorBoundary } from '/@/renderer/features/shared/components/page-e
 import { MOBILE_SHELL_QUERY } from '/@/renderer/hooks/use-breakpoint';
 import { AppRoute } from '/@/renderer/router/routes';
 import { useSettingsStore } from '/@/renderer/store';
+import { useDebouncedValue } from '/@/shared/hooks/use-debounced-value';
 
 /**
  * The command palette as a TRUE in-shell page (mobile). Mounted at `/command`
@@ -37,7 +38,15 @@ const CommandPaletteRoute = () => {
         return window.matchMedia(MOBILE_SHELL_QUERY).matches;
     }, [mobileShellForce]);
     const [pages, setPages] = useState<CommandPalettePages[]>([CommandPalettePages.HOME]);
-    const [query, setQuery] = useState('');
+    // The query is mirrored into the URL so Back from a result restores it.
+    const [searchParams, setSearchParams] = useSearchParams();
+    const [query, setQuery] = useState(() => searchParams.get('query') ?? '');
+    // Not on every keystroke: each URL write re-renders all router consumers.
+    const [urlQuery] = useDebouncedValue(query, 400);
+    useEffect(() => {
+        if (urlQuery === undefined || urlQuery === (searchParams.get('query') ?? '')) return;
+        setSearchParams(urlQuery ? { query: urlQuery } : {}, { replace: true });
+    }, [searchParams, setSearchParams, urlQuery]);
     const searchInputRef = useRef<HTMLInputElement>(null);
     const activePage = pages[pages.length - 1];
 

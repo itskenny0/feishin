@@ -5,7 +5,6 @@ export * from './normalize-server-url';
 export * from './parse-search-params';
 export * from './random-string';
 export * from './resolve-song-path';
-export * from './rgb-to-rgba';
 export * from './sentence-case';
 export * from './title-case';
 export * from './truncate-middle';

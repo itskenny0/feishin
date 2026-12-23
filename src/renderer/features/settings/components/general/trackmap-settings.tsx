@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -10,6 +10,7 @@ import {
     useGeneralSettings,
     useSettingsStoreActions,
 } from '/@/renderer/store';
+import { copyText } from '/@/renderer/utils/save-text-file';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Button } from '/@/shared/components/button/button';
 import { ColorInput } from '/@/shared/components/color-input/color-input';
@@ -17,7 +18,7 @@ import { Group } from '/@/shared/components/group/group';
 import { JsonInput } from '/@/shared/components/json-input/json-input';
 import { NumberInput } from '/@/shared/components/number-input/number-input';
 import { Select } from '/@/shared/components/select/select';
-import { Slider, SliderProps } from '/@/shared/components/slider/slider';
+import { CommitSlider } from '/@/shared/components/slider/slider';
 import { Stack } from '/@/shared/components/stack/stack';
 import { Switch } from '/@/shared/components/switch/switch';
 import { Text } from '/@/shared/components/text/text';
@@ -87,13 +88,12 @@ const TrackmapJsonControls = () => {
     }, [settings]);
 
     const handleCopy = () => {
-        navigator.clipboard
-            .writeText(exported)
+        copyText(exported)
             .then(() => {
                 toast.success({ message: t('setting.trackmapJsonCopy') });
             })
             .catch(() => {
-                toast.error({ message: t('setting.trackmapJsonInvalid') });
+                toast.error({ message: t('common.copyFailed') });
             });
     };
 
@@ -195,13 +195,6 @@ const TrackmapJsonControls = () => {
             </Group>
         </Stack>
     );
-};
-
-// Moves locally while dragging and only writes the setting on release.
-const CommitSlider = ({ onChangeEnd, value, ...props }: SliderProps & { value: number }) => {
-    const [local, setLocal] = useState(value);
-    useEffect(() => setLocal(value), [value]);
-    return <Slider {...props} onChange={setLocal} onChangeEnd={onChangeEnd} value={local} />;
 };
 
 export const TrackmapSettings = memo(() => {
@@ -458,7 +451,7 @@ export const TrackmapSettings = memo(() => {
             description: t('setting.trackmapResetAdvanced', {
                 context: 'description',
                 defaultValue:
-                    'Snap every value below back to the bundled default — useful when you want to start tweaking from a known baseline.',
+                    'Snap every value below back to the bundled default - useful when you want to start tweaking from a known baseline.',
             }),
             indent: true,
             isHidden: !settings.trackmapEnabled || !showAdvanced,

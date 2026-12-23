@@ -3,7 +3,7 @@
  *
  * What this covers:
  *  - Reconnect backoff math (locked-down: 1, 2, 4, 8, 16, 30, 30, ...).
- *  - Build the wss/ws URL with api_key + deviceId from the auth store.
+ *  - Build the wss/ws URL with apiKey + deviceId from the auth store.
  *  - Inbound `Sessions` envelope routes its Data array to the callback.
  *  - Non-`Sessions` messages (`KeepAlive`, `ForceKeepAlive`, garbage) don't
  *    fire the callback.
@@ -133,13 +133,13 @@ describe('reconnectDelayMs', () => {
 });
 
 describe('buildSocketUrl', () => {
-    it('turns https into wss and appends /socket with api_key + deviceId', () => {
+    it('turns https into wss and appends /socket with apiKey + deviceId', () => {
         const url = buildSocketUrl(server, 'dev-xyz');
         expect(url).not.toBeNull();
         const parsed = new URL(url as string);
         expect(parsed.protocol).toBe('wss:');
         expect(parsed.pathname).toBe('/socket');
-        expect(parsed.searchParams.get('api_key')).toBe('tok-abc');
+        expect(parsed.searchParams.get('apiKey')).toBe('tok-abc');
         expect(parsed.searchParams.get('deviceId')).toBe('dev-xyz');
     });
 

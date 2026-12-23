@@ -3,12 +3,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     buildRemoteQueueView,
+    findRemoteQueueIndex,
+    remoteRowId,
     resolveRemoteNextItem,
     useActiveNextItem,
     useActivePlayerSource,
     useActiveRepeat,
     useActiveShuffle,
     useRemoteInterpolatedPositionMs,
+    useRemoteQueueBounds,
     useTransportEnabled,
 } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
@@ -64,6 +67,16 @@ describe('useTransportEnabled', () => {
         expect(renderHook(() => useTransportEnabled('SetMaxStreamingBitrate')).result.current).toBe(
             false,
         );
+    });
+});
+
+describe('useActivePlayerSource mute', () => {
+    it('reports the remote mute flag, which is independent of the volume', () => {
+        connect(JELLYFIN_WEB_CAPS);
+        const { result } = renderHook(() => useActivePlayerSource());
+        expect(result.current.isMuted).toBe(false);
+        act(() => useRemoteTargetStore.getState().actions.patchPlayState({ isMuted: true }));
+        expect(result.current).toMatchObject({ isMuted: true, volume: 100 });
     });
 });
 
@@ -357,6 +370,21 @@ describe('resolveRemoteNextItem (BUG 1)', () => {
     });
 });
 
+describe('findRemoteQueueIndex', () => {
+    const queue = ['a', 'b', 'a', 'c'].map((id) => song(id, 0));
+
+    it('resolves a clicked row, picking the clicked copy of a duplicate', () => {
+        expect(findRemoteQueueIndex(queue, remoteRowId('b', 1))).toBe(1);
+        expect(findRemoteQueueIndex(queue, remoteRowId('a', 2))).toBe(2);
+    });
+
+    it('finds the track by id when the view is reordered', () => {
+        expect(findRemoteQueueIndex(queue, remoteRowId('c', 0))).toBe(3);
+        expect(findRemoteQueueIndex(queue, 'c')).toBe(3);
+        expect(findRemoteQueueIndex(queue, remoteRowId('gone', 9))).toBe(-1);
+    });
+});
+
 describe('buildRemoteQueueView (shuffle up-next)', () => {
     it('returns the default-order queue unchanged when no upcoming list is present', () => {
         const queue = [song('a', 0), song('b', 0), song('c', 0)];
@@ -450,5 +478,39 @@ describe('useActiveNextItem (BUG 1)', () => {
             ({ result } = renderHook(() => useActiveNextItem()));
         });
         expect(result.current?.id).toBe('d');
+    });
+});
+
+describe('useRemoteQueueBounds', () => {
+    const boundsFor = (mirror: { nextItemId?: string; queueIndex: number }) => {
+        connect([]);
+        act(() =>
+            useRemoteTargetStore.getState().actions.applyMirrorFromServer({
+                nowPlayingItem: song('a', 0),
+                queue: [song('a', 0), song('b', 0)],
+                ...mirror,
+            }),
+        );
+        return renderHook(() => useRemoteQueueBounds()).result.current;
+    };
+
+    it('reports no neighbours in local mode', () => {
+        expect(renderHook(() => useRemoteQueueBounds()).result.current).toEqual({
+            hasNext: false,
+            hasPrevious: false,
+        });
+    });
+
+    it('follows the mirrored queue index', () => {
+        expect(boundsFor({ queueIndex: 0 })).toEqual({ hasNext: true, hasPrevious: false });
+        expect(boundsFor({ queueIndex: 1 })).toEqual({ hasNext: false, hasPrevious: true });
+    });
+
+    it('trusts the next id the target reports over the default order', () => {
+        expect(boundsFor({ nextItemId: 'a', queueIndex: 1 }).hasNext).toBe(true);
+    });
+
+    it('leaves both sides open when the index is unknown', () => {
+        expect(boundsFor({ queueIndex: -1 })).toEqual({ hasNext: true, hasPrevious: true });
     });
 });

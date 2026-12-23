@@ -4,6 +4,8 @@ import { ActionSheet } from '/@/remote/components/action-sheet';
 import { useRemoteQuery } from '/@/remote/hooks/use-remote-query';
 import { usePlaylistsResponse } from '/@/remote/store/library';
 import { Button } from '/@/shared/components/button/button';
+import { Center } from '/@/shared/components/center/center';
+import { Spinner } from '/@/shared/components/spinner/spinner';
 import { Stack } from '/@/shared/components/stack/stack';
 import { TextInput } from '/@/shared/components/text-input/text-input';
 import { Text } from '/@/shared/components/text/text';
@@ -25,7 +27,7 @@ export const AddToPlaylistSheet = ({
     const [debouncedSearchTerm] = useDebouncedValue(searchTerm, 300);
     const response = usePlaylistsResponse();
 
-    const { hasMore, items, loadMore } = useRemoteQuery<RemotePlaylistItem>({
+    const { hasMore, isLoading, items, loadMore } = useRemoteQuery<RemotePlaylistItem>({
         event: 'playlists-request',
         response,
         searchTerm: debouncedSearchTerm || undefined,
@@ -39,11 +41,16 @@ export const AddToPlaylistSheet = ({
                 placeholder="Search playlists…"
                 value={searchTerm}
             />
-            {items.length === 0 && (
-                <Text isMuted py="md" ta="center">
-                    No playlists found
-                </Text>
-            )}
+            {items.length === 0 &&
+                (isLoading ? (
+                    <Center py="md">
+                        <Spinner />
+                    </Center>
+                ) : (
+                    <Text isMuted py="md" ta="center">
+                        No playlists found
+                    </Text>
+                ))}
             {items.map((playlist) => (
                 <ActionSheet.Item
                     disabled={disabled}

@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { t } from 'i18next';
 import { ComponentPropsWithoutRef } from 'react';
 
 import styles from './explicit-indicator.module.css';
@@ -31,7 +32,9 @@ export const ExplicitIndicator = ({
 
     return (
         <span
-            aria-label={explicitStatus === ExplicitStatus.EXPLICIT ? 'Explicit' : 'Clean'}
+            aria-label={t(
+                explicitStatus === ExplicitStatus.EXPLICIT ? 'common.explicit' : 'common.clean',
+            )}
             className={clsx(styles.root, styles[`size-${size}`], className, {
                 [styles.withSpace]: withSpace,
             })}

@@ -13,8 +13,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryCacheDb } from '../db';
 import type { CachedLyrics } from '../types';
 
+const net = vi.hoisted(() => ({ online: true, serverAnswers: true }));
 vi.mock('/@/renderer/lib/network-status', () => ({
-    getIsOnline: () => true,
+    getIsOnline: () => net.online,
+    getNavigatorOnline: () => net.online,
+    probeReachability: async () => {
+        net.online = net.serverAnswers;
+    },
     subscribeIsOnline: () => () => {},
 }));
 
@@ -27,6 +32,7 @@ vi.mock('/@/renderer/api/controller', () => ({
 
 import type { SweepContext } from './sweep';
 
+import { useCacheStore } from '../store';
 import { runLyricsSweep } from './lyrics';
 
 const server = { id: 'srv', name: 'Test', type: 'jellyfin' } as never;
@@ -73,7 +79,11 @@ const positive = (text: string) => ({
     source: 'srv',
 });
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+    vi.clearAllMocks();
+    net.online = true;
+    net.serverAnswers = true;
+});
 
 describe('runLyricsSweep', () => {
     it('writes positive rows for hits and negative markers for misses', async () => {
@@ -137,7 +147,6 @@ describe('runLyricsSweep', () => {
         const { db, lyrics } = makeDb(['a']);
         const controller = new AbortController();
         await runLyricsSweep({ db, entity: 'lyrics', signal: controller.signal }, server, {
-            // The real fetcher swallows the AbortError into `null`.
             fetchLyrics: async () => {
                 controller.abort();
                 return null;
@@ -147,5 +156,79 @@ describe('runLyricsSweep', () => {
 
         // No permanent negative marker - the next sweep must retry the song.
         expect(lyrics.has('a')).toBe(false);
+    });
+
+    it('does not record a failed request as "no lyrics"', async () => {
+        const { db, lyrics } = makeDb(['a', 'b']);
+        await runLyricsSweep(ctx(db), server, {
+            fetchLyrics: async (song: { id: string }) => {
+                if (song.id === 'a') throw new Error('Failed to get lyrics');
+                return null;
+            },
+            now: () => 1,
+        });
+
+        expect(lyrics.has('a')).toBe(false);
+        // The server's own "none" is an answer and stays recorded.
+        expect(lyrics.has('b')).toBe(true);
+    });
+
+    // Jellyfin's 404 for "no lyrics" has no CORS headers. The browser reports it
+    // as a dead connection, which sets the offline latch. The first-sync gate
+    // waits for this sweep, so stopping here would lock the user out for good.
+    it('completes when failed requests only look like a lost connection', async () => {
+        const { db, lyrics, syncMeta } = makeDb(['a', 'b']);
+        await runLyricsSweep(ctx(db), server, {
+            fetchLyrics: async (song: { id: string }) => {
+                if (song.id === 'a') return positive('x');
+                net.online = false;
+                throw new Error('A network error occurred');
+            },
+            now: () => 1,
+        });
+
+        expect(lyrics.has('a')).toBe(true);
+        expect(lyrics.has('b')).toBe(false);
+        expect(syncMeta.get('lyrics')).toMatchObject({ hydrationState: 'full' });
+        expect(useCacheStore.getState().hydrationStates.lyrics).toBe('full');
+    });
+
+    it('stops without moving the checkpoint when the server is really gone', async () => {
+        const { db, lyrics, syncMeta } = makeDb(['a', 'b']);
+        net.serverAnswers = false;
+        await runLyricsSweep(ctx(db), server, {
+            fetchLyrics: async () => {
+                net.online = false;
+                throw new Error('A network error occurred');
+            },
+            now: () => 1,
+        });
+
+        expect(lyrics.size).toBe(0);
+        expect(syncMeta.has('lyrics')).toBe(false);
+        expect(useCacheStore.getState().hydrationStates.lyrics).toBe('partial');
+    });
+
+    it('publishes no progress after a cancel in the middle of a chunk', async () => {
+        const ids = Array.from({ length: 450 }, (_, i) => `s${String(i).padStart(3, '0')}`);
+        const { db, syncMeta } = makeDb(ids);
+        const controller = new AbortController();
+        let calls = 0;
+        await runLyricsSweep({ db, entity: 'lyrics', signal: controller.signal }, server, {
+            fetchLyrics: async () => {
+                calls += 1;
+                if (calls === 10) {
+                    // What cancelHydration does.
+                    controller.abort();
+                    useCacheStore.getState().actions.setSweep(undefined);
+                }
+                return positive('x');
+            },
+            now: () => 1,
+        });
+
+        expect(useCacheStore.getState().sweep).toBeUndefined();
+        // The skipped rest of the chunk is still ahead of the checkpoint.
+        expect(syncMeta.get('lyrics')?.nextStartIndex ?? 0).toBe(0);
     });
 });

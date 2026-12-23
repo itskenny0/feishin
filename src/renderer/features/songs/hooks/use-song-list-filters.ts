@@ -180,8 +180,17 @@ export const useSongListFilters = (listKey?: ItemListKey) => {
                             prev,
                             FILTER_KEYS.SONG._CUSTOM,
                         );
+                        // An object adds to the current filters (each tag filter
+                        // sends only itself), a function replaces them.
                         let newValue =
-                            typeof value === 'function' ? value(currentCustom ?? null) : value;
+                            typeof value === 'function'
+                                ? value(currentCustom ?? null)
+                                : value &&
+                                  Object.fromEntries(
+                                      Object.entries({ ...currentCustom, ...value }).filter(
+                                          ([, v]) => v !== null && v !== undefined,
+                                      ),
+                                  );
                         // Convert empty objects to null to clear them from URL
                         if (
                             newValue &&

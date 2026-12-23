@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -21,6 +22,7 @@ import {
     useFullScreenPlayerStoreActions,
 } from '/@/renderer/store/full-screen-player.store';
 import { usePlayerStatus } from '/@/renderer/store/player.store';
+import { isWindowHidden, onWindowVisibilityChange } from '/@/renderer/utils/window-visibility';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Group } from '/@/shared/components/group/group';
 import { Text } from '/@/shared/components/text/text';
@@ -429,7 +431,7 @@ const VisualizerInner = ({ chromeless }: { chromeless?: boolean }) => {
             // suspended, so cycling presets the user can't see is pure waste.
             // Re-anchor the cycle clock so a fresh full interval elapses once
             // the window becomes visible again, instead of immediately firing.
-            if (typeof document !== 'undefined' && document.hidden) {
+            if (isWindowHidden()) {
                 cycleStartTimeRef.current = Date.now();
                 return;
             }
@@ -556,23 +558,23 @@ const VisualizerInner = ({ chromeless }: { chromeless?: boolean }) => {
         // it. Electron windows merely behind another window still receive
         // full rAF, so the browser's own background throttling isn't enough.
         const handleVisibilityChange = () => {
-            if (typeof document !== 'undefined' && document.hidden) {
+            if (isWindowHidden()) {
                 stopLoop();
             } else {
                 startLoop();
             }
         };
 
-        if (typeof document !== 'undefined' && document.hidden) {
+        if (isWindowHidden()) {
             // Mounted while hidden — wait for the window to become visible.
         } else {
             startLoop();
         }
 
-        document.addEventListener('visibilitychange', handleVisibilityChange);
+        const unsubscribe = onWindowVisibilityChange(handleVisibilityChange);
 
         return () => {
-            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            unsubscribe();
             stopLoop();
         };
     }, [isVisualizerReady, butterchurnSettings.maxFPS]);
@@ -791,11 +793,13 @@ export const Visualizer = ({ chromeless, hideTopControls }: VisualizerProps = {}
     };
 
     const showTopControls = !chromeless && !hideTopControls && (!isMobile || controlsVisible);
-    const showBottomControls = !chromeless && (!isMobile || controlsVisible);
+    // The overlay hides these through `chromeless`; a touch on its lyrics layer
+    // never reaches the container to restart the idle timer here.
+    const showBottomControls = !chromeless && (hideTopControls || !isMobile || controlsVisible);
 
     return (
         <div
-            className={styles.container}
+            className={clsx(styles.container, hideTopControls && styles.inOverlay)}
             onTouchStart={isMobile && !chromeless ? revealControls : undefined}
         >
             {showTopControls && (

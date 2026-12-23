@@ -1,5 +1,4 @@
-import axios, { AxiosResponse } from 'axios';
-import { load } from 'cheerio';
+import type { AxiosResponse } from 'axios';
 
 import {
     InternetProviderLyricResponse,
@@ -7,6 +6,7 @@ import {
     LyricSearchQuery,
     LyricSource,
 } from '.';
+import { lyricsHttp } from './http';
 import { orderSearchResults } from './shared';
 
 import log from '/@/main/logger';
@@ -100,12 +100,13 @@ export interface Stats {
 export async function getLyricsBySongId(url: string): Promise<null | string> {
     let result: AxiosResponse<string>;
     try {
-        result = await axios.get<string>(url, { responseType: 'text' });
+        result = await lyricsHttp.get<string>(url, { responseType: 'text' });
     } catch (e) {
         log.error('Genius lyrics request got an error!', (e as Error)?.message);
         return null;
     }
 
+    const { load } = await import('cheerio');
     const $ = load(result.data.split('<br/>').join('\n'));
     const lyricsDiv = $('div.lyrics');
 
@@ -133,7 +134,7 @@ export async function getSearchResults(
     }
 
     try {
-        result = await axios.get<GeniusResponse>(SEARCH_URL, {
+        result = await lyricsHttp.get<GeniusResponse>(SEARCH_URL, {
             params: {
                 per_page: '5',
                 q: searchQuery,
@@ -188,7 +189,7 @@ async function getSongId(
 ): Promise<null | Omit<InternetProviderLyricResponse, 'lyrics'>> {
     let result: AxiosResponse<GeniusResponse>;
     try {
-        result = await axios.get<GeniusResponse>(SEARCH_URL, {
+        result = await lyricsHttp.get<GeniusResponse>(SEARCH_URL, {
             params: {
                 per_page: '1',
                 q: `${params.artist} ${params.name}`,

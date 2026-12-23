@@ -4,7 +4,7 @@ import isElectron from 'is-electron';
 import { useTranslation } from 'react-i18next';
 
 import { queryKeys } from '/@/renderer/api/query-keys';
-import { enqueueMutation } from '/@/renderer/cache';
+import { enqueueMutation, useQueuedMutationNetworkMode } from '/@/renderer/cache';
 import { eventEmitter } from '/@/renderer/events/event-emitter';
 import {
     applyItemOptimisticUpdates,
@@ -38,6 +38,7 @@ export const useFavoriteMutation = (isFavorite: boolean, args: MutationHookArgs)
     const { options } = args || {};
     const queryClient = useQueryClient();
     const { t } = useTranslation();
+    const networkMode = useQueuedMutationNetworkMode();
 
     return useMutation<FavoriteResponse, AxiosError, FavoriteArgs, PreviousQueryData[]>({
         mutationFn: async (args) => {
@@ -48,6 +49,7 @@ export const useFavoriteMutation = (isFavorite: boolean, args: MutationHookArgs)
             return undefined;
         },
         mutationKey: favoriteMutationKey(isFavorite),
+        networkMode,
         onError: (error, variables, context) => {
             if (context) {
                 restoreQueryData(queryClient, context);

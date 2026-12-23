@@ -41,6 +41,7 @@ import {
     RiSoundModuleLine,
     RiThumbUpLine,
     RiTv2Line,
+    RiVolumeDownLine,
     RiVolumeUpLine,
     RiWindowLine,
 } from 'react-icons/ri';
@@ -65,6 +66,8 @@ export interface SubpageDef {
     description?: (t: TFunction) => string;
     Icon: (props: { size?: string }) => ReactNode;
     id: string;
+    /** i18n keys of the option titles on the page, so search can find them. */
+    keywords?: () => string[];
     label: (t: TFunction) => string;
     /**
      * When set, this subpage is a drill-down *child* of another subpage in
@@ -72,6 +75,9 @@ export interface SubpageDef {
      * from global search (it's reached only via a navigation row on its
      * parent), and the back button returns to the parent rather than the
      * category list — matching the "← Parent" platform convention.
+     * No subpage uses it yet. The device and browser back handlers
+     * (use-android-native, use-browser-back-layers) treat every subpage as
+     * top level, so teach them the parent when adding the first one.
      */
     parent?: string;
     /**
@@ -154,6 +160,10 @@ const AudioSubpage = lazyDefault(
 const MpvSubpage = lazyDefault(
     () => import('/@/renderer/features/settings/components/playback/mpv-settings'),
     'MpvSettings',
+);
+const ReplayGainSubpage = lazyDefault(
+    () => import('/@/renderer/features/settings/components/playback/mpv-settings'),
+    'ReplayGainSettings',
 );
 const TranscodeSubpage = lazyDefault(
     () => import('/@/renderer/features/settings/components/playback/transcode-settings'),
@@ -329,7 +339,7 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiFileTransferLine,
             id: 'export-import',
-            label: (t) => t('page.setting.exportImport', { defaultValue: 'Backup' }),
+            label: (t) => t('page.setting.exportImport', { defaultValue: 'Import/export' }),
         },
         {
             Component: LoggerSubpage,
@@ -345,7 +355,8 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
             Component: RemoteDebugSubpage,
             description: (t) =>
                 t('page.setting.remoteDebugDescription', {
-                    defaultValue: 'Stream logs to a developer machine to diagnose crashes.',
+                    defaultValue:
+                        'Stream logs to a developer machine, which can also run commands in the app.',
                 }),
             Icon: RiBugLine,
             id: 'remote-debug',
@@ -414,7 +425,8 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiDownloadLine,
             id: 'offline-media',
-            label: (t) => t('page.setting.offlineMedia', { defaultValue: 'Offline downloads' }),
+            label: (t) =>
+                t('page.setting.offlineMedia.title', { defaultValue: 'Offline downloads' }),
             visible: (server) => server?.type === 'jellyfin',
         },
         {
@@ -449,6 +461,42 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiSettings4Line,
             id: 'application',
+            keywords: () => [
+                'setting.language',
+                'setting.fontType',
+                'setting.font',
+                'setting.confirmQueueChanges',
+                'setting.homeFeelingLucky',
+                'setting.homeGreetingVisible',
+                'setting.albumBackground',
+                'setting.albumBackgroundBlur',
+                'setting.artistBackground',
+                'setting.artistBackgroundBlur',
+                'setting.imageAspectRatio',
+                'setting.sidePlayQueueStyle',
+                'setting.sidePlayQueueLayout',
+                'setting.showFavorites',
+                'setting.showRatings',
+                'setting.showRatingBadge',
+                'setting.gridCardSize',
+                'setting.gridGap',
+                'setting.gridCardCornerRadius',
+                'setting.gridMetadataRows',
+                'setting.blurExplicitImages',
+                'setting.imagePlaceholderPriority',
+                'setting.enableGridMultiSelect',
+                'setting.playerbarOpenDrawer',
+                'setting.fullscreenAutoOpenTimeout',
+                'setting.autosave',
+                'setting.autosaveCount',
+                'setting.artistPageDiscographyButtons',
+                'setting.artistPageArtistRadio',
+                'setting.artistPageGenres',
+                'setting.artistPageExternalLinks',
+                ...(isElectron()
+                    ? ['setting.customFontPath', 'setting.zoom', 'setting.savePlayQueue']
+                    : []),
+            ],
             label: (t) => t('page.setting.application', { defaultValue: 'Application' }),
         },
         {
@@ -459,6 +507,17 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiPaletteLine,
             id: 'theme',
+            keywords: () => [
+                'setting.useSystemTheme',
+                'setting.theme',
+                'setting.themeDark',
+                'setting.themeLight',
+                'setting.accentColor',
+                'setting.useThemeAccentColor',
+                'setting.useThemePrimaryShade',
+                'setting.primaryShade',
+                'setting.customThemes',
+            ],
             label: (t) => t('page.setting.theme', { defaultValue: 'Theme & fonts' }),
         },
         {
@@ -469,6 +528,23 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiLayoutLeftLine,
             id: 'sidebar',
+            keywords: () => [
+                'setting.sidebarBottomSection',
+                'setting.mobilePlayerbarNavButtons',
+                'setting.sidebarPlaylistListFilterRegex',
+                'setting.sidebarPlaylistSorting',
+                'setting.sidebarPlaylistMode',
+                'setting.sidebarPlaylistFolders',
+                'setting.sidebarPlaylistFolderSeparator',
+                'setting.sidebarPlaylistFolderView',
+                'setting.sidebarPlaylistFolderTreeIndent',
+                'setting.sidebarPlaylistFolderTreeLineColor',
+                'setting.sidebarCollapsedNavigation',
+                'setting.showQueueInSidebar',
+                'setting.showLyricsInSidebar',
+                'setting.showVisualizerInSidebar',
+                'setting.combinedLyricsAndVisualizer',
+            ],
             label: (t) => t('page.setting.sidebar', { defaultValue: 'Sidebar' }),
         },
         {
@@ -479,6 +555,23 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiGamepadLine,
             id: 'controls',
+            keywords: () => [
+                'setting.buttonSize',
+                'setting.showSkipButtons',
+                'setting.skipDuration',
+                'setting.playButtonBehavior',
+                'setting.upNextQueue',
+                'setting.followCurrentSong',
+                'setting.queueInPlaybackOrder',
+                'setting.showFilesystemNameForFolders',
+                'setting.showFilesystemNameForAlbums',
+                'setting.sidebarImageEnabled',
+                'setting.artistRadioCount',
+                'setting.volumeWheelStep',
+                'setting.volumeWidth',
+                'setting.showPlaybarYearChip',
+                'setting.microtonalPitchControls',
+            ],
             label: (t) => t('page.setting.controls', { defaultValue: 'Controls' }),
         },
         {
@@ -489,6 +582,7 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiTv2Line,
             id: 'fullscreen-player',
+            keywords: () => ['setting.playerItemConfiguration'],
             label: (t) => t('page.setting.fullscreenPlayer', { defaultValue: 'Fullscreen player' }),
         },
         {
@@ -519,6 +613,17 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiExternalLinkLine,
             id: 'external-links',
+            keywords: () => [
+                'setting.genresDisplay',
+                'setting.socialLinksDisplay',
+                'setting.externalLinks',
+                'setting.lastfm',
+                'setting.listenbrainz',
+                'setting.musicbrainz',
+                'setting.qobuz',
+                'setting.spotify',
+                'setting.nativeSpotify',
+            ],
             label: (t) => t('page.setting.externalLinks', { defaultValue: 'External links' }),
         },
     ],
@@ -577,6 +682,13 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiThumbUpLine,
             id: 'scrobble',
+            keywords: () => [
+                'setting.scrobble',
+                'setting.scrobbleMinimumMode',
+                'setting.minimumScrobblePercentage',
+                'setting.minimumScrobbleSeconds',
+                'setting.notify',
+            ],
             label: (t) => t('page.setting.scrobble', { defaultValue: 'Scrobbling' }),
         },
         {
@@ -587,6 +699,25 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiMicLine,
             id: 'lyrics',
+            keywords: () => [
+                'setting.followLyric',
+                'setting.enableFurigana',
+                'setting.enableRomaji',
+                ...(isElectron()
+                    ? [
+                          'setting.preferLocalLyrics',
+                          'setting.lyricFetch',
+                          'setting.lyricFetchProvider',
+                          'setting.neteaseTranslation',
+                          'setting.skipNeteasePlaceholders',
+                          'setting.lyricOffset',
+                          'setting.translationTargetLanguage',
+                          'setting.translationApiProvider',
+                          'setting.translationApiKey',
+                          'setting.enableAutoTranslation',
+                      ]
+                    : []),
+            ],
             label: (t) => t('page.setting.lyrics', { defaultValue: 'Lyrics' }),
         },
         {
@@ -631,6 +762,13 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiVolumeUpLine,
             id: 'audio',
+            keywords: () => [
+                'setting.audioFadeOnStatusChange',
+                'setting.webAudio',
+                'setting.preservePitch',
+                'setting.jellyfinRemoteControl',
+                ...(isElectron() ? ['setting.audioPlayer', 'setting.audioDevice'] : []),
+            ],
             label: (t) => t('page.setting.audio', { defaultValue: 'Audio' }),
         },
         {
@@ -641,8 +779,33 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiPlayCircleLine,
             id: 'mpv',
+            keywords: () => [
+                'setting.mpvExecutablePath',
+                'setting.mpvExtraParameters',
+                'setting.gaplessAudio',
+                'setting.sampleRate',
+                'setting.audioExclusiveMode',
+            ],
             label: (t) => t('page.setting.mpv', { defaultValue: 'MPV' }),
             visible: () => isElectron(),
+        },
+        {
+            Component: ReplayGainSubpage,
+            description: (t) =>
+                t('page.setting.replayGainDescription', {
+                    defaultValue: 'Volume leveling from track and album tags.',
+                }),
+            Icon: RiVolumeDownLine,
+            id: 'replay-gain',
+            keywords: () => [
+                'setting.replayGainMode',
+                'setting.replayGainPreamp',
+                'setting.replayGainClipping',
+                'setting.replayGainFallback',
+            ],
+            label: () => 'ReplayGain',
+            // Applied by mpv and by the Web Audio player
+            visible: () => isElectron() || 'AudioContext' in window,
         },
         {
             Component: TranscodeSubpage,
@@ -682,6 +845,15 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiEqualizer2Line,
             id: 'auto-dj',
+            keywords: () => [
+                'setting.autoDJ_itemCount',
+                'setting.autoDJ_mode',
+                'setting.autoDJ_songStrategy',
+                'setting.autoDJ_albumStrategy',
+                'setting.autoDJ_timing',
+                'setting.autoDJ_allowDuplicates',
+                'setting.autoDJ_onlySimilar',
+            ],
             label: (t) => t('page.setting.autoDj', { defaultValue: 'Auto DJ' }),
         },
         {
@@ -692,6 +864,11 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiDownloadLine,
             id: 'prefetch',
+            keywords: () => [
+                'setting.prefetchSidebarAlbums',
+                'setting.prefetchUpcomingLyrics',
+                'setting.prefetchUpcomingLyricsCount',
+            ],
             label: (t) => t('page.setting.prefetch', { defaultValue: 'Prefetch' }),
         },
     ],
@@ -704,6 +881,20 @@ export const SETTINGS_SUBPAGES: Record<string, SubpageDef[]> = {
                 }),
             Icon: RiWindowLine,
             id: 'window',
+            keywords: () => [
+                'setting.windowBarTrackinfo',
+                ...(isElectron()
+                    ? [
+                          'setting.windowBarStyle',
+                          'setting.trayEnabled',
+                          'setting.minimizeToTray',
+                          'setting.exitToTray',
+                          'setting.startMinimized',
+                          'setting.preventSleepOnPlayback',
+                          'setting.preventSuspendOnPlayback',
+                      ]
+                    : []),
+            ],
             label: (t) => t('page.setting.window', { defaultValue: 'Window' }),
         },
         {

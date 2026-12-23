@@ -16,6 +16,7 @@ import {
     getSongsByFolder,
 } from '/@/renderer/features/player/utils';
 import { useAddToPlaylist } from '/@/renderer/features/playlists/mutations/add-to-playlist-mutation';
+import { useCreatePlaylist } from '/@/renderer/features/playlists/mutations/create-playlist-mutation';
 import { usePlaylistListQuery } from '/@/renderer/features/playlists/queries/playlists-queries';
 import { queryClient } from '/@/renderer/lib/react-query';
 import { useCurrentServerId } from '/@/renderer/store';
@@ -30,6 +31,7 @@ import { Icon } from '/@/shared/components/icon/icon';
 import { ModalButton } from '/@/shared/components/modal/model-shared';
 import { Pill } from '/@/shared/components/pill/pill';
 import { ScrollArea } from '/@/shared/components/scroll-area/scroll-area';
+import { Spinner } from '/@/shared/components/spinner/spinner';
 import { Stack } from '/@/shared/components/stack/stack';
 import { Switch } from '/@/shared/components/switch/switch';
 import { Table } from '/@/shared/components/table/table';
@@ -80,6 +82,7 @@ export const AddToPlaylistContextModal = ({
     });
 
     const addToPlaylistMutation = useAddToPlaylist({});
+    const createPlaylistMutation = useCreatePlaylist({});
 
     const playlistList = usePlaylistListQuery({
         query: {
@@ -214,28 +217,32 @@ export const AddToPlaylistContextModal = ({
                 return;
             }
 
-            if (values.newPlaylists) {
-                for (const playlist of values.newPlaylists) {
-                    try {
-                        const response = await api.controller.createPlaylist({
-                            apiClientProps: { serverId },
-                            body: {
-                                name: playlist,
-                                public: false,
-                            },
-                        });
+            // Named in error toasts; new playlists are not in the list data yet.
+            const newNames = new Map<string, string>();
+            const failedNewPlaylists: string[] = [];
 
-                        if (response?.id) {
-                            playlistIds.push(response.id);
-                        }
-                    } catch (error) {
-                        toast.error({
-                            message: `[${playlist}] ${
-                                error instanceof Error ? error.message : undefined
-                            }`,
-                            title: t('error.genericError'),
-                        });
+            for (const playlist of values.newPlaylists ?? []) {
+                try {
+                    const response = await createPlaylistMutation.mutateAsync({
+                        apiClientProps: { serverId },
+                        body: {
+                            name: playlist,
+                            public: false,
+                        },
+                    });
+
+                    if (response?.id) {
+                        playlistIds.push(response.id);
+                        newNames.set(response.id, playlist);
                     }
+                } catch (error) {
+                    failedNewPlaylists.push(playlist);
+                    toast.error({
+                        message: `[${playlist}] ${
+                            error instanceof Error ? error.message : undefined
+                        }`,
+                        title: t('error.genericError'),
+                    });
                 }
             }
 
@@ -249,102 +256,112 @@ export const AddToPlaylistContextModal = ({
                 return;
             }
 
+            const failedIds: string[] = [];
+            let playlistsAdded = 0;
+
             for (const playlistId of playlistIds) {
-                let songsToAdd = allSongIds;
+                // The id fetch is inside too: one failure must not abort the rest.
+                try {
+                    let songsToAdd = allSongIds;
 
-                if (values.skipDuplicates) {
-                    const queryKey = queryKeys.playlists.songListIds(serverId, playlistId);
+                    if (values.skipDuplicates) {
+                        const queryKey = queryKeys.playlists.songListIds(serverId, playlistId);
 
-                    // Adaptive-paged instead of one unbounded request — some
-                    // server types don't honor limit/startIndex on this
-                    // endpoint and always return every id in one response; if
-                    // a page comes back larger than requested, treat it as
-                    // the complete list and stop instead of looping on a
-                    // startIndex that never advances.
-                    const playlistSongIds = await queryClient.fetchQuery({
-                        queryFn: ({ signal }) => {
-                            let paginationUnsupported = false;
-                            return collectAdaptivePaged<string>(
-                                async (startIndex, limit) => {
-                                    if (paginationUnsupported) return [];
-                                    const page = await api.controller.getPlaylistSongIds({
-                                        apiClientProps: {
-                                            serverId,
-                                            signal,
-                                        },
-                                        query: {
-                                            id: playlistId,
-                                            limit,
-                                            startIndex,
-                                        },
-                                    });
-                                    const items = page?.items ?? [];
-                                    if (items.length > limit) paginationUnsupported = true;
-                                    return items;
-                                },
-                                { label: `playlist-song-ids:${playlistId}`, signal },
-                            );
-                        },
-                        queryKey,
-                    });
+                        // Adaptive-paged instead of one unbounded request - some
+                        // server types don't honor limit/startIndex on this
+                        // endpoint and always return every id in one response; if
+                        // a page comes back larger than requested, treat it as
+                        // the complete list and stop instead of looping on a
+                        // startIndex that never advances.
+                        const playlistSongIds = await queryClient.fetchQuery({
+                            queryFn: ({ signal }) => {
+                                let paginationUnsupported = false;
+                                return collectAdaptivePaged<string>(
+                                    async (startIndex, limit) => {
+                                        if (paginationUnsupported) return [];
+                                        const page = await api.controller.getPlaylistSongIds({
+                                            apiClientProps: {
+                                                serverId,
+                                                signal,
+                                            },
+                                            query: {
+                                                id: playlistId,
+                                                limit,
+                                                startIndex,
+                                            },
+                                        });
+                                        const items = page?.items ?? [];
+                                        if (items.length > limit) paginationUnsupported = true;
+                                        return items;
+                                    },
+                                    { label: `playlist-song-ids:${playlistId}`, signal },
+                                );
+                            },
+                            queryKey,
+                        });
 
-                    const uniqueSongIds: string[] = [];
+                        const uniqueSongIds: string[] = [];
 
-                    for (const songId of allSongIds) {
-                        if (!playlistSongIds?.includes(songId)) {
-                            uniqueSongIds.push(songId);
+                        for (const songId of allSongIds) {
+                            if (!playlistSongIds?.includes(songId)) {
+                                uniqueSongIds.push(songId);
+                            }
                         }
+
+                        songsToAdd = uniqueSongIds;
                     }
 
-                    songsToAdd = uniqueSongIds;
-                }
+                    if (songsToAdd.length === 0) {
+                        continue;
+                    }
 
-                if (songsToAdd.length === 0) {
-                    continue;
-                }
-
-                totalTracksAdded += songsToAdd.length;
-
-                addToPlaylistMutation.mutate(
-                    {
+                    await addToPlaylistMutation.mutateAsync({
                         apiClientProps: { serverId },
                         body: { songId: songsToAdd },
                         query: { id: playlistId },
-                    },
-                    {
-                        onError: (err) => {
-                            toast.error({
-                                message: `[${
-                                    playlistSelect.find((playlist) => playlist.value === playlistId)
-                                        ?.label
-                                }] ${err.message}`,
-                                title: t('error.genericError'),
-                            });
-                        },
-                    },
-                );
+                    });
+                    totalTracksAdded += songsToAdd.length;
+                    playlistsAdded += 1;
+                } catch (error) {
+                    failedIds.push(playlistId);
+                    const name = newNames.get(playlistId) ?? playlistMap.get(playlistId);
+                    toast.error({
+                        message: `[${name}] ${(error as Error).message}`,
+                        title: t('error.genericError'),
+                    });
+                }
             }
 
             setIsLoading(false);
 
+            const failed = failedIds.length > 0 || failedNewPlaylists.length > 0;
+
+            if (failed) {
+                // Keep only what failed selected, so a retry cannot duplicate the rest.
+                form.setFieldValue('selectedPlaylistIds', failedIds);
+                form.setFieldValue('newPlaylists', failedNewPlaylists);
+            }
+
             if (totalTracksAdded === 0) {
-                toast.info({
-                    message: t('form.addToPlaylist.noneAdded', {
-                        playlist: t('entity.playlistWithCount', {
-                            count: playlistIds.length,
+                if (!failed) {
+                    toast.info({
+                        message: t('form.addToPlaylist.noneAdded', {
+                            playlist: t('entity.playlistWithCount', {
+                                count: playlistIds.length,
+                            }),
                         }),
-                    }),
-                });
+                    });
+                }
                 return;
             }
 
             toast.success({
                 message: t('form.addToPlaylist.success', {
                     message: totalTracksAdded,
-                    numOfPlaylists: playlistIds.length,
+                    numOfPlaylists: playlistsAdded,
                 }),
             });
-            closeModal(id);
+            if (!failed) closeModal(id);
         } catch (error) {
             setIsLoading(false);
             toast.error({
@@ -475,6 +492,7 @@ export const AddToPlaylistContextModal = ({
                         placeholder={t('form.addToPlaylist.searchOrCreate')}
                         value={search}
                     />
+                    {playlistList.isLoading && <Spinner container />}
                     <ScrollArea style={{ maxHeight: '18rem' }}>
                         <Table styles={{ td: { padding: 'var(--theme-spacing-sm)' } }}>
                             <Table.Tbody>

@@ -20,7 +20,6 @@ import { ItemListItem } from '/@/renderer/components/item-list/types';
 import { useAlbumDetailSuspenseQuery } from '/@/renderer/features/albums/queries/albums-queries';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { PlayButtonGroup } from '/@/renderer/features/shared/components/play-button-group';
-import { RouteSkeleton } from '/@/renderer/features/shared/components/route-skeleton';
 import { useFastAverageColor } from '/@/renderer/hooks';
 import { useDragDrop } from '/@/renderer/hooks/use-drag-drop';
 import { useSetGlobalExpanded } from '/@/renderer/store';
@@ -251,10 +250,9 @@ const ExpandedAlbumListItemContent = ({ albumData }: ExpandedAlbumListItemConten
         [albumData.songs, player],
     );
 
-    if (color.isLoading) {
-        return <RouteSkeleton />;
-    }
-
+    // Without a colour yet the panel sits on the theme surface, where the
+    // hook's dark default would give white text in light themes.
+    const isDark = Boolean(color.background) && color.isDark;
     const songs = albumData.songs ?? null;
 
     return (
@@ -270,7 +268,7 @@ const ExpandedAlbumListItemContent = ({ albumData }: ExpandedAlbumListItemConten
                     <div className={styles.header}>
                         <div className={styles.headerTitle}>
                             <TextTitle
-                                className={clsx(styles.itemTitle, { [styles.dark]: color.isDark })}
+                                className={clsx(styles.itemTitle, { [styles.dark]: isDark })}
                                 fw={700}
                                 order={4}
                             >
@@ -279,14 +277,14 @@ const ExpandedAlbumListItemContent = ({ albumData }: ExpandedAlbumListItemConten
                             <CloseExpandedButton />
                         </div>
                         <Group
-                            className={clsx(styles.itemSubtitle, { [styles.dark]: color.isDark })}
+                            className={clsx(styles.itemSubtitle, { [styles.dark]: isDark })}
                             gap="xs"
                         >
                             {albumData.albumArtists?.map((artist, index) => (
                                 <Fragment key={artist.id}>
                                     <Text
                                         className={clsx(styles.itemSubtitle, {
-                                            [styles.dark]: color.isDark,
+                                            [styles.dark]: isDark,
                                         })}
                                     >
                                         {artist.name}
@@ -299,7 +297,7 @@ const ExpandedAlbumListItemContent = ({ albumData }: ExpandedAlbumListItemConten
                         </Group>
                     </div>
                     <AlbumTracksTable
-                        isDark={color.isDark}
+                        isDark={isDark}
                         serverId={albumData._serverId}
                         songs={songs ?? undefined}
                     />

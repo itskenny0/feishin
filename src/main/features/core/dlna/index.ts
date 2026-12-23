@@ -82,11 +82,16 @@ let positionOffsetSeconds = 0;
 // queued URI instead of the one just loaded. The app re-arms the queued next about a second
 // after issuing a load, which on that receiver lands on top of Play. Next-URI changes wait
 // until no Play is in flight and the last Play is at least a second old.
-let playInFlight = false; // a load (SetAVTransportURI through Play) or a Play is in progress
+let playsInFlight = 0; // loads (SetAVTransportURI through Play) and Plays in progress
+// Bumped by every load and by a disconnect. A load takes seconds, so after each wait it checks
+// that it is still the latest one and otherwise leaves the speaker alone.
+let loadGeneration = 0;
+// The latest load that muted the speaker to hide its start position; that load unmutes it.
+let mutedByLoad = -1;
 let nextUriInFlight = false; // a SetNext/ClearNext call is in progress
 const NEXT_URI_SETTLE_MS = 1000;
 async function settleBeforeNextUriChange(): Promise<void> {
-    while (playInFlight) await new Promise((r) => setTimeout(r, 100));
+    while (playsInFlight > 0) await new Promise((r) => setTimeout(r, 100));
     const wait =
         NEXT_URI_SETTLE_MS - (Date.now() - Math.max(lastPlayCommandAt, lastAutoAdvancedAt));
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -593,6 +598,7 @@ function fetchXml(url: string): Promise<string> {
 
 // `stopPlayback: false` is the passive variant: the speaker keeps playing.
 async function forgetDevice(stopPlayback: boolean): Promise<void> {
+    loadGeneration += 1;
     stopPositionPolling();
     hasStartedPlaying = false;
     lastCommandedUri = '';
@@ -1778,7 +1784,19 @@ ipcMain.on(
     ) => {
         if (!connectedDevice) return;
         const device = connectedDevice;
-        playInFlight = true;
+        // Captured, because a disconnect replaces the list while the members are still muted.
+        const members = groupMembers;
+        let generation = 0;
+        const superseded = () => generation !== loadGeneration;
+        const setMuted = async (muted: boolean) => {
+            await setMute(device, muted).catch(() => {});
+            await Promise.all(members.map((m) => setMute(m, muted).catch(() => {})));
+        };
+        // Does nothing once a newer load has muted the speaker for its own seek.
+        const restoreMute = async () => {
+            if (mutedByLoad === generation) await setMuted(!!data.isMuted);
+        };
+        playsInFlight += 1;
         try {
             hasStartedPlaying = false;
             lastKnownPosition = 0;
@@ -1807,6 +1825,9 @@ ipcMain.on(
                 }
                 return;
             }
+            // Only a real load supersedes the previous one: the same URI sent again above must
+            // not cancel the load that is about to play it.
+            generation = ++loadGeneration;
             trackLoadedAt = Date.now();
             lastPlayUrlSentAt = Date.now();
             lastLoadedFromUri = lastCommandedUri;
@@ -1819,91 +1840,50 @@ ipcMain.on(
             const metadata = { ...data.metadata, albumArtUrl: lanArtUrl };
             const shouldMuteTrick = data.seekTo !== undefined && data.seekTo > 0;
             if (shouldMuteTrick) {
-                try {
-                    await setMute(device, true);
-                    await Promise.all(groupMembers.map((m) => setMute(m, true).catch(() => {})));
-                } catch {
-                    // Pass
-                }
-                if (lastLoadedFromUri) {
+                mutedByLoad = generation;
+                await setMuted(true);
+                if (lastLoadedFromUri && !superseded()) {
                     lastStopCommandAt = Date.now();
                     await stop(device).catch(() => {});
                 }
             }
+            if (superseded()) return await restoreMute();
             await setAVTransportURI(device, lanUrl, metadata);
             await new Promise((r) => setTimeout(r, 1000));
-            if (data.metadata.autoPlay !== false) {
-                await waitForNextUriIdle();
-                lastPlayCommandAt = Date.now();
-                await play(device).catch((err) => dlnaLog('Initial play failed', err));
-                dlnaLog(`Playing: ${data.metadata.title}`);
-                if (shouldMuteTrick) {
-                    await waitForTransportState(device, ['PLAYING'], 4000);
-                    await new Promise((r) => setTimeout(r, 1200));
-                    let targetSeek = data.seekTo!;
-                    const proxyState = getActiveProxyState(lanUrl);
-                    if (proxyState) {
-                        targetSeek = targetSeek / proxyState.speed;
+            const autoPlay = data.metadata.autoPlay !== false;
+            if (!autoPlay) dlnaLog(`Queued (Paused): ${data.metadata.title}`);
+            if (!autoPlay && !shouldMuteTrick) return;
+            await waitForNextUriIdle();
+            if (superseded()) return await restoreMute();
+            lastPlayCommandAt = Date.now();
+            await play(device).catch((err) => dlnaLog('Initial play failed', err));
+            if (autoPlay) dlnaLog(`Playing: ${data.metadata.title}`);
+            if (!shouldMuteTrick) return;
+            await waitForTransportState(device, ['PLAYING'], 4000);
+            if (superseded()) return await restoreMute();
+            await new Promise((r) => setTimeout(r, 1200));
+            const proxyState = getActiveProxyState(lanUrl);
+            const targetSeek = proxyState ? data.seekTo! / proxyState.speed : data.seekTo!;
+            for (let i = 0; i < 3 && !superseded(); i++) {
+                try {
+                    await seek(device, targetSeek);
+                    break;
+                } catch (err: any) {
+                    if (err?.message?.includes('701') || err?.message?.includes('500')) {
+                        dlnaLog(`Seek failed (701), retrying... (${i + 1}/3)`);
+                        await new Promise((r) => setTimeout(r, 1000));
+                    } else {
+                        break;
                     }
-                    for (let i = 0; i < 3; i++) {
-                        try {
-                            await seek(device, targetSeek);
-                            break;
-                        } catch (err: any) {
-                            if (err?.message?.includes('701') || err?.message?.includes('500')) {
-                                dlnaLog(`Seek failed (701), retrying... (${i + 1}/3)`);
-                                await new Promise((r) => setTimeout(r, 1000));
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    await setMute(device, !!data.isMuted).catch(() => {});
-                    await Promise.all(
-                        groupMembers.map((m) => setMute(m, !!data.isMuted).catch(() => {})),
-                    );
-                }
-            } else {
-                dlnaLog(`Queued (Paused): ${data.metadata.title}`);
-                if (shouldMuteTrick) {
-                    await waitForNextUriIdle();
-                    lastPlayCommandAt = Date.now();
-                    await play(device).catch(() => {});
-                    await waitForTransportState(device, ['PLAYING'], 4000);
-                    await new Promise((r) => setTimeout(r, 1200));
-                    let targetSeek = data.seekTo!;
-                    const proxyState = getActiveProxyState(lanUrl);
-                    if (proxyState) targetSeek = targetSeek / proxyState.speed;
-                    for (let i = 0; i < 3; i++) {
-                        try {
-                            await seek(device, targetSeek);
-                            break;
-                        } catch (err: any) {
-                            if (err?.message?.includes('701') || err?.message?.includes('500')) {
-                                dlnaLog(`Seek failed (701), retrying... (${i + 1}/3)`);
-                                await new Promise((r) => setTimeout(r, 1000));
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    await pause(device).catch(() => {});
-                    await setMute(device, !!data.isMuted).catch(() => {});
-                    await Promise.all(
-                        groupMembers.map((m) => setMute(m, !!data.isMuted).catch(() => {})),
-                    );
                 }
             }
+            if (!autoPlay && !superseded()) await pause(device).catch(() => {});
+            await restoreMute();
         } catch (err) {
             dlnaLog(`Failed to load ${data.metadata.title}`, err);
-            if (data.seekTo !== undefined) {
-                await setMute(device, !!data.isMuted).catch(() => {});
-                await Promise.all(
-                    groupMembers.map((m) => setMute(m, !!data.isMuted).catch(() => {})),
-                );
-            }
+            await restoreMute();
         } finally {
-            playInFlight = false;
+            playsInFlight -= 1;
         }
     },
 );
@@ -1952,11 +1932,11 @@ ipcMain.on('dlna-play', async () => {
         lastPauseCommandAt = 0;
         lastKnownTransportState = 'PLAYING';
         await waitForNextUriIdle();
-        playInFlight = true;
+        playsInFlight += 1;
         try {
             await play(connectedDevice);
         } finally {
-            playInFlight = false;
+            playsInFlight -= 1;
         }
     } catch (err) {
         dlnaLog('Failed to resume playback', err);

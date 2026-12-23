@@ -17,7 +17,10 @@ import { useItemListColumnReorder } from '/@/renderer/components/item-list/helpe
 import { useItemListColumnResize } from '/@/renderer/components/item-list/helpers/use-item-list-column-resize';
 import { SONG_TABLE_COLUMNS } from '/@/renderer/components/item-list/item-table-list/default-columns';
 import { ItemTableList } from '/@/renderer/components/item-list/item-table-list/item-table-list';
-import { ItemTableListColumn } from '/@/renderer/components/item-list/item-table-list/item-table-list-column';
+import {
+    isAlbumGroupingActive,
+    ItemTableListColumn,
+} from '/@/renderer/components/item-list/item-table-list/item-table-list-column';
 import { ItemControls } from '/@/renderer/components/item-list/types';
 import { AlbumInfiniteCarousel } from '/@/renderer/features/albums/components/album-infinite-carousel';
 import { useAlbumDetailSuspenseQuery } from '/@/renderer/features/albums/queries/albums-queries';
@@ -114,7 +117,7 @@ const RELEASE_COUNTRY_TAG = 'releasecountry';
 const RELEASE_STATUS_TAG = 'releasestatus';
 
 // Spotify-style detail tracklist density. Scoped to detail routes only —
-// the shared TableItemSize.DEFAULT (64px) drives every other list.
+// the shared TableItemSize.DEFAULT (66px) drives every other list.
 const DETAIL_TRACKLIST_ROW_HEIGHT = 56;
 
 const AlbumMetadataTags = ({ album }: AlbumMetadataTagsProps) => {
@@ -885,16 +888,20 @@ const AlbumDetailSongsTable = ({ songs }: AlbumDetailSongsTableProps) => {
                 enableStickyGroupRows
                 enableStickyHeader
                 enableVerticalBorders={tableConfig.enableVerticalBorders}
+                enableWindowToPageScroll
                 groups={groups}
                 itemType={LibraryItem.SONG}
                 onColumnReordered={handleColumnReordered}
                 onColumnResized={handleColumnResized}
                 overrideControls={overrideControls}
-                // Spotify-style 56px detail tracklist density (scoped to
-                // detail routes; the global TableItemSize.DEFAULT stays
-                // 64px). On mobile ItemTableList forces 64px tap targets
-                // via useMobileTrackRows regardless of this prop.
-                rowHeight={DETAIL_TRACKLIST_ROW_HEIGHT}
+                // Spotify-style 56px density for the default size only: compact
+                // and large keep their own height, and album grouping sizes
+                // its rows from the table size. Mobile forces 64px anyway.
+                rowHeight={
+                    tableConfig.size === 'default' && !isAlbumGroupingActive(columns)
+                        ? DETAIL_TRACKLIST_ROW_HEIGHT
+                        : undefined
+                }
                 size={tableConfig.size}
             />
         </Stack>

@@ -27,6 +27,9 @@
     overflow-x: auto;
     overflow-y: hidden;
     scroll-snap-type: x proximity;
+
+    /* Without it the snap position eats the gutter and cards touch the edge. */
+    scroll-padding-inline: 1rem;
     scrollbar-width: none;
 
     /* Momentum scroll on iOS without a visible scrollbar elsewhere. */
@@ -37,12 +40,20 @@
     display: none;
 }
 
+/* A plain mouse has no other visible way to reach the cards off the right edge. */
+@media (hover: hover) and (pointer: fine) {
+    .scroller {
+        scrollbar-width: thin;
+    }
+}
+
 @media (width >= 600px) {
     .scroller {
         padding-right: 1.5rem;
         padding-left: 1.5rem;
         margin-right: -1.5rem;
         margin-left: -1.5rem;
+        scroll-padding-inline: 1.5rem;
     }
 }
 
@@ -52,6 +63,7 @@
         padding-left: 2rem;
         margin-right: -2rem;
         margin-left: -2rem;
+        scroll-padding-inline: 2rem;
     }
 }
 

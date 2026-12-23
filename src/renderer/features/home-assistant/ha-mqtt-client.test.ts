@@ -20,8 +20,11 @@ vi.mock('mqtt', () => ({ default: { connect: vi.fn(() => client) } }));
 
 // Keep the peer-client import light: only the helpers ha-mqtt-client uses.
 vi.mock('/@/renderer/features/peer-sync/controller/peer-client', () => ({
+    attachReconnectBackoff: () => () => {},
     buildNativeTcpStreamBuilder: vi.fn(async () => null),
+    getTimerVariant: () => 'auto',
     normalizeBrokerUrl: (u: string) => u,
+    RECONNECT_PERIOD_MS: 4_000,
     resolveEffectiveTransport: () => 'ws',
 }));
 
@@ -91,6 +94,21 @@ describe('ha-mqtt-client', () => {
         handlers.connect?.();
         handlers.message?.('feishin/ha/feishin_p1/cmd/next', Buffer.from('PRESS'));
         expect(applyHaCommand).toHaveBeenCalledWith('next', 'PRESS');
+    });
+
+    it('a restart keeps the device in Home Assistant unless its broker changed', () => {
+        const cleared = () =>
+            client.publish.mock.calls.filter(
+                (c) => String(c[0]).startsWith('homeassistant/') && c[1] === '',
+            ).length;
+        startHaClient(args);
+        handlers.connect?.();
+        startHaClient({ ...args, deviceName: 'Kitchen' });
+        expect(client.end).toHaveBeenCalledTimes(1);
+        expect(cleared()).toBe(0);
+
+        startHaClient({ ...args, brokerUrl: 'ws://other:8083' });
+        expect(cleared()).toBeGreaterThan(0);
     });
 
     it('stop clears discovery, goes offline, and ends the client', () => {

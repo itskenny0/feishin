@@ -31,6 +31,9 @@ const manualChunks = (id: string): string | undefined => {
     ) {
         return 'vendor-react';
     }
+    // Own chunks so the date pickers load only with the screens that use them.
+    if (id.includes('/dayjs/')) return 'vendor-dayjs';
+    if (id.includes('/@mantine/dates/')) return 'vendor-mantine-dates';
     if (id.includes('/@mantine/')) return 'vendor-mantine';
     if (id.includes('/@tanstack/')) return 'vendor-tanstack';
     if (id.includes('/i18next') || id.includes('/react-i18next/')) return 'vendor-i18n';
@@ -148,7 +151,10 @@ export default defineConfig({
                 enabled: false,
             },
             filename: 'assets/sw.js',
-            injectRegister: 'inline',
+            // No worker, only the manifest: one under /assets/ can never control the page
+            // at /, so it just downloaded and cached every file after each release. The
+            // app removes it from existing installs (remove-legacy-service-worker.ts).
+            injectRegister: false,
             manifest: {
                 background_color: '#FFDCB5',
                 display: 'standalone',
@@ -204,13 +210,7 @@ export default defineConfig({
             outDir: path.resolve(__dirname, './out/web/'),
             registerType: 'autoUpdate',
             scope: '/assets/',
-            workbox: {
-                cleanupOutdatedCaches: true,
-                clientsClaim: true,
-                globIgnores: ['**/kuromoji/**'],
-                maximumFileSizeToCacheInBytes: 1000000 * 10, // 10 MB
-                skipWaiting: true,
-            },
+            selfDestroying: true,
         }),
     ],
     resolve: {
@@ -218,7 +218,7 @@ export default defineConfig({
             '/@/i18n': path.resolve(__dirname, './src/i18n'),
             '/@/lyrics-conversion-api': path.resolve(
                 __dirname,
-                './src/main/features/core/lyrics/furigana.ts',
+                './src/renderer/features/lyrics/api/web-lyrics-conversion-api.ts',
             ),
             '/@/remote': path.resolve(__dirname, './src/remote'),
             '/@/renderer': path.resolve(__dirname, './src/renderer'),

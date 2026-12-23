@@ -3,7 +3,7 @@ import type { CachedAlbum } from '../types';
 import type { SweepContext } from './sweep';
 
 import { toCachedAlbumRow } from '../row-mappers';
-import { runSweep } from './sweep';
+import { ALL_MUSIC_FOLDERS, runSweep } from './sweep';
 
 import { controller } from '/@/renderer/api/controller';
 import { AlbumListSort, ServerListItem, SortOrder } from '/@/shared/types/domain-types';
@@ -14,13 +14,14 @@ const DELTA_SAFETY_MS = 60_000;
 // JF_FIELDS.ALBUM_LIST via _custom). Drops the fields nothing in the
 // cache/search/filter/sort/index path reads — People, Tags, Studios, Path,
 // ProviderIds (People + Path are the heaviest) — and keeps the load-bearing
-// ones: SortName (name sort + Dexie index), ChildCount (songCount sort), and
-// BOTH Genres + GenreItems. `Genres` looks redundant (genres[] is built from
+// ones: SortName (name sort + Dexie index), ChildCount (songCount sort),
+// DateCreated (the delta cutoff and the "recently added" sort), and BOTH
+// Genres + GenreItems. `Genres` looks redundant (genres[] is built from
 // GenreItems) BUT Jellyfin only returns GenreItems when Genres is co-requested
 // — verified on-device: `GenreItems` alone → 0/60 albums carry genres, dropping
 // the genre filter entirely. So Genres must stay. Detail/home/queue fetches keep
 // the full fields (they don't set _custom.Fields).
-const LEAN_ALBUM_SWEEP_FIELDS = ['ChildCount', 'Genres', 'GenreItems', 'SortName'];
+const LEAN_ALBUM_SWEEP_FIELDS = ['ChildCount', 'DateCreated', 'Genres', 'GenreItems', 'SortName'];
 
 const fetchAlbumsPage =
     (server: ServerListItem, deltaMode: boolean) =>
@@ -40,6 +41,7 @@ const fetchAlbumsPage =
                     Fields: LEAN_ALBUM_SWEEP_FIELDS,
                 },
                 limit,
+                musicFolderId: ALL_MUSIC_FOLDERS,
                 sortBy: deltaMode ? AlbumListSort.RECENTLY_ADDED : AlbumListSort.NAME,
                 sortOrder: deltaMode ? SortOrder.DESC : SortOrder.ASC,
                 startIndex,
@@ -68,7 +70,10 @@ const albumCreatedAtMs = (album: CachedAlbum): number | undefined => {
     return Number.isFinite(ms) ? ms : undefined;
 };
 
-export const runAlbumsSweep = async (ctx: SweepContext, server: ServerListItem): Promise<void> => {
+export const runAlbumsSweep = async (
+    ctx: SweepContext,
+    server: ServerListItem,
+): Promise<boolean> => {
     const meta = await ctx.db.syncMeta.get('albums');
     const deltaCutoffMs =
         meta?.lastFullSyncAt && meta.hydrationState === 'full'
@@ -84,6 +89,7 @@ export const runAlbumsSweep = async (ctx: SweepContext, server: ServerListItem):
         deltaCutoffMs,
         fetchPage: fetchAlbumsPage(server, deltaCutoffMs !== undefined),
         itemDateMs: albumCreatedAtMs,
+        reconcile: { id: (row) => row.Id },
         writePage: writeAlbumsPage,
     });
 };

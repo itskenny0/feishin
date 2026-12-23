@@ -7,7 +7,7 @@
 // large virtualized list. Combined with the connectivity signal so rows are
 // only dimmed while offline (everything is playable online).
 
-import { useCacheStore } from './store';
+import { useIsSongOfflineAvailable } from './use-offline-availability';
 
 import { useIsOnline } from '/@/renderer/lib/network-status';
 import { LibraryItem } from '/@/shared/types/domain-types';
@@ -39,9 +39,7 @@ export const useOfflineRowDimmed = (item: unknown): boolean => {
         !!row &&
         (row._itemType === undefined ? !!serverId && !!songId : SONG_ITEM_TYPES.has(row._itemType));
 
-    const available = useCacheStore((s) =>
-        serverId && songId ? s.offlineAvailability.songKeys.has(`${serverId}:${songId}`) : false,
-    );
+    const available = useIsSongOfflineAvailable(serverId, songId);
 
     if (online || !isSong || !serverId || !songId) return false;
     return !available;

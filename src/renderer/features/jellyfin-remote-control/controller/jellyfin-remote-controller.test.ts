@@ -95,36 +95,6 @@ describe('JellyfinRemoteController — keepalive contract', () => {
         ctl.stop();
     });
 
-    it('sends SessionsStart on socket open when subscribeToSessions is set', async () => {
-        const ctl = await startCtl({ subscribeToSessions: true });
-        const sock = FakeSocket.instances[0];
-        sock.onopen?.();
-
-        const startMsg = sock.sent
-            .map((m) => JSON.parse(m))
-            .find((m) => m.MessageType === 'SessionsStart');
-        expect(startMsg).toBeDefined();
-        // "<initialDelayMs>,<periodMs>" CSV — periodMs > 0 so the server
-        // pushes deltas instead of only fast-forwarding the initial snapshot.
-        expect(typeof startMsg.Data).toBe('string');
-        expect(startMsg.Data.split(',').length).toBe(2);
-        ctl.stop();
-    });
-
-    it('routes Sessions snapshots through the supplied callback', async () => {
-        const onSessionsPayload = vi.fn();
-        const ctl = await startCtl({ onSessionsPayload, subscribeToSessions: true });
-        const sock = FakeSocket.instances[0];
-        sock.onopen?.();
-
-        const sessionPayload = [{ DeviceId: 'd', Id: 's' }];
-        sock.receive({ Data: sessionPayload, MessageType: 'Sessions' });
-
-        expect(onSessionsPayload).toHaveBeenCalledOnce();
-        expect(onSessionsPayload).toHaveBeenCalledWith(sessionPayload);
-        ctl.stop();
-    });
-
     it('ignores server-originated KeepAlive (no double-ACK loop)', async () => {
         const ctl = await startCtl();
         const sock = FakeSocket.instances[0];
@@ -190,6 +160,89 @@ describe('JellyfinRemoteController — keepalive contract', () => {
         expect(FakeSocket.instances.length).toBe(3);
         ctl.stop();
     });
+
+    it('keeps retrying after a long outage and reconnects quickly when the network returns', async () => {
+        const ctl = await startCtl();
+        const failNext = () =>
+            FakeSocket.instances.at(-1)?.onclose?.({ code: 1006, wasClean: false });
+        for (let i = 0; i < 30; i += 1) {
+            failNext();
+            await vi.advanceTimersByTimeAsync(30_000);
+        }
+        expect(FakeSocket.instances.length).toBe(31);
+
+        // Past the fast ladder: one attempt per 5 minutes, but never none.
+        failNext();
+        await vi.advanceTimersByTimeAsync(299_000);
+        expect(FakeSocket.instances.length).toBe(31);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(FakeSocket.instances.length).toBe(32);
+
+        failNext();
+        window.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(FakeSocket.instances.length).toBe(33);
+
+        ctl.stop();
+        window.dispatchEvent(new Event('online'));
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(FakeSocket.instances.length).toBe(33);
+    });
+
+    it('registers capabilities again after an open socket dropped (server restart)', async () => {
+        const ctl = await startCtl();
+        FakeSocket.instances[0].onopen?.();
+        expect(fetch).toHaveBeenCalledTimes(1);
+        FakeSocket.instances[0].onclose?.({ code: 1006, wasClean: false });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        ctl.stop();
+    });
+
+    it('applies Play messages in order even when an earlier one fetches slower', async () => {
+        const fetched: string[] = [];
+        const ctl = await startCtl({
+            dispatcherDeps: {
+                defaultVolumeStep: 5,
+                fetchSongsByIds: async ([id]) => {
+                    await new Promise((resolve) => setTimeout(resolve, id === 'slow' ? 500 : 0));
+                    fetched.push(id);
+                    return [];
+                },
+                playerActions: {} as never,
+            },
+        });
+        const play = (id: string, PlayCommand: string) =>
+            FakeSocket.instances[0].receive({
+                Data: { ItemIds: [id], PlayCommand },
+                MessageType: 'Play',
+            });
+        play('slow', 'PlayNow');
+        play('fast', 'PlayLast');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fetched).toEqual(['slow', 'fast']);
+        ctl.stop();
+    });
+
+    it('drops Play messages still waiting when the controller stops', async () => {
+        const fetchSongsByIds = vi.fn(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            return [];
+        });
+        const ctl = await startCtl({
+            dispatcherDeps: { defaultVolumeStep: 5, fetchSongsByIds, playerActions: {} as never },
+        });
+        for (const PlayCommand of ['PlayNow', 'PlayLast']) {
+            FakeSocket.instances[0].receive({
+                Data: { ItemIds: ['a'], PlayCommand },
+                MessageType: 'Play',
+            });
+        }
+        await vi.advanceTimersByTimeAsync(100);
+        ctl.stop();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(fetchSongsByIds).toHaveBeenCalledOnce();
+    });
 });
 
 /**
@@ -198,8 +251,8 @@ describe('JellyfinRemoteController — keepalive contract', () => {
  * E2 — the PlayNow fast-path (queue already matches) issued the resume seek
  *      synchronously in the same tick as mediaPlayByIndex, before the new
  *      track's media element mounted, so the requested StartPositionTicks was
- *      lost. The fix mirrors the fresh-queue path and defers the seek into
- *      requestAnimationFrame.
+ *      lost. The fix mirrors the fresh-queue path and defers the seek with a
+ *      timer, which unlike requestAnimationFrame also runs in a hidden page.
  * E4 — Playstate / GeneralCommand / Play frames dereferenced msg.Data without
  *      guarding undefined/null, throwing a swallowed TypeError on a malformed
  *      frame instead of ignoring it like any other unknown shape.
@@ -280,16 +333,10 @@ describe('dispatchJellyfinMessage — E2 fast-path seek deferral + E4 Data guard
         };
     };
 
-    it('E2: PlayNow fast-path jumps synchronously but defers the resume seek to a rAF tick', async () => {
-        // Mock rAF so we control exactly when the deferred seek runs.
-        const rafCbs: FrameRequestCallback[] = [];
-        vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-            rafCbs.push(cb);
-            return rafCbs.length;
-        });
-
+    it('E2: PlayNow fast-path jumps synchronously but defers the resume seek to a timer', async () => {
         const dispatch = await importDispatcher();
         const { deps, mediaSeekToTimestamp } = mkDeps();
+        vi.useFakeTimers();
 
         // ItemIds match the current queue exactly; StartIndex points at a
         // different track; StartPositionTicks > 0 (resume mid-track).
@@ -312,17 +359,14 @@ describe('dispatchJellyfinMessage — E2 fast-path seek deferral + E4 Data guard
 
         // The seek MUST be deferred — nothing yet.
         expect(mediaSeekToTimestamp).not.toHaveBeenCalled();
-        expect(rafCbs.length).toBe(1);
 
-        // Run the rAF callback; only now does the seek land, in SECONDS.
-        rafCbs.forEach((cb) => cb(0));
+        // Only the timer lands the seek, in SECONDS.
+        vi.runAllTimers();
         expect(mediaSeekToTimestamp).toHaveBeenCalledTimes(1);
         expect(mediaSeekToTimestamp).toHaveBeenCalledWith(90);
-
-        vi.unstubAllGlobals();
     });
 
-    it('E2: fresh-queue path also defers its seek to a rAF tick (symmetry)', async () => {
+    it('E2: fresh-queue path also defers its seek to a timer (symmetry)', async () => {
         // Re-mock player.store so the queue does NOT match -> fresh-queue path.
         vi.doMock('/@/renderer/store/player.store', () => ({
             isShuffleEnabled: () => false,
@@ -340,18 +384,13 @@ describe('dispatchJellyfinMessage — E2 fast-path seek deferral + E4 Data guard
 
         const dispatch = await importDispatcher();
         const { deps, mediaSeekToTimestamp } = mkDeps();
+        vi.useFakeTimers();
         // Return 3 songs so startIndex=2 is in range.
         (deps.fetchSongsByIds as ReturnType<typeof vi.fn>).mockResolvedValue([
             { id: 'a' },
             { id: 'b' },
             { id: 'c' },
         ]);
-
-        const rafCbs: FrameRequestCallback[] = [];
-        vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-            rafCbs.push(cb);
-            return rafCbs.length;
-        });
 
         await dispatch(
             {
@@ -367,11 +406,8 @@ describe('dispatchJellyfinMessage — E2 fast-path seek deferral + E4 Data guard
         );
 
         expect(mediaSeekToTimestamp).not.toHaveBeenCalled();
-        expect(rafCbs.length).toBe(1);
-        rafCbs.forEach((cb) => cb(0));
+        vi.runAllTimers();
         expect(mediaSeekToTimestamp).toHaveBeenCalledWith(30);
-
-        vi.unstubAllGlobals();
     });
 
     it('E4: a Playstate frame with no Data is ignored without throwing or dispatching', async () => {

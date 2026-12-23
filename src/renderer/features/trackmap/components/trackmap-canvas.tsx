@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 
 import styles from './trackmap-canvas.module.css';
 
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { useTrackmap } from '/@/renderer/features/trackmap/hooks/use-trackmap';
 import { usePlayerSong, usePlayerStatus } from '/@/renderer/store/player.store';
 import {
@@ -143,12 +144,19 @@ interface TrackmapCanvasProps {
      * tracks a progress strip that fills from the very left edge.
      */
     sliderInsetPx?: number;
+    /** Stop drawing while something covers the canvas; the last frame stays. */
+    suspended?: boolean;
 }
 
 export const TrackmapCanvas = ({
     sliderInsetPx = DEFAULT_SLIDER_INSET_CSS_PX,
+    suspended = false,
 }: TrackmapCanvasProps = {}) => {
-    const currentSong = usePlayerSong();
+    const localSong = usePlayerSong();
+    // In Connect mode the seek slider shows the remote device's song, which the
+    // local queue and timestamp know nothing about: draw nothing.
+    const isRemote = useRemoteTargetStore((s) => s.targetDeviceId !== null);
+    const currentSong = isRemote ? undefined : localSong;
     const playerStatus = usePlayerStatus();
     const style = useTrackmapStyle();
     const height = useTrackmapHeight();
@@ -160,8 +168,6 @@ export const TrackmapCanvas = ({
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const heightRef = useRef(height);
     const glowRef = useRef(glow);
-    const dataRef = useRef(data);
-    const styleRef = useRef(style);
     const advancedRef = useRef<TrackmapAdvancedSettings>(advanced);
     const sliderInsetPxRef = useRef<number>(sliderInsetPx);
     const songDurationMsRef = useRef<number>(0);
@@ -178,8 +184,6 @@ export const TrackmapCanvas = ({
 
     heightRef.current = height;
     glowRef.current = glow;
-    dataRef.current = data;
-    styleRef.current = style;
     advancedRef.current = advanced;
     sliderInsetPxRef.current = sliderInsetPx;
     songDurationMsRef.current = currentSong?.duration ?? 0;
@@ -303,7 +307,14 @@ export const TrackmapCanvas = ({
         if (!canvas || !container) return;
 
         const ctx2d = canvas.getContext('2d');
-        if (!ctx2d) return;
+        if (!ctx2d || suspended) return;
+
+        // Nothing to draw (no analysis, or another style): clear once and run no
+        // frame loop. `data` and `style` are dependencies, so it starts later.
+        if (style !== 'glow' || !data?.bins || data.bins.length < 2) {
+            ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+            return;
+        }
 
         const reducedMotion =
             typeof window !== 'undefined' &&
@@ -386,17 +397,6 @@ export const TrackmapCanvas = ({
             const h = canvas.height;
             ctx2d.clearRect(0, 0, w, h);
 
-            const trackmap = dataRef.current;
-            if (
-                !trackmap ||
-                styleRef.current !== 'glow' ||
-                !trackmap.bins ||
-                trackmap.bins.length < 2
-            ) {
-                if (isAnimating && isVisibleRef.current) rafId = requestAnimationFrame(draw);
-                return;
-            }
-
             const adv = advancedRef.current;
             const accent = getAccent(performance.now());
             // Warm anchor — user override has priority; empty string falls
@@ -431,11 +431,11 @@ export const TrackmapCanvas = ({
             // envelope alike just hit the lid instead of overflowing.
             const halfH = Math.min(yCenter, baseHalfH * breath);
 
-            const bins = trackmap.bins;
+            const bins = data.bins;
             const binCount = bins.length;
 
             // The 256 intensity bins are computed over the DECODED audio's
-            // duration (trackmap.durationMs), which often includes trailing
+            // duration (data.durationMs), which often includes trailing
             // silence from the 64 kbps MP3 transcode used for analysis. The
             // canvas X axis represents the song's METADATA duration (what
             // the seek slider reports as max). Without scaling, bin N sits
@@ -447,8 +447,8 @@ export const TrackmapCanvas = ({
             // metadata/decoded so bin N lands at the canvas X corresponding
             // to its actual song time.
             const metadataMs =
-                songDurationMsRef.current > 0 ? songDurationMsRef.current : trackmap.durationMs;
-            const decodedMs = trackmap.durationMs > 0 ? trackmap.durationMs : metadataMs;
+                songDurationMsRef.current > 0 ? songDurationMsRef.current : data.durationMs;
+            const decodedMs = data.durationMs > 0 ? data.durationMs : metadataMs;
             const audioToCanvasRatio = decodedMs > 0 ? metadataMs / decodedMs : 1;
 
             const sampleBin = (xFrac: number): number => {
@@ -695,7 +695,7 @@ export const TrackmapCanvas = ({
             unsub?.();
             scheduleDrawRef.current = null;
         };
-    }, [data, glow, height, playerStatus, style, currentSong?.id]);
+    }, [data, glow, height, playerStatus, style, suspended, currentSong?.id]);
 
     // Settings live-preview: whenever any advanced knob changes, schedule
     // a single redraw. The main rAF chain only re-arms while playing, and

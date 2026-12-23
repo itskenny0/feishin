@@ -68,6 +68,9 @@ const initialState: SettingsState = {
 // drop worth retrying on its own, the way beacon's SSE-based remote does.
 const NO_AUTO_RETRY_CODES = new Set([4000, 4001, 4002, 4003, 4004]);
 const RECONNECT_DELAY_MS = 2000;
+// One shared id, so a successful reconnect can dismiss the (otherwise sticky)
+// toast about the drop it just recovered from.
+const CONNECTION_TOAST_ID = 'remote-connection';
 
 // Not part of the store's reactive state — nothing renders off "is a retry
 // pending", and Immer would only complicate scheduling/cancelling a plain
@@ -201,7 +204,11 @@ export const useRemoteStore = createWithEqualityFn<SettingsSlice>()(
                                     }
                                     case 'error': {
                                         logger.error('WebSocket error event', { data });
-                                        toast.error({ message: data, title: 'Socket error' });
+                                        toast.error({
+                                            id: 'remote-socket-error',
+                                            message: data,
+                                            title: 'Socket error',
+                                        });
                                         break;
                                     }
                                     case 'favorite': {
@@ -366,6 +373,7 @@ export const useRemoteStore = createWithEqualityFn<SettingsSlice>()(
 
                             socket.addEventListener('open', () => {
                                 opened = true;
+                                toast.hide(CONNECTION_TOAST_ID);
                                 logger.info('WebSocket opened', {
                                     hasAuthHeader: !!authHeader,
                                     readyState: socket.readyState,
@@ -397,12 +405,14 @@ export const useRemoteStore = createWithEqualityFn<SettingsSlice>()(
                                 } else if (reason.code === 4000) {
                                     logger.warn('Server is down');
                                     toast.warn({
+                                        id: CONNECTION_TOAST_ID,
                                         message: 'Feishin remote server is down',
                                         title: 'Connection closed',
                                     });
                                 } else if (reason.code === 4004) {
                                     logger.warn('Authentication failed');
                                     toast.error({
+                                        id: CONNECTION_TOAST_ID,
                                         message: 'Check the remote password and reconnect manually',
                                         title: 'Authentication failed',
                                     });
@@ -415,6 +425,7 @@ export const useRemoteStore = createWithEqualityFn<SettingsSlice>()(
                                         reason: reason.reason,
                                     });
                                     toast.error({
+                                        id: CONNECTION_TOAST_ID,
                                         message: 'Socket closed for unexpected reason',
                                         title: 'Connection closed',
                                     });

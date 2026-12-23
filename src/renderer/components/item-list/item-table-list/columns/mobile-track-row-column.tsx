@@ -4,6 +4,7 @@ import { CSSProperties, useMemo } from 'react';
 
 import styles from './mobile-track-row-column.module.css';
 
+import i18n from '/@/i18n/i18n';
 import { ItemImage } from '/@/renderer/components/item-image/item-image';
 import { useItemDragDropState } from '/@/renderer/components/item-list/item-table-list/hooks/use-item-drag-drop-state';
 import {
@@ -155,7 +156,7 @@ export const MobileTrackRowColumn = (props: ItemTableListInnerColumn) => {
                         </Text>
                     )}
                     <ActionIcon
-                        aria-label="More actions"
+                        aria-label={i18n.t('common.more')}
                         icon="ellipsisVertical"
                         iconProps={{ color: 'muted', size: 'lg' }}
                         onClick={handleMore}

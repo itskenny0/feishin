@@ -15,6 +15,7 @@ import {
 import { randomString } from '/@/renderer/utils';
 import { logger } from '/@/renderer/utils/logger';
 import { getServerUrl } from '/@/renderer/utils/normalize-server-url';
+import { shuffleInPlace } from '/@/renderer/utils/shuffle';
 import { ssNormalize } from '/@/shared/api/subsonic/subsonic-normalize';
 import { AlbumListSortType, SubsonicExtensions } from '/@/shared/api/subsonic/subsonic-types';
 import {
@@ -1568,9 +1569,19 @@ export const SubsonicController: InternalControllerEndpoint = {
                 album.status === 200 ? album.body.album.song : [],
             );
 
+            // Auto DJ asks for a random page and must be able to reach every song.
+            if (query.sortBy === SongListSort.RANDOM) shuffleInPlace(results);
+
+            // The server has no paging for this, so page the expanded list here.
+            const startIndex = query.startIndex ?? 0;
+            const page = results.slice(
+                startIndex,
+                query.limit && query.limit > 0 ? startIndex + query.limit : undefined,
+            );
+
             return {
-                items: results.map((song) => ssNormalize.song(song, apiClientProps.server)),
-                startIndex: 0,
+                items: page.map((song) => ssNormalize.song(song, apiClientProps.server)),
+                startIndex,
                 totalRecordCount: results.length,
             };
         }
@@ -1715,12 +1726,12 @@ export const SubsonicController: InternalControllerEndpoint = {
         }
 
         if (query.albumIds || query.albumArtistIds || query.artistIds) {
-            // Same album/artist expansion as getSongList, which does not paginate it
+            // Same album/artist expansion as getSongList
             const res = await SubsonicController.getSongList({
                 ...args,
-                query: { ...query, startIndex: 0 },
+                query: { ...query, limit: 1, startIndex: 0 },
             });
-            return res.items.length;
+            return res.totalRecordCount!;
         }
 
         let totalRecordCount = 0;
@@ -1971,7 +1982,7 @@ export const SubsonicController: InternalControllerEndpoint = {
         });
 
         if (res.status !== 200) {
-            throw new Error('Failed to get user info');
+            throw Object.assign(new Error('Failed to get user info'), { status: res.status });
         }
 
         return {

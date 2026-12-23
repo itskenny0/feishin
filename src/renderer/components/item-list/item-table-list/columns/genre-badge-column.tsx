@@ -1,5 +1,5 @@
 import { useDisclosure } from '@mantine/hooks';
-import { useMemo } from 'react';
+import { SyntheticEvent, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { generatePath, Link } from 'react-router';
 
@@ -47,6 +47,8 @@ const GenreBadgeLink = ({
     </Badge>
 );
 
+const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
+
 const GenreBadgeOverflow = ({ genres }: { genres: DecoratedGenre[] }) => {
     const { t } = useTranslation();
     const [opened, { close, open }] = useDisclosure(false);
@@ -65,18 +67,27 @@ const GenreBadgeOverflow = ({ genres }: { genres: DecoratedGenre[] }) => {
             >
                 {t('common.plusMore', { count: overflow, defaultValue: '+{{count}} more' })}
             </Badge>
-            <Modal
-                handlers={{ close, open, toggle: () => (opened ? close() : open()) }}
-                opened={opened}
-                size="md"
-                title={t('entity.genre', { count: genres.length })}
+            {/* React events bubble through the modal's portal; keep them off the row. */}
+            <div
+                onClick={stopPropagation}
+                onContextMenu={stopPropagation}
+                onMouseDown={stopPropagation}
+                onPointerDown={stopPropagation}
+                style={{ display: 'contents' }}
             >
-                <Group gap="xs">
-                    {genres.map((genre) => (
-                        <GenreBadgeLink genre={genre} key={genre.id} onNavigate={close} />
-                    ))}
-                </Group>
-            </Modal>
+                <Modal
+                    handlers={{ close, open, toggle: () => (opened ? close() : open()) }}
+                    opened={opened}
+                    size="md"
+                    title={t('entity.genre', { count: genres.length })}
+                >
+                    <Group gap="xs">
+                        {genres.map((genre) => (
+                            <GenreBadgeLink genre={genre} key={genre.id} onNavigate={close} />
+                        ))}
+                    </Group>
+                </Modal>
+            </div>
         </>
     );
 };

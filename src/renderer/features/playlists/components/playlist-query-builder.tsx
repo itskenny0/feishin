@@ -501,17 +501,19 @@ export const PlaylistQueryBuilder = forwardRef(
             [t],
         );
 
-        // Memoize operators object
-        const operators = useMemo(
-            () => ({
-                boolean: NDSongQueryBooleanOperators,
-                date: NDSongQueryDateOperators,
-                number: NDSongQueryNumberOperators,
-                playlist: NDSongQueryPlaylistOperators,
-                string: NDSongQueryStringOperators,
-            }),
-            [],
-        );
+        // Mantine caches parsed options by array identity, so a language switch needs new ones
+        const operators = useMemo(() => {
+            const translate = (list: { labelKey: string; value: string }[]) =>
+                list.map(({ labelKey, value }) => ({ label: t(labelKey), value }));
+
+            return {
+                boolean: translate(NDSongQueryBooleanOperators),
+                date: translate(NDSongQueryDateOperators),
+                number: translate(NDSongQueryNumberOperators),
+                playlist: translate(NDSongQueryPlaylistOperators),
+                string: translate(NDSongQueryStringOperators),
+            };
+        }, [t]);
 
         const handleAddSortEntry = useCallback(() => {
             extraFiltersForm.insertListItem('sortEntries', { field: '', order: 'asc' });

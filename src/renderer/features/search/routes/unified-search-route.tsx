@@ -1,10 +1,10 @@
-import debounce from 'lodash/debounce';
-import { ChangeEvent, useEffect, useId, useMemo } from 'react';
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router';
 
 import { PageHeader } from '/@/renderer/components/page-header/page-header';
 import { UnifiedSearchResults } from '/@/renderer/features/search/components/unified-search-results';
+import { useSearchQueryInput } from '/@/renderer/features/search/hooks/use-search-query-input';
 import { AnimatedPage } from '/@/renderer/features/shared/components/animated-page';
 import { LibraryHeaderBar } from '/@/renderer/features/shared/components/library-header-bar';
 import { PageErrorBoundary } from '/@/renderer/features/shared/components/page-error-boundary';
@@ -25,27 +25,9 @@ const UnifiedSearchRoute = () => {
     const { state: locationState } = useLocation();
     const localNavigationId = useId();
     const navigationId = locationState?.navigationId || localNavigationId;
-    const [searchParams, setSearchParams] = useSearchParams();
+    const [searchParams] = useSearchParams();
 
-    // Memoized debounce so the 200ms buffer survives re-renders (a fresh
-    // debounce() per render drops the pending call when the URL changes
-    // mid-typing). Mirrors search-header.tsx.
-    const handleSearch = useMemo(
-        () =>
-            debounce((e: ChangeEvent<HTMLInputElement>) => {
-                setSearchParams(
-                    { query: e.target.value },
-                    { replace: true, state: { navigationId } },
-                );
-            }, 200),
-        [navigationId, setSearchParams],
-    );
-
-    useEffect(() => {
-        return () => {
-            handleSearch.flush();
-        };
-    }, [handleSearch]);
+    const handleSearch = useSearchQueryInput(navigationId);
 
     return (
         <AnimatedPage key={`search-${navigationId}`}>

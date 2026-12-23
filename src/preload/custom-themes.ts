@@ -9,7 +9,7 @@ export interface CustomTheme {
     id: string;
     label: string;
     mantineOverride?: Record<string, unknown>;
-    mode: 'dark' | 'light';
+    mode?: 'dark' | 'light';
     stylesheetContents?: string[];
     warnings?: string[];
 }

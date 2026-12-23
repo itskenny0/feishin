@@ -75,9 +75,11 @@ describe('parseTableColumns', () => {
             col(TableColumn.TITLE),
             col(TableColumn.ALBUM),
             col(TableColumn.YEAR),
+            col(TableColumn.RELEASE_YEAR),
+            col(TableColumn.DATE),
             col(TableColumn.DURATION),
         ];
-        // ALBUM and YEAR are deprioritised; TITLE and DURATION survive.
+        // The album, year and date columns are deprioritised; TITLE and DURATION survive.
         expect(ids(parseTableColumns(columns, { trimForMobile: true }))).toEqual([
             TableColumn.TITLE,
             TableColumn.DURATION,

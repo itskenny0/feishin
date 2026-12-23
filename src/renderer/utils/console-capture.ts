@@ -7,6 +7,8 @@
 
 import packageJson from '../../../package.json';
 
+import { jsonErrorReplacer } from '/@/renderer/utils/json-error-replacer';
+
 // Stamped onto every entry so screenshots sent for debugging immediately
 // identify which build produced them. Falls back to the bare package
 // version when the build pipeline hasn't injected a tag-specific value.
@@ -15,6 +17,8 @@ const BUILD_VERSION =
 
 export interface ConsoleEntry {
     args: string;
+    // Stable across the ring buffer dropping old entries.
+    id: number;
     level: ConsoleEntryLevel;
     timestamp: number;
 }
@@ -22,6 +26,10 @@ export interface ConsoleEntry {
 export type ConsoleEntryLevel = 'debug' | 'error' | 'info' | 'log' | 'warn';
 
 const MAX_ENTRIES = 1000;
+// Terminal colour codes (the logger's level labels) are noise outside devtools.
+// eslint-disable-next-line no-control-regex
+const ANSI_SGR = /\x1B\[[0-9;]*m/g;
+let nextId = 0;
 
 const buffer: ConsoleEntry[] = [];
 const listeners = new Set<() => void>();
@@ -35,14 +43,7 @@ const safeStringify = (value: unknown): string => {
         return `${value.name}: ${value.message}${value.stack ? `\n${value.stack}` : ''}`;
     }
     try {
-        return JSON.stringify(
-            value,
-            (_, v) => {
-                if (typeof v === 'bigint') return v.toString();
-                return v;
-            },
-            2,
-        );
+        return JSON.stringify(value, jsonErrorReplacer, 2);
     } catch {
         try {
             return String(value);
@@ -62,7 +63,8 @@ let mounted = false;
 const push = (level: ConsoleEntryLevel, args: unknown[]): void => {
     const tag = mounted ? '' : '[boot] ';
     const entry: ConsoleEntry = {
-        args: `${tag}[v${BUILD_VERSION}] ${args.map(safeStringify).join(' ')}`,
+        args: `${tag}[v${BUILD_VERSION}] ${args.map(safeStringify).join(' ').replace(ANSI_SGR, '')}`,
+        id: nextId++,
         level,
         timestamp: Date.now(),
     };
@@ -139,7 +141,7 @@ export const subscribeToConsoleBuffer = (listener: () => void): (() => void) => 
 const SECRET_QUERY_PARAMS =
     /([?&](?:api_?key|token|access_?token|password|t|s|p|u|salt|sessionid|jellyfin-auth(?:orization)?)=)([^&\s"'<>]+)/gi;
 const SECRET_JSON_FIELDS =
-    /("(?:credential|ndCredential|password|token|accessToken|api_?key|salt|sessionId|jellyfin-auth(?:orization)?)"\s*:\s*")([^"]+)(")/gi;
+    /("(?:authorization|credential|ndCredential|password|token|accessToken|api_?key|salt|sessionId|jellyfin-auth(?:orization)?)"\s*:\s*")((?:\\.|[^"\\])+)(")/gi;
 const SECRET_AUTH_HEADER = /(MediaBrowser\s+(?:[A-Za-z]+="[^"]*"\s*,\s*)*Token=")([^"]+)(")/gi;
 
 const redactSecrets = (text: string): string => {

@@ -10,7 +10,7 @@ import { api } from '/@/renderer/api';
 import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import { queryClient } from '/@/renderer/lib/react-query';
 import { getServerById, useAuthStoreActions } from '/@/renderer/store';
-import { normalizeServerUrl } from '/@/renderer/utils/normalize-server-url';
+import { normalizeInputUrl } from '/@/renderer/utils/normalize-server-url';
 import { Checkbox } from '/@/shared/components/checkbox/checkbox';
 import { Group } from '/@/shared/components/group/group';
 import { Icon } from '/@/shared/components/icon/icon';
@@ -88,7 +88,7 @@ export const EditServerForm = ({ isUpdate, onCancel, password, server }: EditSer
             // Check if we can skip authentication
             const usernameChanged = values.username !== server.username;
             const passwordProvided = values.password && values.password.trim() !== '';
-            const url = normalizeServerUrl(values.url);
+            const url = normalizeInputUrl(values.url);
             const urlChanged = url !== server.url;
             const typeChanged = values.type !== server.type;
 
@@ -171,7 +171,7 @@ export const EditServerForm = ({ isUpdate, onCancel, password, server }: EditSer
             }
 
             if (values.remoteUrl?.trim()) {
-                serverItem.remoteUrl = values.remoteUrl.trim().replace(/\/$/, '');
+                serverItem.remoteUrl = normalizeInputUrl(values.remoteUrl);
             } else {
                 serverItem.remoteUrl = undefined;
             }

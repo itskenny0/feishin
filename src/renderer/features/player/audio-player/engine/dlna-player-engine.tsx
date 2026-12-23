@@ -282,6 +282,9 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
     const lastSentUrlRef = useRef<string>('');
     // Define sendCurrentTrackToDlna BEFORE any effects that reference it
     const lastSentRawUrlRef = useRef<string>('');
+    // The start offset built into lastSentRawUrlRef, so the same URL can be rebuilt to
+    // tell whether the renderer still holds the current track.
+    const lastSentStartRef = useRef<number | undefined>(undefined);
     const lastSentAtRef = useRef<number>(0);
     const recentTrackEndedAtRef = useRef<number>(0);
     const TRACK_ENDED_PREV_SUPPRESSION_MS = 4000;
@@ -376,6 +379,7 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
             skipNextSendRef.current = false;
             lastSentUrlRef.current = urlToPlay;
             lastSentRawUrlRef.current = rawUrl;
+            lastSentStartRef.current = streamStartsAtOffset ? requestedSeek : undefined;
             lastSentSongIdRef.current = song.id;
             lastSentAtRef.current = Date.now();
             return;
@@ -386,6 +390,7 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
         }
         lastSentUrlRef.current = urlToPlay;
         lastSentRawUrlRef.current = rawUrl;
+        lastSentStartRef.current = streamStartsAtOffset ? requestedSeek : undefined;
         lastSentSongIdRef.current = song.id;
         lastSentAtRef.current = now;
         wasNearEndRef.current = false;
@@ -621,6 +626,7 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
                 }
                 if (info.position > 0) setTimestamp(Math.floor(info.position));
                 lastSentRawUrlRef.current = trackedUrl;
+                lastSentStartRef.current = undefined;
                 lastSentUrlRef.current = trackedUrl;
                 lastSentAtRef.current = Date.now();
                 wasNearEndRef.current = false;
@@ -795,7 +801,7 @@ export const DlnaPlayerEngine = (props: DlnaPlayerEngineProps) => {
                     const playerData = usePlayerStore.getState().getPlayerData();
                     const currentSong = playerData.currentSong;
                     const currentUrl = currentSong
-                        ? await getDlnaUrl(currentSong, transcode)
+                        ? await getDlnaUrl(currentSong, transcode, lastSentStartRef.current)
                         : undefined;
                     if (currentUrl && currentUrl !== lastSentRawUrlRef.current) {
                         skipNextSendRef.current = false;

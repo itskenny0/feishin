@@ -1,15 +1,15 @@
 import isElectron from 'is-electron';
 import debounce from 'lodash/debounce';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 
-import { getItemImageUrl } from '/@/renderer/components/item-image/item-image';
+import { getRemoteSongImageUrl } from '/@/renderer/features/remote/utils/remote-song-image-url';
 import {
     subscribeCurrentTrack,
     subscribePlayerQueue,
     usePlayerStoreBase,
 } from '/@/renderer/store/player.store';
 import { useRemoteSettings } from '/@/renderer/store/settings.store';
-import { LibraryItem, QueueSong } from '/@/shared/types/domain-types';
+import { QueueSong } from '/@/shared/types/domain-types';
 import { RemoteQueueItem } from '/@/shared/types/remote-types';
 
 const remote = isElectron() ? window.api.remote : null;
@@ -19,15 +19,7 @@ const toRemoteQueueItem = (song: QueueSong): RemoteQueueItem => ({
     artistName: song.artistName,
     duration: song.duration,
     id: song.id,
-    imageUrl:
-        getItemImageUrl({
-            id: song.id,
-            imageUrl: song.imageUrl,
-            itemType: LibraryItem.SONG,
-            serverId: song._serverId,
-            type: 'itemCard',
-            useRemoteUrl: true,
-        }) ?? null,
+    imageUrl: getRemoteSongImageUrl(song),
     name: song.name,
     uniqueId: song._uniqueId,
 });
@@ -39,7 +31,6 @@ const toRemoteQueueItem = (song: QueueSong): RemoteQueueItem => ({
  */
 export const useRemoteQueuePush = () => {
     const isRemoteEnabled = useRemoteSettings().enabled;
-    const currentUniqueIdRef = useRef<null | string>(null);
 
     useEffect(() => {
         if (!isRemoteEnabled || !remote) return;
@@ -47,8 +38,11 @@ export const useRemoteQueuePush = () => {
         // Queue reorders/bulk-adds can fire rapidly — debounce like
         // remote-container.tsx already does for rating changes.
         const pushQueue = debounce(() => {
-            const { items } = usePlayerStoreBase.getState().getQueue();
-            remote?.updateQueue(currentUniqueIdRef.current, items.map(toRemoteQueueItem));
+            const { getCurrentSong, getQueue } = usePlayerStoreBase.getState();
+            remote?.updateQueue(
+                getCurrentSong()?._uniqueId ?? null,
+                getQueue().items.map(toRemoteQueueItem),
+            );
         }, 250);
 
         pushQueue();
@@ -56,8 +50,7 @@ export const useRemoteQueuePush = () => {
         const unsubQueue = subscribePlayerQueue(() => {
             pushQueue();
         });
-        const unsubCurrentTrack = subscribeCurrentTrack(({ song }) => {
-            currentUniqueIdRef.current = song?._uniqueId ?? null;
+        const unsubCurrentTrack = subscribeCurrentTrack(() => {
             pushQueue();
         });
 

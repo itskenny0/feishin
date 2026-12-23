@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { AnimatePresence, motion, Variants } from 'motion/react';
-import { lazy, Suspense, useMemo } from 'react';
+import { lazy, Suspense, UIEvent, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import styles from './full-screen-player-queue.module.css';
@@ -58,6 +58,11 @@ const moduleContentVariants: Variants = {
         x: '10%',
     },
 };
+
+// Fades the first row only once the list has scrolled, so the top row (usually the
+// playing track) is fully visible. Scroll does not bubble, hence the capture phase.
+const markScrolled = (e: UIEvent<HTMLDivElement>) =>
+    e.currentTarget.toggleAttribute('data-scrolled', (e.target as HTMLElement).scrollTop > 0);
 
 interface ControlItem {
     active: boolean;
@@ -163,6 +168,7 @@ export const FullScreenPlayerQueue = () => {
                         exit="exit"
                         initial="initial"
                         key="queue"
+                        onScrollCapture={markScrolled}
                         variants={moduleContentVariants}
                     >
                         <PlayQueue
@@ -178,6 +184,7 @@ export const FullScreenPlayerQueue = () => {
                         exit="exit"
                         initial="initial"
                         key="related"
+                        onScrollCapture={markScrolled}
                         variants={moduleContentVariants}
                     >
                         <FullScreenSimilarSongs />

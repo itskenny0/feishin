@@ -96,3 +96,20 @@ describe('ndNormalize.album fields', () => {
         expect(ndNormalize.album(baseAlbum()).tags).toBeNull();
     });
 });
+
+describe('ndNormalize.album participants', () => {
+    it('does not list remixers as the artists of an album', () => {
+        const person = (id: string) => ({ id, name: id });
+        const album = ndNormalize.album(
+            baseAlbum({
+                participants: {
+                    albumartist: [person('album-artist')],
+                    artist: [person('artist')],
+                    remixer: [person('remixer')],
+                },
+            } as never),
+        );
+        expect(album.artists?.map((a) => a.id)).toEqual(['artist']);
+        expect(album.participants?.remixer.map((a) => a.id)).toEqual(['remixer']);
+    });
+});

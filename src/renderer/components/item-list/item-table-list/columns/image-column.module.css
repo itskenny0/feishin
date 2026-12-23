@@ -31,7 +31,20 @@
     border-radius: 0;
 }
 
+/*
+ * The cover inside the cell, not the cell wrapper that carries the same class:
+ * a compact column wider than its row would otherwise show a cut-off strip.
+ */
+.image-container .compact-image-container {
+    grid-template-rows: minmax(0, 1fr);
+    width: auto;
+    max-width: 100%;
+    aspect-ratio: 1 / 1;
+}
+
 .image-container-with-aspect-ratio {
+    /* Without this the grid row grows to the thumbnail's intrinsic size. */
+    grid-template-rows: minmax(0, 1fr);
     width: auto;
     height: 100%;
     aspect-ratio: 1 / 1;

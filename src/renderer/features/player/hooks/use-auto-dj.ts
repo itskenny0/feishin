@@ -38,7 +38,8 @@ export const useAutoDJ = () => {
 
         const unsubscribe = usePlayerStoreBase.subscribe(
             (state) => {
-                const queue = state.getQueue();
+                // Runs on every store change, so avoid building the whole queue.
+                const queueLength = state.queue.default.length;
                 let index = state.player.index;
                 let remaining: number;
 
@@ -46,14 +47,14 @@ export const useAutoDJ = () => {
                     remaining = state.queue.shuffled.length - index - 1;
                     index = mapShuffledToQueueIndex(index, state.queue.shuffled);
                 } else {
-                    remaining = queue.items.slice(index + 1).length;
+                    remaining = Math.max(0, queueLength - index - 1);
                 }
 
                 return {
                     index,
-                    queueLength: queue.items.length,
+                    queueLength,
                     remaining,
-                    song: queue.items[index],
+                    song: state.queue.songs[state.queue.default[index]],
                 };
             },
             async (properties) => {

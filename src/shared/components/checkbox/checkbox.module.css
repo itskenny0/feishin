@@ -1,6 +1,6 @@
 .input {
     background: var(--theme-colors-surface);
-    border: 1px solid var(--theme-colors-border);
+    border: 1px solid color-mix(in srgb, var(--theme-colors-foreground) 35%, transparent);
 
     &[data-variant='filled'] {
         background: var(--theme-colors-background);

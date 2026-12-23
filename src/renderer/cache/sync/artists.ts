@@ -1,9 +1,9 @@
-import type { LibraryCacheDb } from '../db';
 import type { ArtistKind, CachedArtist } from '../types';
 import type { SweepContext } from './sweep';
 
-import { toCachedArtistRow } from '../row-mappers';
-import { runSweep } from './sweep';
+import { putArtistRows, toCachedArtistRow } from '../row-mappers';
+import { requestFullPass } from './reconcile';
+import { ALL_MUSIC_FOLDERS, fetchPageWithRetry, runSweep } from './sweep';
 
 import { controller } from '/@/renderer/api/controller';
 import {
@@ -18,10 +18,9 @@ const DELTA_SAFETY_MS = 60_000;
 // Sweep both AlbumArtist (album-grouping) and Artist (track-credit) kinds in
 // a single logical "artists" sweep. The Jellyfin API splits these two roles
 // across `getAlbumArtistList` and `getArtistList`; without sweeping both the
-// song-artist grid never hits cache (loadArtistsRows filters Kind === 'Artist').
-// Backends like Navidrome alias the two endpoints to the same data — the
-// second pass duplicates rows under a different Kind, which is the right
-// behaviour for the song-artist grid on those servers.
+// song-artist grid never hits cache (loadArtistsRows filters on Kind 'Artist').
+// Most ids come back from both endpoints. The table holds one row per id, so
+// `putArtistRows` merges the kinds instead of letting the second pass win.
 
 const fetchAlbumArtistPage = async (
     server: ServerListItem,
@@ -34,6 +33,7 @@ const fetchAlbumArtistPage = async (
         apiClientProps: { serverId: server.id, signal },
         query: {
             limit,
+            musicFolderId: ALL_MUSIC_FOLDERS,
             sortBy: deltaMode ? AlbumArtistListSort.RECENTLY_ADDED : AlbumArtistListSort.NAME,
             sortOrder: deltaMode ? SortOrder.DESC : SortOrder.ASC,
             startIndex,
@@ -64,6 +64,7 @@ const fetchArtistPage = async (
         apiClientProps: { serverId: server.id, signal },
         query: {
             limit,
+            musicFolderId: ALL_MUSIC_FOLDERS,
             sortBy: deltaMode ? ArtistListSort.RECENTLY_ADDED : ArtistListSort.NAME,
             sortOrder: deltaMode ? SortOrder.DESC : SortOrder.ASC,
             startIndex,
@@ -83,10 +84,6 @@ const fetchArtistPage = async (
     };
 };
 
-const writeArtistsPage = async (db: LibraryCacheDb, items: CachedArtist[]): Promise<void> => {
-    await db.artists.bulkPut(items);
-};
-
 const artistCreatedAtMs = (artist: CachedArtist): number | undefined => {
     const created = artist.Payload.createdAt;
     if (!created) return undefined;
@@ -94,135 +91,146 @@ const artistCreatedAtMs = (artist: CachedArtist): number | undefined => {
     return Number.isFinite(ms) ? ms : undefined;
 };
 
+// Probe a kind's total, with the same retries a page gets. Throws when the
+// server keeps failing: treating that as "no artists of this kind" would mark
+// the entity synced with a whole kind missing.
 const probeTotal = async (
-    fetcher: (
-        server: ServerListItem,
-        startIndex: number,
-        limit: number,
-        deltaMode: boolean,
-        signal: AbortSignal,
-    ) => Promise<{ items: CachedArtist[]; total: number }>,
+    fetcher: typeof fetchArtistPage,
     server: ServerListItem,
-    deltaMode: boolean,
     signal: AbortSignal,
-    label: ArtistKind,
 ): Promise<number> => {
-    try {
-        const result = await fetcher(server, 0, 1, deltaMode, signal);
-        return result.total;
-    } catch (err) {
-        if ((err as Error)?.name === 'AbortError' || signal.aborted) throw err;
-        console.warn(`[cache] sweep:artists ${label} probe failed`, err);
-        return 0;
-    }
+    const { total } = await fetchPageWithRetry(
+        (limit) => fetcher(server, 0, limit, false, signal),
+        signal,
+        'artists',
+        0,
+        1,
+    );
+    return total;
 };
 
 // Build a virtual paginator that runSweep can drive as if it were a single
-// stream. Cumulative `startIndex` from runSweep is split across the two kinds
-// using the AlbumArtist total as the boundary; the boundary page is padded
-// from the Artist kind so runSweep doesn't treat the partial AlbumArtist page
-// as the final page of the sweep.
-const buildVirtualFetcher =
-    (server: ServerListItem, deltaMode: boolean, albumArtistTotal: number, artistTotal: number) =>
-    async (
+// stream (full passes only). Cumulative `startIndex` from runSweep is split
+// across the two kinds using the AlbumArtist total as the boundary. A short
+// AlbumArtist page is padded from the Artist kind so runSweep doesn't take it
+// for the final page of the sweep.
+const buildVirtualFetcher = (
+    server: ServerListItem,
+    albumArtistTotal: number,
+    artistTotal: number,
+) => {
+    // The boundary stays fixed for the pass, but the reported total follows the
+    // server so runSweep notices when either list changed underneath it.
+    const totals = { AlbumArtist: albumArtistTotal, Artist: artistTotal };
+
+    return async (
         startIndex: number,
         limit: number,
         signal: AbortSignal,
     ): Promise<{ items: CachedArtist[]; total: number }> => {
-        const combinedTotal = albumArtistTotal + artistTotal;
-
-        // Past the AlbumArtist range entirely — pure Artist fetch.
-        if (startIndex >= albumArtistTotal) {
-            const artistOffset = startIndex - albumArtistTotal;
-            const page = await fetchArtistPage(server, artistOffset, limit, deltaMode, signal);
-            return { items: page.items, total: combinedTotal };
+        const items: CachedArtist[] = [];
+        if (startIndex < albumArtistTotal) {
+            const page = await fetchAlbumArtistPage(server, startIndex, limit, false, signal);
+            totals.AlbumArtist = page.total;
+            items.push(...page.items);
         }
-
-        // Inside the AlbumArtist range.
-        const albumArtistPage = await fetchAlbumArtistPage(
-            server,
-            startIndex,
-            limit,
-            deltaMode,
-            signal,
-        );
-
-        // No padding needed: page filled to the limit (runSweep will advance
-        // startIndex normally on the next call), or this isn't actually the
-        // boundary page (still more AlbumArtists left after this one).
-        const albumArtistRemaining = Math.max(0, albumArtistTotal - startIndex);
-        if (
-            albumArtistPage.items.length >= limit ||
-            albumArtistPage.items.length < albumArtistRemaining
-        ) {
-            return { items: albumArtistPage.items, total: combinedTotal };
+        if (items.length < limit && artistTotal > 0) {
+            const offset = Math.max(0, startIndex - albumArtistTotal);
+            const page = await fetchArtistPage(server, offset, limit - items.length, false, signal);
+            totals.Artist = page.total;
+            items.push(...page.items);
         }
-
-        // Boundary page: AlbumArtists ran short. In delta mode, do NOT pad —
-        // mixing the two kinds inside a single page breaks the date-ordered
-        // cutoff walker in runSweep (the cutoff might fire on a stale Artist
-        // and skip newer AlbumArtists or vice versa). The delta pass for
-        // Artist kind would still be picked up on the next sync; the small
-        // window of missed Artist-only delta updates is preferable to an
-        // incorrect cutoff. In full-sync mode we DO pad so runSweep keeps
-        // iterating past the AlbumArtist boundary.
-        if (deltaMode || artistTotal === 0) {
-            return { items: albumArtistPage.items, total: combinedTotal };
-        }
-
-        const padNeeded = limit - albumArtistPage.items.length;
-        const padPage = await fetchArtistPage(server, 0, padNeeded, deltaMode, signal);
-        return {
-            items: [...albumArtistPage.items, ...padPage.items],
-            total: combinedTotal,
-        };
+        return { items, total: totals.AlbumArtist + totals.Artist };
     };
+};
 
-export const runArtistsSweep = async (ctx: SweepContext, server: ServerListItem): Promise<void> => {
+// A newest-first pass stops at the first item older than the cutoff, so the two
+// kinds cannot share one: each gets its own pass with the same cutoff, and the
+// entity only counts as synced after both.
+const runArtistsDelta = async (
+    ctx: SweepContext,
+    server: ServerListItem,
+    deltaCutoffMs: number,
+): Promise<boolean> => {
+    const totals: Partial<Record<ArtistKind, number>> = {};
+    const runKind = (kind: ArtistKind, fetcher: typeof fetchArtistPage, finalize: boolean) =>
+        runSweep<CachedArtist>({
+            ctx,
+            deltaCutoffMs,
+            fetchPage: async (startIndex, limit, signal) => {
+                const page = await fetcher(server, startIndex, limit, true, signal);
+                totals[kind] ??= page.total;
+                return page;
+            },
+            finalize,
+            itemDateMs: artistCreatedAtMs,
+            writePage: putArtistRows,
+        });
+
+    if (!(await runKind('AlbumArtist', fetchAlbumArtistPage, false))) return false;
+    if (!(await runKind('Artist', fetchArtistPage, true))) return false;
+
+    const cachedCount = (kind: ArtistKind) => ctx.db.artists.where('Kind').equals(kind).count();
+    const [albumArtists, artists] = await Promise.all([
+        cachedCount('AlbumArtist'),
+        cachedCount('Artist'),
+    ]);
+    const { AlbumArtist: serverAlbumArtists = 0, Artist: serverArtists = 0 } = totals;
+    if (albumArtists !== serverAlbumArtists || artists !== serverArtists) {
+        const rowsMissing = albumArtists < serverAlbumArtists || artists < serverArtists;
+        await requestFullPass(ctx.db, 'artists', rowsMissing, {
+            albumArtists,
+            artists,
+            serverAlbumArtists,
+            serverArtists,
+        });
+    }
+    return true;
+};
+
+export const runArtistsSweep = async (
+    ctx: SweepContext,
+    server: ServerListItem,
+): Promise<boolean> => {
     const meta = await ctx.db.syncMeta.get('artists');
     const deltaCutoffMs =
         meta?.lastFullSyncAt && meta.hydrationState === 'full'
             ? meta.lastFullSyncAt - DELTA_SAFETY_MS
             : undefined;
-    const deltaMode = deltaCutoffMs !== undefined;
 
     console.info('[cache] sweep:artists dispatching with server', {
         baseUrl: server.url,
-        delta: deltaMode,
+        delta: deltaCutoffMs !== undefined,
         serverId: server.id,
     });
+
+    if (deltaCutoffMs !== undefined) return runArtistsDelta(ctx, server, deltaCutoffMs);
 
     // Probe both kinds upfront so the virtual paginator can route any
     // cumulative startIndex (including a resume offset from a partially
     // completed prior sweep) to the correct backend call without guessing.
-    const albumArtistTotal = await probeTotal(
-        fetchAlbumArtistPage,
-        server,
-        deltaMode,
-        ctx.signal,
-        'AlbumArtist',
-    );
-    if (ctx.signal.aborted) {
-        console.info('[cache] sweep:artists aborted during probe');
-        return;
-    }
-    const artistTotal = await probeTotal(fetchArtistPage, server, deltaMode, ctx.signal, 'Artist');
-    if (ctx.signal.aborted) {
-        console.info('[cache] sweep:artists aborted during probe');
-        return;
+    let albumArtistTotal: number;
+    let artistTotal: number;
+    try {
+        albumArtistTotal = await probeTotal(fetchAlbumArtistPage, server, ctx.signal);
+        artistTotal = await probeTotal(fetchArtistPage, server, ctx.signal);
+    } catch (err) {
+        if (ctx.signal.aborted) {
+            console.info('[cache] sweep:artists aborted during probe');
+        } else {
+            // Return, not throw: a throw would make hydrate skip every later
+            // entity. The checkpoint is untouched, so the next run retries.
+            console.warn('[cache] sweep:artists probe failed, artists stay unsynced', err);
+        }
+        return false;
     }
 
-    console.info('[cache] sweep:artists kinds probed', {
-        albumArtistTotal,
-        artistTotal,
-        delta: deltaMode,
-    });
+    console.info('[cache] sweep:artists kinds probed', { albumArtistTotal, artistTotal });
 
     return runSweep<CachedArtist>({
         ctx,
-        deltaCutoffMs,
-        fetchPage: buildVirtualFetcher(server, deltaMode, albumArtistTotal, artistTotal),
-        itemDateMs: artistCreatedAtMs,
-        writePage: writeArtistsPage,
+        fetchPage: buildVirtualFetcher(server, albumArtistTotal, artistTotal),
+        reconcile: { entry: (row) => `${row.Kind}:${row.Id}`, id: (row) => row.Id },
+        writePage: putArtistRows,
     });
 };

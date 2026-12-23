@@ -86,6 +86,23 @@ describe('sessionsSink truncated-queue caching', () => {
         expect(hydrateSpy.mock.calls.length).toBe(callsAfterFirst);
     });
 
+    it('drops a slower hydrate of an older queue', async () => {
+        const apiModule =
+            await import('/@/renderer/features/jellyfin-remote-target/api/remote-target-api');
+        const hydrateSpy = apiModule.remoteTargetApi.hydrateSongs as ReturnType<typeof vi.fn>;
+        let resolveOld: (songs: unknown[]) => void = () => {};
+        hydrateSpy.mockImplementationOnce(() => new Promise((res) => (resolveOld = res)));
+
+        sessionsSink.apply([session('dev-1', ['old'])], fakeServer);
+        sessionsSink.apply([session('dev-1', ['new'])], fakeServer);
+        await new Promise((res) => setTimeout(res, 0));
+        resolveOld([{ id: 'old' }]);
+        await new Promise((res) => setTimeout(res, 0));
+
+        const { mirrored } = useRemoteTargetStore.getState();
+        expect(mirrored.queue.map((s) => s.id)).toEqual(['new']);
+    });
+
     /**
      * Audit regression: `IsMuted` from a /Sessions snapshot must surface in
      * the store's mirrored play-state. Before the fix, the controller's

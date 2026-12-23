@@ -122,16 +122,14 @@ export const SettingsOptions = memo(
         }
 
         return (
-            <Group
-                className={indent ? styles.rowIndented : styles.row}
-                justify="space-between"
-                wrap="nowrap"
-            >
+            <Group className={indent ? styles.rowIndented : styles.row} justify="space-between">
                 <Stack className={styles.rowLabel} gap="xs">
                     <Group>{label}</Group>
                     {descriptionNode}
                 </Stack>
-                <Group justify="flex-end">{namedControl}</Group>
+                <Group className={styles.rowControl} justify="flex-end">
+                    {namedControl}
+                </Group>
             </Group>
         );
     },

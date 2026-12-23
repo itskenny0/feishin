@@ -54,7 +54,9 @@ export const DlnaCastButton = () => {
     const coordinatorRef = useRef<DlnaDevice | null>(null);
 
     const previousPlayerTypeRef = useRef<PlayerType>(
-        settings.type === PlayerType.DLNA ? PlayerType.WEB : settings.type,
+        settings.type === PlayerType.DLNA
+            ? (settings.previousPlayerType ?? PlayerType.WEB)
+            : settings.type,
     );
 
     const isConnected = settings.type === PlayerType.DLNA;
@@ -87,9 +89,8 @@ export const DlnaCastButton = () => {
         return dlnaPlayerListener.rendererDlnaToast(handler);
     }, []);
 
-    useEffect(() => {
-        if (!dlnaPlayerListener) return;
-        const handleGroupState = (_: unknown, state: GroupMember[]) => {
+    const applyGroupState = useCallback(
+        (state: GroupMember[]) => {
             setGroupMemberList(state);
             if (state.length > 1) {
                 setScreen('group');
@@ -107,9 +108,16 @@ export const DlnaCastButton = () => {
                     ]);
                 }
             }
-        };
-        return dlnaPlayerListener.rendererDlnaGroupState(handleGroupState);
-    }, [t]);
+        },
+        [t],
+    );
+
+    useEffect(() => {
+        if (!dlnaPlayerListener) return;
+        return dlnaPlayerListener.rendererDlnaGroupState((_: unknown, state: GroupMember[]) =>
+            applyGroupState(state),
+        );
+    }, [applyGroupState]);
 
     const handleDiscover = useCallback(async () => {
         if (!dlnaPlayer) return;
@@ -127,10 +135,18 @@ export const DlnaCastButton = () => {
     const refreshGroupState = useCallback(async () => {
         if (!dlnaPlayer) return;
         try {
-            setGroupMemberList(await dlnaPlayer.getGroupState());
+            applyGroupState(await dlnaPlayer.getGroupState());
         } catch {
             // Catch
         }
+    }, [applyGroupState]);
+
+    // The player bar remounts this button when its layout changes. The main process
+    // still holds the cast session then, so read the connected devices back from it.
+    useEffect(() => {
+        if (isConnected) void refreshGroupState();
+        // Only a remount needs this; connecting sets the same state itself.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const handleSelect = useCallback(
@@ -168,8 +184,7 @@ export const DlnaCastButton = () => {
                     playback: {
                         ...settings,
                         previousLocalVolume: volume,
-                        previousPlayerType:
-                            settings.type !== PlayerType.DLNA ? settings.type : PlayerType.WEB,
+                        previousPlayerType: previousPlayerTypeRef.current,
                         type: PlayerType.DLNA,
                     },
                 });
@@ -236,8 +251,7 @@ export const DlnaCastButton = () => {
                 playback: {
                     ...settings,
                     previousLocalVolume: volume,
-                    previousPlayerType:
-                        settings.type !== PlayerType.DLNA ? settings.type : PlayerType.WEB,
+                    previousPlayerType: previousPlayerTypeRef.current,
                     type: PlayerType.DLNA,
                 },
             });
@@ -324,29 +338,18 @@ export const DlnaCastButton = () => {
             previousPlayerTypeRef.current === PlayerType.DLNA
                 ? PlayerType.WEB
                 : previousPlayerTypeRef.current;
-        setSettings({ playback: { ...settings, type: nextType } });
+        setSettings({
+            playback: {
+                ...settings,
+                previousLocalVolume: undefined,
+                previousPlayerType: undefined,
+                type: nextType,
+            },
+        });
         if (settings.previousLocalVolume !== undefined) setVolume(settings.previousLocalVolume);
         setDevices([]);
         void handleDiscover();
     }, [setSettings, setVolume, settings, handleDiscover, mediaPause, isShiftDown]);
-
-    useEffect(() => {
-        if (settings.previousLocalVolume !== undefined) {
-            const typeToRestore =
-                settings.previousPlayerType === PlayerType.DLNA
-                    ? PlayerType.WEB
-                    : (settings.previousPlayerType ?? previousPlayerTypeRef.current);
-            setSettings({
-                playback: {
-                    ...settings,
-                    previousLocalVolume: undefined,
-                    previousPlayerType: undefined,
-                    type: typeToRestore,
-                },
-            });
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
 
     if (!isElectron()) return null;
 

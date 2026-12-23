@@ -24,13 +24,10 @@ import {
 import { Text } from '/@/shared/components/text/text';
 import { Platform, PlayerStatus } from '/@/shared/types/types';
 
-const localSettings = isElectron() ? window.api.localSettings : null;
-
 const browser = isElectron() ? window.api.browser : null;
 const close = () => browser?.exit();
 const minimize = () => browser?.minimize();
 const maximize = () => browser?.maximize();
-const unmaximize = () => browser?.unmaximize();
 
 interface WindowBarControlsProps {
     controls: {
@@ -160,20 +157,11 @@ export const WindowBar = () => {
     const playerStatus = usePlayerStatus();
     const privateMode = useAppStore((state) => state.privateMode);
     const handleMinimize = () => minimize();
+    const handleMaximize = () => maximize();
 
     const { currentSong, index, queueLength } = usePlayerData();
     const { isPlaying: isRadioPlaying, metadata, stationName } = useRadioPlayer();
     const isRadioActive = Boolean(stationName || metadata);
-    const [max, setMax] = useState(localSettings?.env.START_MAXIMIZED || false);
-
-    const handleMaximize = useCallback(() => {
-        if (max) {
-            unmaximize();
-        } else {
-            maximize();
-        }
-        setMax(!max);
-    }, [max]);
 
     const handleClose = useCallback(() => close(), []);
 

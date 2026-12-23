@@ -62,6 +62,7 @@ const getWorker = (): Worker => {
             // Reject any in-flight job so the consumer doesn't hang.
             if (currentJob && !currentJob.aborted) {
                 currentJob.aborted = true;
+                currentJob.cleanup();
                 currentJob.reject(new Error('trackmap worker crashed'));
             }
             worker?.terminate();
@@ -77,6 +78,8 @@ const getWorker = (): Worker => {
 // cache by being delivered to a later (different-song) listener.
 let currentJob: null | {
     aborted: boolean;
+    /** Detaches the job's listeners, which otherwise keep its decoded PCM alive. */
+    cleanup: () => void;
     reject: (e: Error) => void;
     requestId: number;
     resolve: (d: TrackmapData) => void;
@@ -130,11 +133,10 @@ interface AnalyzeArgs {
     allowNetwork: boolean;
     /**
      * User-configured maximum source size, in bytes, for which a trackmap is
-     * generated (Settings → Trackmap → "Max file size"). Checked first against
-     * the declared `songSizeBytes` (so an oversized file's bytes are never even
-     * downloaded), then against the actual fetched blob as a backstop for
-     * sources whose declared size was unknown ahead of the fetch.
-     * `0` (or undefined) means unlimited. Already-cached analyses still load
+     * generated (Settings → Trackmap → "Max file size"). Checked, together with
+     * the platform cap, against the declared `songSizeBytes`, then the response
+     * Content-Length, then the fetched blob. `0` (or undefined) means
+     * unlimited. Already-cached analyses still load
      * regardless of the cap — the gate sits AFTER the cache lookup.
      */
     maxFileSizeBytes?: number;
@@ -176,19 +178,23 @@ export const analyzeSong = async (args: AnalyzeArgs): Promise<null | TrackmapDat
     // re-fetch the bytes and re-run a decode we know will fail again.
     if (undecodableSongs.has(undecodableKey(serverId, songId))) return null;
 
-    // User cap, declared-size fast path: when the server reports a file size we
-    // can skip the download entirely for oversized sources (long DJ mixes,
-    // lossless rips). 0 = unlimited. The fetched-blob backstop below still
-    // catches sources whose declared size was unknown here.
-    if (maxFileSizeBytes && songSizeBytes && songSizeBytes > maxFileSizeBytes) {
+    // The tighter of the user cap (0 = unlimited) and the platform cap. Sources
+    // over it (long DJ mixes, lossless rips) must not even be downloaded.
+    const capBytes = Math.min(
+        maxFileSizeBytes || Infinity,
+        constrainedMemoryPlatform ? MAX_ANALYSIS_BYTES_CONSTRAINED : Infinity,
+    );
+    const isOverCap = (bytes: number, source: 'declared' | 'fetched' | 'header'): boolean => {
+        if (!(bytes > capBytes)) return false; // also false for an unknown (NaN) size
         console.info('[trackmap] skipped: file exceeds size cap', {
-            bytes: songSizeBytes,
-            capBytes: maxFileSizeBytes,
+            bytes,
+            capBytes,
             songId,
-            source: 'declared',
+            source,
         });
-        return null;
-    }
+        return true;
+    };
+    if (songSizeBytes && isOverCap(songSizeBytes, 'declared')) return null;
 
     if (!allowNetwork) return null;
     if (!streamUrl) return null;
@@ -197,30 +203,16 @@ export const analyzeSong = async (args: AnalyzeArgs): Promise<null | TrackmapDat
     if (!response.ok) {
         throw new Error(`trackmap fetch failed: HTTP ${response.status}`);
     }
-    // Go through blob() so the size is known BEFORE committing to a decode —
+    // Unknown declared size: give up on the header before reading the body.
+    if (isOverCap(Number(response.headers?.get('content-length')), 'header')) {
+        void response.body?.cancel();
+        return null;
+    }
+    // Go through blob() so the size is known BEFORE committing to a decode -
     // for blob: sources this is a cheap reference, not a copy.
     const audioBlob = await response.blob();
     if (signal.aborted) throw new DOMException('aborted', 'AbortError');
-    if (constrainedMemoryPlatform && audioBlob.size > MAX_ANALYSIS_BYTES_CONSTRAINED) {
-        console.info('[trackmap] skipping analysis: source too large for this platform', {
-            bytes: audioBlob.size,
-            songId,
-        });
-        return null;
-    }
-    // User-configured cap (0 = unlimited). The hook normally pre-skips on the
-    // declared Song.size so we never reach here, but a source with an unknown
-    // size still gets gated against its actual bytes before we commit to a
-    // multi-hundred-MB PCM decode.
-    if (maxFileSizeBytes && audioBlob.size > maxFileSizeBytes) {
-        console.info('[trackmap] skipped: file exceeds size cap', {
-            bytes: audioBlob.size,
-            capBytes: maxFileSizeBytes,
-            songId,
-            source: 'fetched',
-        });
-        return null;
-    }
+    if (isOverCap(audioBlob.size, 'fetched')) return null;
     const arrayBuffer = await audioBlob.arrayBuffer();
     if (signal.aborted) throw new DOMException('aborted', 'AbortError');
 
@@ -249,6 +241,7 @@ export const analyzeSong = async (args: AnalyzeArgs): Promise<null | TrackmapDat
     // Supersede any in-flight worker job.
     if (currentJob && !currentJob.aborted) {
         currentJob.aborted = true;
+        currentJob.cleanup();
         currentJob.reject(new DOMException('superseded', 'AbortError'));
     }
 
@@ -257,9 +250,6 @@ export const analyzeSong = async (args: AnalyzeArgs): Promise<null | TrackmapDat
 
     const w = getWorker();
     const data = await new Promise<TrackmapData>((resolve, reject) => {
-        const thisJob = { aborted: false, reject, requestId, resolve };
-        currentJob = thisJob;
-
         // Remove BOTH listeners on every terminal path. Previously the
         // 'abort' listener was only detached when the AbortSignal was
         // GC'd, so a caller holding the controller for the track's
@@ -269,6 +259,8 @@ export const analyzeSong = async (args: AnalyzeArgs): Promise<null | TrackmapDat
             w.removeEventListener('message', onMessage);
             signal.removeEventListener('abort', onAbort);
         };
+        const thisJob = { aborted: false, cleanup, reject, requestId, resolve };
+        currentJob = thisJob;
 
         const onMessage = (event: MessageEvent<TrackmapWorkerResponse>) => {
             const res = event.data;

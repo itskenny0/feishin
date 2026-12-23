@@ -5,6 +5,7 @@ import {
     ListConfigBooleanControl,
     ListConfigTable,
 } from '/@/renderer/features/shared/components/list-config-menu';
+import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import {
     PlayerItem,
     useFullScreenPlayerStore,
@@ -35,6 +36,8 @@ export const FullScreenPlayerSettingsForm = () => {
     } = useFullScreenPlayerStore();
     const { setStore } = useFullScreenPlayerStoreActions();
     const { playerItems } = useGeneralSettings();
+    // The mobile player has a fixed metadata layout and reads none of the item settings
+    const isMobileShell = useIsMobileShell();
 
     const isTitleEnabled = !playerItems.find((item) => item.id === PlayerItem.TITLE)?.disabled;
 
@@ -74,7 +77,7 @@ export const FullScreenPlayerSettingsForm = () => {
                     min={0}
                     onChangeEnd={(value) => setStore({ dynamicImageBlur: Number(value) })}
                     step={0.5}
-                    w="50%"
+                    w="100%"
                 />
             ),
             id: 'dynamicImageBlur',
@@ -94,7 +97,7 @@ export const FullScreenPlayerSettingsForm = () => {
                     max={100}
                     min={0}
                     onChangeEnd={(value) => setStore({ opacity: Number(value) })}
-                    w="50%"
+                    w="100%"
                 />
             ),
             id: 'opacity',
@@ -124,10 +127,11 @@ export const FullScreenPlayerSettingsForm = () => {
                     max={100}
                     min={55}
                     onChangeEnd={(value) => setStore({ coverArtSize: Number(value) })}
-                    w="50%"
+                    w="100%"
                 />
             ),
             id: 'coverArtSize',
+            isHidden: isMobileShell,
             label: t('page.fullscreenPlayer.config.coverArtSize'),
         },
         {
@@ -146,6 +150,7 @@ export const FullScreenPlayerSettingsForm = () => {
                 />
             ),
             id: 'playerItemAlignment',
+            isHidden: isMobileShell,
             label: t('page.fullscreenPlayer.config.playerItemAlignment'),
         },
         {
@@ -173,7 +178,7 @@ export const FullScreenPlayerSettingsForm = () => {
                 />
             ),
             id: 'titleDisplayType',
-            isHidden: !isTitleEnabled,
+            isHidden: isMobileShell || !isTitleEnabled,
             label: t('page.fullscreenPlayer.config.titleDisplayType'),
         },
         {
@@ -189,7 +194,7 @@ export const FullScreenPlayerSettingsForm = () => {
                 />
             ),
             id: 'titleLineCount',
-            isHidden: !(isTitleEnabled && titleDisplayType === 'multiLine'),
+            isHidden: isMobileShell || !(isTitleEnabled && titleDisplayType === 'multiLine'),
             label: t('page.fullscreenPlayer.config.titleLineCount'),
         },
         {
@@ -223,9 +228,11 @@ export const FullScreenPlayerSettingsForm = () => {
             <Fieldset p="md">
                 <ListConfigTable options={playerOptions} />
             </Fieldset>
-            <Fieldset p="md">
-                <FullscreenPlayerSettings showDescription={false} />
-            </Fieldset>
+            {!isMobileShell && (
+                <Fieldset p="md">
+                    <FullscreenPlayerSettings showDescription={false} />
+                </Fieldset>
+            )}
         </Stack>
     );
 };

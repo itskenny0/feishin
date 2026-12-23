@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { t } from 'i18next';
 
 import styles from './offline-indicator.module.css';
 
@@ -28,11 +29,13 @@ export const OfflineIndicator = ({
 }: OfflineIndicatorProps) => {
     if (!visible) return null;
 
+    const label = t('page.sidebar.offline');
+
     return (
         <span
-            aria-label="Available offline"
+            aria-label={label}
             className={clsx(styles.root, className, { [styles.withSpace]: withSpace })}
-            title="Available offline"
+            title={label}
         >
             <Icon color="success" icon="cache" size={size} />
         </span>

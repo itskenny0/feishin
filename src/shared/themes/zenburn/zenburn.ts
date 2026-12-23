@@ -21,7 +21,7 @@ export const zenburn: AppThemeConfiguration = {
         'state-success': '#7f9f7f',
         'state-warning': '#efdcbc',
         surface: '#636363',
-        'surface-foreground': '#95a4b2',
+        'surface-foreground': '#dcdccc',
         white: '#dcdccc',
     },
     mode: 'dark',

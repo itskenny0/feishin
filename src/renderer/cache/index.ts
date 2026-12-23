@@ -2,6 +2,7 @@ export { applyListPageToCache } from './apply-list-page';
 export { CachedImage } from './cached-image';
 export { isCacheAvailableSync } from './capability';
 export {
+    awaitActiveCacheDb,
     clearLastOpenError,
     getActiveCacheDb,
     getLastOpenError,
@@ -11,6 +12,7 @@ export {
 } from './db';
 export { formatBytes, formatCount } from './format';
 export {
+    forgetAlbumOrder,
     resolveAlbumArtistPage,
     resolveAlbumPage,
     resolveArtistPage,
@@ -25,6 +27,7 @@ export {
     snapshotSwr,
     useCachedQuery,
     useColdFetchPending,
+    waitForActiveDb,
 } from './hooks';
 export { HydrationBanner } from './hydration-banner';
 export { preloadThumbnailUrls, resolveThumbnail } from './images';
@@ -32,10 +35,14 @@ export { useCacheLifecycle } from './lifecycle';
 export {
     buildListSignature,
     getOrComputeSorted,
+    loadAlbumArtistsRows,
     loadAlbumsRows,
+    loadArtistsRows,
     loadSongsRows,
     markRowsChangedFromPage,
     pageRefsFromItems,
+    patchCachedPlayCounts,
+    storeSorted,
 } from './local-cache';
 export {
     cacheFavoriteCount,
@@ -47,9 +54,10 @@ export {
     filterSongsLocal,
 } from './local-filter';
 export { resolveSongsByItemTypeLocal } from './local-songs-by-item';
-export { enqueueMutation } from './mutations';
+export { enqueueMutation, useQueuedMutationNetworkMode } from './mutations';
 export { OfflineDownloadBanner } from './offline-download-banner';
 export {
+    putArtistRows,
     songOwnCoverId,
     toCachedAlbumRow,
     toCachedArtistRow,

@@ -1,7 +1,13 @@
 import { openContextModal } from '@mantine/modals';
+import { lazy, Suspense } from 'react';
 
-import { SettingsHeader } from '/@/renderer/features/settings/components/settings-header';
 import { MOBILE_SHELL_QUERY } from '/@/renderer/hooks/use-breakpoint';
+
+const SettingsHeader = lazy(() =>
+    import('/@/renderer/features/settings/components/settings-header').then((module) => ({
+        default: module.SettingsHeader,
+    })),
+);
 
 // Utility module (no React tree), so sample the same query useIsMobileShell()
 // uses directly at open-time: phones in either orientation get a fullscreen
@@ -38,7 +44,11 @@ export const openSettingsModal = () => {
                       width: '100%',
                   },
         },
-        title: <SettingsHeader showUpdateAvailable />,
+        title: (
+            <Suspense fallback={null}>
+                <SettingsHeader showUpdateAvailable />
+            </Suspense>
+        ),
         transitionProps: {
             transition: isMobile ? 'slide-up' : 'pop',
         },

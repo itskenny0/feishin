@@ -18,6 +18,7 @@ import {
 import {
     useActiveNextItem,
     useActiveNowPlayingItem,
+    useRemoteQueueBounds,
 } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
@@ -167,22 +168,7 @@ export const MobileFullscreenPlayerAlbumArt = () => {
         size: requestImageSize,
         type: 'fullScreenPlayer',
     });
-    // Remote queue boundaries. `hasNext` prefers the target-reported next id;
-    // `hasPrevious` is knowable from the mirrored default-order index. When the
-    // mirror can't tell (queueIndex unknown / -1) we leave the side OPEN — the
-    // target enforces the real boundary, so a swipe just no-ops there.
-    const remoteHasNext = useRemoteTargetStore((s) => {
-        if (s.targetDeviceId === null) return false;
-        if (s.mirrored.nextItemId) return true;
-        const { queue, queueIndex } = s.mirrored;
-        // queueIndex < 0 → unknown; allow the swipe (target enforces).
-        return queueIndex < 0 || queueIndex + 1 < queue.length;
-    });
-    const remoteHasPrevious = useRemoteTargetStore((s) => {
-        if (s.targetDeviceId === null) return false;
-        // queueIndex unknown (-1) → allow; else there's a previous iff index>0.
-        return s.mirrored.queueIndex !== 0;
-    });
+    const { hasNext: remoteHasNext, hasPrevious: remoteHasPrevious } = useRemoteQueueBounds();
 
     const currentImageUrl = useCachedItemImageUrl({
         id: songCoverId(currentSong),
@@ -220,6 +206,7 @@ export const MobileFullscreenPlayerAlbumArt = () => {
         currentImageUrl,
         nextExplicit: nextSong?.explicitStatus === ExplicitStatus.EXPLICIT,
         nextImageUrl,
+        nextSongKey: nextSong?._uniqueId,
         // Radio renders its own art in a separate branch — suspend slot updates
         // then, matching the desktop fullscreen cover.
         paused: isRadioActive,
@@ -814,7 +801,6 @@ export const MobileFullscreenPlayerAlbumArt = () => {
                             src={remoteNextImageSrc}
                             style={{
                                 objectFit: useImageAspectRatio ? 'contain' : 'cover',
-                                width: useImageAspectRatio ? 'auto' : '100%',
                             }}
                         />
                     </motion.div>
@@ -864,7 +850,6 @@ export const MobileFullscreenPlayerAlbumArt = () => {
                         src={previousImageSrc}
                         style={{
                             objectFit: useImageAspectRatio ? 'contain' : 'cover',
-                            width: useImageAspectRatio ? 'auto' : '100%',
                         }}
                     />
                 </motion.div>
@@ -886,7 +871,6 @@ export const MobileFullscreenPlayerAlbumArt = () => {
                         src={nextImageSrc}
                         style={{
                             objectFit: useImageAspectRatio ? 'contain' : 'cover',
-                            width: useImageAspectRatio ? 'auto' : '100%',
                         }}
                     />
                 </motion.div>

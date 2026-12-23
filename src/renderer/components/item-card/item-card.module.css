@@ -119,9 +119,12 @@
     transition: opacity 0.2s ease-in-out;
 }
 
-.image-container:hover .favorite-badge,
-.image-container:hover .rating-badge {
-    opacity: 0;
+/* Only where the hover controls show; on touch a sticky :hover would keep the badges hidden. */
+@media (hover: hover) and (pointer: fine) {
+    .image-container:hover .favorite-badge,
+    .image-container:hover .rating-badge {
+        opacity: 0;
+    }
 }
 
 .image {
@@ -235,9 +238,11 @@
         opacity 0.2s ease-in-out;
 }
 
-.image-container:hover .detail-container.compact {
-    opacity: 0;
-    transform: translateY(100%);
+@media (hover: hover) and (pointer: fine) {
+    .image-container:hover .detail-container.compact {
+        opacity: 0;
+        transform: translateY(100%);
+    }
 }
 
 .row.muted.compact {

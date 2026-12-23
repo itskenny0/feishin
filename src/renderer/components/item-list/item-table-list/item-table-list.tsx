@@ -33,6 +33,10 @@ import { parseTableColumns } from '/@/renderer/components/item-list/helpers/pars
 import { useListHotkeys } from '/@/renderer/components/item-list/helpers/use-list-hotkeys';
 import { MobileTrackRowColumn } from '/@/renderer/components/item-list/item-table-list/columns/mobile-track-row-column';
 import { useContainerWidthTracking } from '/@/renderer/components/item-list/item-table-list/hooks/use-container-width-tracking';
+import {
+    RowWindowStore,
+    usePageRowWindow,
+} from '/@/renderer/components/item-list/item-table-list/hooks/use-page-row-window';
 import { useRowInteractionDelegate } from '/@/renderer/components/item-list/item-table-list/hooks/use-row-interaction-delegate';
 import { useStickyGroupRowPositioning } from '/@/renderer/components/item-list/item-table-list/hooks/use-sticky-group-row-positioning';
 import { useStickyHeaderPositioning } from '/@/renderer/components/item-list/item-table-list/hooks/use-sticky-header-positioning';
@@ -584,9 +588,7 @@ const VirtualizedTableGrid = ({
                             columnCount={pinnedLeftColumnCount}
                             columnWidth={columnWidth}
                             rowCount={totalRowCount}
-                            rowHeight={(index, cellProps) => {
-                                return getRowHeight(index + pinnedRowCount, cellProps);
-                            }}
+                            rowHeight={rowHeightMemoized}
                         />
                     </div>
                 )}
@@ -830,6 +832,9 @@ interface ItemTableListProps {
     enableStickyGroupRows?: boolean;
     enableStickyHeader?: boolean;
     enableVerticalBorders?: boolean;
+    // For tables at full height inside a scrolling page, where the grid itself
+    // cannot virtualize: mounts only the rows near the screen.
+    enableWindowToPageScroll?: boolean;
     getItem?: (index: number) => undefined | unknown;
     getItemIndex?: (rowId: string) => number | undefined;
     getLoadedItems?: () => unknown[];
@@ -867,7 +872,7 @@ const ItemTableListStickyUI = memo(
         enableHeader,
         enableStickyGroupRows,
         enableStickyHeader,
-        getRowHeightWrapper,
+        getRowHeight,
         groups,
         headerHeight,
         internalState,
@@ -890,7 +895,7 @@ const ItemTableListStickyUI = memo(
         enableHeader: boolean;
         enableStickyGroupRows: boolean;
         enableStickyHeader: boolean;
-        getRowHeightWrapper: (index: number) => number;
+        getRowHeight: (index: number) => number;
         groups?: TableGroupHeader[];
         headerHeight: number;
         internalState: ItemListStateActions;
@@ -935,7 +940,7 @@ const ItemTableListStickyUI = memo(
         } = useStickyTableGroupRows({
             containerRef,
             enabled: enableStickyGroupRows && !!groups && groups.length > 0,
-            getRowHeight: getRowHeightWrapper,
+            getRowHeight,
             groups,
             headerHeight,
             mainGridRef: rowRef,
@@ -1127,8 +1132,8 @@ const ItemTableListStickyUI = memo(
             }
             const groupHeaderIndex = headerOffset + cumulativeDataIndex + stickyGroupIndex;
 
-            return getRowHeightWrapper(groupHeaderIndex);
-        }, [stickyGroupIndex, groups, getRowHeightWrapper, enableHeader, rowHeight, size]);
+            return getRowHeight(groupHeaderIndex);
+        }, [stickyGroupIndex, groups, getRowHeight, enableHeader, rowHeight, size]);
 
         const StickyGroupRow = useMemo(() => {
             if (!shouldRenderStickyGroupRow || stickyGroupIndex === null || !groups) {
@@ -1248,6 +1253,25 @@ const ItemTableListStickyUI = memo(
 
 ItemTableListStickyUI.displayName = 'ItemTableListStickyUI';
 
+const PageWindowedCell = ({
+    CellComponent,
+    cellProps,
+    rowWindow,
+}: {
+    CellComponent: JSXElementConstructor<CellComponentProps<TableItemProps>>;
+    cellProps: CellComponentProps<TableItemProps>;
+    rowWindow: RowWindowStore;
+}) => {
+    // An album cover hangs down from its group's first row, over rows that can
+    // still be on screen when that row is not.
+    const isAlbumGroup = cellProps.columns[cellProps.columnIndex]?.id === TableColumn.ALBUM_GROUP;
+    const isMounted = useSyncExternalStore(
+        rowWindow.subscribe,
+        () => isAlbumGroup || rowWindow.contains(cellProps.rowIndex),
+    );
+    return isMounted ? <CellComponent {...cellProps} /> : <div style={cellProps.style} />;
+};
+
 const MobileTrackRowCell = (cellProps: CellComponentProps<TableItemProps>) => {
     // Same live-version subscription as MemoizedCellRouter — see
     // table-version-store.ts.
@@ -1298,6 +1322,7 @@ const BaseItemTableList = ({
     enableStickyGroupRows = false,
     enableStickyHeader = false,
     enableVerticalBorders = false,
+    enableWindowToPageScroll = false,
     getItem,
     getItemIndex,
     getLoadedItems,
@@ -1324,10 +1349,15 @@ const BaseItemTableList = ({
     // selection, context menus, drag wiring and the play handlers are all
     // reused untouched; only the column model + cell renderer change.
     const isMobileShell = useIsMobileShell();
-    const useMobileTrackRows = isMobileShell && SONG_LIKE_ITEM_TYPES.has(itemType);
+    // Playlist edit mode keeps the column table: the mobile row has no reorder controls.
+    const useMobileTrackRows =
+        isMobileShell &&
+        SONG_LIKE_ITEM_TYPES.has(itemType) &&
+        !columnsProp.some((column) => column.id === TableColumn.PLAYLIST_REORDER);
 
     const columns = useMobileTrackRows ? MOBILE_ROW_COLUMNS : columnsProp;
-    const autoFitColumns = useMobileTrackRows ? true : autoFitColumnsProp;
+    // A phone cannot usefully scroll a table sideways, so always fit it to the screen.
+    const autoFitColumns = isMobileShell || autoFitColumnsProp;
     const enableHeader = useMobileTrackRows ? false : enableHeaderProp;
     const CellComponent = useMobileTrackRows ? MobileTrackRowCell : CellComponentProp;
     // Album grouping is rendered by the desktop column router, which the mobile
@@ -1371,7 +1401,7 @@ const BaseItemTableList = ({
     }, []);
 
     useEffect(() => {
-        setAlbumGroupContentHeights(new Map());
+        setAlbumGroupContentHeights((prev) => (prev.size ? new Map() : prev));
     }, [albumGroupShowFavoriteRating, albumGroupVerticalLayout, baseItemCount]);
 
     const totalItemCount = enableHeader ? baseItemCount + 1 : baseItemCount;
@@ -1656,28 +1686,6 @@ const BaseItemTableList = ({
         scrollSyncKey,
     });
 
-    // Create a wrapper for getRowHeight that doesn't require cellProps (for sticky group rows hook)
-    const getRowHeightWrapper = useCallback(
-        (index: number) => {
-            const height =
-                size === 'compact'
-                    ? TableItemSize.COMPACT
-                    : size === 'large'
-                      ? TableItemSize.LARGE
-                      : TableItemSize.DEFAULT;
-
-            const baseHeight = typeof rowHeight === 'number' ? rowHeight : height;
-
-            // If enableHeader is true and this is the first sticky row, use fixed header height
-            if (enableHeader && index === 0 && pinnedRowCount > 0) {
-                return headerHeight;
-            }
-
-            return baseHeight;
-        },
-        [enableHeader, headerHeight, rowHeight, pinnedRowCount, size],
-    );
-
     const dataRef = useRef(data);
     const getLoadedItemsRef = useRef(getLoadedItems);
     dataRef.current = data;
@@ -1712,6 +1720,13 @@ const BaseItemTableList = ({
         },
         [],
     );
+
+    const rowWindow = usePageRowWindow({
+        containerRef,
+        enabled: enableWindowToPageScroll,
+        getRowHeight: getRowHeightAtIndex,
+        rowCount: totalRowCount + pinnedRowCount,
+    });
 
     // Maps a data index to a row index, accounting for inserted group header rows
     // (e.g. the Up Next sections). Without this, scrollToIndex lands on a group
@@ -1918,16 +1933,21 @@ const BaseItemTableList = ({
     const optimizedCellComponent = useMemo<
         JSXElementConstructor<CellComponentProps<TableItemProps>>
     >(() => {
-        if (CellComponent && CellComponent !== ItemTableListColumn) {
-            return CellComponent;
-        }
+        const Cell =
+            CellComponent && CellComponent !== ItemTableListColumn
+                ? CellComponent
+                : (cellProps: CellComponentProps<TableItemProps>) => (
+                      <MemoizedCellRouter
+                          {...cellProps}
+                          columnCellComponents={columnCellComponents}
+                      />
+                  );
+        if (!enableWindowToPageScroll) return Cell;
 
-        return (cellProps: CellComponentProps<TableItemProps>) => {
-            return (
-                <MemoizedCellRouter {...cellProps} columnCellComponents={columnCellComponents} />
-            );
-        };
-    }, [CellComponent, columnCellComponents]);
+        return (cellProps: CellComponentProps<TableItemProps>) => (
+            <PageWindowedCell CellComponent={Cell} cellProps={cellProps} rowWindow={rowWindow} />
+        );
+    }, [CellComponent, columnCellComponents, enableWindowToPageScroll, rowWindow]);
 
     const tableMotion = (
         <motion.div
@@ -1943,7 +1963,7 @@ const BaseItemTableList = ({
             ref={mergedContainerRef}
             tabIndex={0}
             {...animationProps.fadeIn}
-            transition={{ duration: enableEntranceAnimation ? 0.3 : 0, ease: 'anticipate' }}
+            transition={{ duration: enableEntranceAnimation ? 0.15 : 0, ease: 'easeOut' }}
         >
             <ItemTableListStickyUI
                 calculatedColumnWidths={displayColumnWidths}
@@ -1953,7 +1973,7 @@ const BaseItemTableList = ({
                 enableHeader={!!enableHeader}
                 enableStickyGroupRows={!!enableStickyGroupRows}
                 enableStickyHeader={!!enableStickyHeader}
-                getRowHeightWrapper={getRowHeightWrapper}
+                getRowHeight={getRowHeightAtIndex}
                 groups={groups}
                 headerHeight={headerHeight}
                 internalState={internalState}

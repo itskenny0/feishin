@@ -56,6 +56,8 @@ export class SessionsPoller {
      */
     private fallbackMode = false;
     private isRunning = false;
+    /** Target the miss counters below belong to. */
+    private missTargetId: null | string = null;
     private mode: 'active' | 'idle' = 'idle';
     private offlineSince = 0;
 
@@ -162,6 +164,11 @@ export class SessionsPoller {
         const state = useRemoteTargetStore.getState();
         const actions = state.actions;
         if (!state.targetDeviceId) return;
+        if (state.targetDeviceId !== this.missTargetId) {
+            this.missTargetId = state.targetDeviceId;
+            this.offlineSince = 0;
+            this.consecutiveMisses = 0;
+        }
         // 'connecting' / 'transferring' are pre-mirror states owned by the
         // picker's connect-toast lifecycle (with its own ~8s timeout). Don't
         // touch them from here — leave the picker to roll back on failure.
@@ -175,10 +182,10 @@ export class SessionsPoller {
         this.consecutiveMisses += 1;
         if (this.consecutiveMisses < MISS_DEBOUNCE_FRAMES) return;
 
-        // `!offlineSince` also starts the clock after a poller restart (the hook
-        // restarts it on every picker open/close): stop() zeroes the clock while
-        // the store stays 'reconnecting', which read as a 60s+ elapsed budget
-        // and dropped the target on the very next sustained miss.
+        // `!offlineSince` also starts the clock after a poller restart (e.g. a
+        // token refresh): stop() zeroes the clock while the store stays
+        // 'reconnecting', which read as a 60s+ elapsed budget and dropped the
+        // target on the very next sustained miss.
         if (state.status === 'connected' || state.status === 'idle' || !this.offlineSince) {
             if (state.status !== 'reconnecting') actions.setStatus('reconnecting');
             this.offlineSince = Date.now();

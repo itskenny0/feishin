@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react';
 import z from 'zod';
 
 import { api } from '/@/renderer/api';
+import { useCacheStore } from '/@/renderer/cache/store';
 import {
     GeneralSettingsSchema,
     getServerById,
@@ -15,7 +16,12 @@ import {
 import { BaseImage, ImageProps } from '/@/shared/components/image/image';
 import { useNativeImage } from '/@/shared/components/image/use-native-image';
 import { useImageHashUrl } from '/@/shared/hooks/use-image-hash-url';
-import { ExplicitStatus, ImageRequest, LibraryItem } from '/@/shared/types/domain-types';
+import {
+    ExplicitStatus,
+    ImageRequest,
+    LibraryItem,
+    ServerType,
+} from '/@/shared/types/domain-types';
 
 const getUnloaderIcon = (itemType: LibraryItem) => {
     switch (itemType) {
@@ -190,9 +196,18 @@ export const useItemImageRequest = (args: UseItemImageUrlProps) => {
     const sizeByType: number | undefined = type ? imageRes[type] : undefined;
 
     const variant = surfaceToVariant(type);
+    const cacheAvailable = useCacheStore((s) => s.cacheAvailable !== false);
 
     return useMemo(() => {
         const effectiveSize = size ?? sizeByType;
+        const targetServerId = args.serverId || serverId;
+        // Only the current server's cover cache is open, and only Jellyfin
+        // servers have one (with a sweep filling it). Untagged requests load
+        // straight from the server.
+        const isCacheable =
+            cacheAvailable &&
+            targetServerId === serverId &&
+            getServerById(targetServerId)?.type === ServerType.JELLYFIN;
         if (imageUrl) {
             return {
                 // Tag the request with cacheItemId/cacheSize when we know
@@ -205,7 +220,7 @@ export const useItemImageRequest = (args: UseItemImageUrlProps) => {
                 // the URL — otherwise the cover bypasses the cache and
                 // re-downloads from the server even though the sweep cached
                 // it keyed by that id.
-                cacheItemId: id ?? cacheIdFromImageUrl(imageUrl),
+                cacheItemId: isCacheable ? (id ?? cacheIdFromImageUrl(imageUrl)) : undefined,
                 cacheKey: imageUrl,
                 cacheSize: effectiveSize,
                 url: imageUrl,
@@ -217,7 +232,6 @@ export const useItemImageRequest = (args: UseItemImageUrlProps) => {
             return undefined;
         }
 
-        const targetServerId = args.serverId || serverId;
         let baseUrl: string | undefined;
 
         if (useRemoteUrl) {
@@ -233,11 +247,22 @@ export const useItemImageRequest = (args: UseItemImageUrlProps) => {
         if (!remote) return undefined;
         return {
             ...remote,
-            cacheItemId: id,
+            cacheItemId: isCacheable ? id : undefined,
             cacheSize: effectiveSize,
             variant,
         } satisfies ImageRequest;
-    }, [args.serverId, id, imageUrl, itemType, serverId, size, sizeByType, useRemoteUrl, variant]);
+    }, [
+        args.serverId,
+        cacheAvailable,
+        id,
+        imageUrl,
+        itemType,
+        serverId,
+        size,
+        sizeByType,
+        useRemoteUrl,
+        variant,
+    ]);
 };
 
 export function getItemImageRequest(args: UseItemImageUrlProps) {

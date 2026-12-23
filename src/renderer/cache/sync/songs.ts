@@ -3,7 +3,7 @@ import type { CachedSong } from '../types';
 import type { SweepContext } from './sweep';
 
 import { toCachedSongRow } from '../row-mappers';
-import { runSweep } from './sweep';
+import { ALL_MUSIC_FOLDERS, runSweep } from './sweep';
 
 import { controller } from '/@/renderer/api/controller';
 import { ServerListItem, SongListSort, SortOrder } from '/@/shared/types/domain-types';
@@ -17,11 +17,12 @@ const DELTA_SAFETY_MS = 60_000;
 // Lean Jellyfin Fields for the SWEEP path only (overrides the heavier
 // JF_FIELDS.SONG via _custom — note that constant is shared by EVERY song path
 // incl. playback queue building, so it must NOT be edited directly). Drops
-// People, Tags, ProviderIds, ParentId, Genres(name-only) — none read by the
+// People, Tags, ProviderIds, ParentId - none read by the
 // cache/search/filter/sort/index path. KEEPS: DateCreated (drives the delta
-// short-circuit), MediaSources (the `channels` offline sort), SortName (name
-// sort). Detail / queue / playlist / download fetches keep the full fields.
-const LEAN_SONG_SWEEP_FIELDS = ['DateCreated', 'MediaSources', 'SortName'];
+// short-circuit), Genres (Jellyfin only returns GenreItems, the source of
+// `genres`, when it is requested), MediaSources (the `channels` offline sort),
+// SortName (name sort). Detail / queue / playlist / download fetches keep the full fields.
+const LEAN_SONG_SWEEP_FIELDS = ['DateCreated', 'Genres', 'MediaSources', 'SortName'];
 
 const fetchSongsPage =
     (server: ServerListItem, deltaMode: boolean) =>
@@ -38,6 +39,7 @@ const fetchSongsPage =
                     Fields: LEAN_SONG_SWEEP_FIELDS,
                 },
                 limit,
+                musicFolderId: ALL_MUSIC_FOLDERS,
                 sortBy: deltaMode ? SongListSort.RECENTLY_ADDED : SongListSort.NAME,
                 sortOrder: deltaMode ? SortOrder.DESC : SortOrder.ASC,
                 startIndex,
@@ -68,7 +70,10 @@ const songCreatedAtMs = (song: CachedSong): number | undefined => {
     return Number.isFinite(ms) ? ms : undefined;
 };
 
-export const runSongsSweep = async (ctx: SweepContext, server: ServerListItem): Promise<void> => {
+export const runSongsSweep = async (
+    ctx: SweepContext,
+    server: ServerListItem,
+): Promise<boolean> => {
     const meta = await ctx.db.syncMeta.get('songs');
     const deltaCutoffMs =
         meta?.lastFullSyncAt && meta.hydrationState === 'full'
@@ -84,6 +89,7 @@ export const runSongsSweep = async (ctx: SweepContext, server: ServerListItem): 
         deltaCutoffMs,
         fetchPage: fetchSongsPage(server, deltaCutoffMs !== undefined),
         itemDateMs: songCreatedAtMs,
+        reconcile: { id: (row) => row.Id },
         writePage: writeSongsPage,
     });
 };

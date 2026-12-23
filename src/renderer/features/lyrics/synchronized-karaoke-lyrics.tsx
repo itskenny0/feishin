@@ -12,6 +12,13 @@ import {
     normalizeLyrics,
 } from '/@/renderer/features/lyrics/api/lyrics-utils';
 import { LyricsScrollContent } from '/@/renderer/features/lyrics/components/lyrics-scroll-content';
+import {
+    getLyricsClockSec,
+    getLyricsClockStatus,
+    isLyricsClockRemote,
+    subscribeLyricsClockProgress,
+    subscribeLyricsClockStatus,
+} from '/@/renderer/features/lyrics/hooks/lyrics-clock';
 import { SyncedRomajiLyrics } from '/@/renderer/features/lyrics/hooks/use-furigana-lyrics';
 import { useLyricsAnimationEngine } from '/@/renderer/features/lyrics/hooks/use-lyrics-animation-engine';
 import {
@@ -20,8 +27,6 @@ import {
 } from '/@/renderer/features/lyrics/hooks/use-synchronized-lyrics-base';
 import { KaraokeLyricLine } from '/@/renderer/features/lyrics/karaoke-lyric-line';
 import { LyricLine } from '/@/renderer/features/lyrics/lyric-line';
-import { subscribePlayerStatus, usePlayerStoreBase } from '/@/renderer/store';
-import { subscribePlayerProgress, useTimestampStoreBase } from '/@/renderer/store/timestamp.store';
 import {
     FullLyricsMetadata,
     LyricAgent,
@@ -45,6 +50,8 @@ export interface SynchronizedKaraokeLyricsProps extends Omit<FullLyricsMetadata,
 }
 
 const SEEK_DETECT_THRESHOLD_MS = 500;
+// A Connect target's polled position jitters by more than a local seek does.
+const REMOTE_SEEK_DETECT_THRESHOLD_MS = 2500;
 const PREVIEW_FONT_SIZE = 20;
 const PREVIEW_GAP = 20;
 
@@ -88,12 +95,12 @@ export const SynchronizedKaraokeLyrics = ({
 
     const normalizedLyrics = useMemo(() => normalizeLyrics(lyrics), [lyrics]);
     const rafRef = useRef<null | number>(null);
-    const statusRef = useRef(usePlayerStoreBase.getState().player.status);
+    const statusRef = useRef(getLyricsClockStatus());
     const lastSyncedTimeRef = useRef(0);
     const playbackAnchorRef = useRef({
         // eslint-disable-next-line react-hooks/purity
         eventCreationTime: Date.now(),
-        timeMs: useTimestampStoreBase.getState().timestamp * 1000,
+        timeMs: getLyricsClockSec() * 1000,
     });
 
     const {
@@ -113,7 +120,6 @@ export const SynchronizedKaraokeLyrics = ({
         lyrics: normalizedLyrics,
         paddingLeft: effectivePaddingLeft,
         paddingRight: effectivePaddingRight,
-        scrollContainerId: LYRICS_SCROLL_CONTAINER_ID,
     });
 
     const handleContainerClick = useCallback(
@@ -203,7 +209,7 @@ export const SynchronizedKaraokeLyrics = ({
     }, [delayMsRef, stopRaf, syncAtTime]);
 
     const syncFromCurrentTimestamp = useCallback(() => {
-        const timestamp = useTimestampStoreBase.getState().timestamp;
+        const timestamp = getLyricsClockSec();
         updatePlaybackAnchor(timestamp);
         const isPlaying = statusRef.current === PlayerStatus.PLAYING;
         const timeInMs = timestamp * 1000 + delayMsRef.current;
@@ -250,7 +256,7 @@ export const SynchronizedKaraokeLyrics = ({
         const frame = requestAnimationFrame(() => {
             rebuildLyricsData();
 
-            const timestamp = useTimestampStoreBase.getState().timestamp;
+            const timestamp = getLyricsClockSec();
             const isPlaying = statusRef.current === PlayerStatus.PLAYING;
             syncAtTime(timestamp * 1000 + delayMsRef.current, isPlaying, {
                 eventCreationTime: playbackAnchorRef.current.eventCreationTime,
@@ -271,9 +277,9 @@ export const SynchronizedKaraokeLyrics = ({
     ]);
 
     useEffect(() => {
-        statusRef.current = usePlayerStoreBase.getState().player.status;
+        statusRef.current = getLyricsClockStatus();
 
-        const unsubscribe = subscribePlayerStatus(({ status }) => {
+        const unsubscribe = subscribeLyricsClockStatus((status) => {
             statusRef.current = status;
 
             if (status !== PlayerStatus.PLAYING) {
@@ -293,13 +299,14 @@ export const SynchronizedKaraokeLyrics = ({
     }, [startRaf, stopRaf, syncFromCurrentTimestamp]);
 
     useEffect(() => {
-        const unsubscribe = subscribePlayerProgress(({ timestamp }) => {
+        const unsubscribe = subscribeLyricsClockProgress((timestamp) => {
             const isPlaying = statusRef.current === PlayerStatus.PLAYING;
             const timeInMs = timestamp * 1000 + delayMsRef.current;
             const previousTimeMs = lastSyncedTimeRef.current;
-            const isSeek =
-                previousTimeMs > 0 &&
-                Math.abs(timeInMs - previousTimeMs) > SEEK_DETECT_THRESHOLD_MS;
+            const thresholdMs = isLyricsClockRemote()
+                ? REMOTE_SEEK_DETECT_THRESHOLD_MS
+                : SEEK_DETECT_THRESHOLD_MS;
+            const isSeek = previousTimeMs > 0 && Math.abs(timeInMs - previousTimeMs) > thresholdMs;
 
             updatePlaybackAnchor(timestamp);
 
@@ -397,10 +404,14 @@ export const SynchronizedKaraokeLyrics = ({
                         idx,
                         translatedLyrics?.split('\n')[idx],
                     );
-                    const extraOverlays = extraOverlayLyrics?.map((overlayLyrics) => ({
-                        cueLines: getOverlayCueLinesForLine(overlayLyrics, lineStartMs, idx),
-                        text: getOverlayText(overlayLyrics, lineStartMs, idx),
-                    }));
+                    // undefined, not [], when there is nothing: a new array per
+                    // render would defeat the line's memo.
+                    const extraOverlays = extraOverlayLyrics?.length
+                        ? extraOverlayLyrics.map((overlayLyrics) => ({
+                              cueLines: getOverlayCueLinesForLine(overlayLyrics, lineStartMs, idx),
+                              text: getOverlayText(overlayLyrics, lineStartMs, idx),
+                          }))
+                        : undefined;
 
                     if (!rawLine.cueLines?.length) {
                         return (

@@ -2,14 +2,12 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 
 import { api } from '/@/renderer/api';
-import { queryKeys } from '/@/renderer/api/query-keys';
-import { infiniteLoaderDataQueryKey } from '/@/renderer/components/item-list/helpers/item-list-infinite-loader';
-import { MutationHookArgs } from '/@/renderer/lib/react-query';
 import {
-    CreatePlaylistArgs,
-    CreatePlaylistResponse,
-    LibraryItem,
-} from '/@/shared/types/domain-types';
+    cachePlaylist,
+    refreshPlaylistLists,
+} from '/@/renderer/features/playlists/mutations/refresh-playlists';
+import { MutationHookArgs } from '/@/renderer/lib/react-query';
+import { CreatePlaylistArgs, CreatePlaylistResponse } from '/@/shared/types/domain-types';
 
 export const useCreatePlaylist = (args: MutationHookArgs) => {
     const { options } = args || {};
@@ -23,17 +21,10 @@ export const useCreatePlaylist = (args: MutationHookArgs) => {
             });
         },
         ...options,
-        onSuccess: (data, variables, context) => {
+        onSuccess: async (data, variables, context) => {
             const { serverId } = variables.apiClientProps;
-            queryClient.invalidateQueries({
-                exact: false,
-                queryKey: queryKeys.playlists.root(serverId),
-            });
-
-            queryClient.invalidateQueries({
-                exact: false,
-                queryKey: infiniteLoaderDataQueryKey(serverId, LibraryItem.PLAYLIST),
-            });
+            if (data?.id) await cachePlaylist(serverId, data.id);
+            refreshPlaylistLists(queryClient, serverId);
             options?.onSuccess?.(data, variables, context);
         },
     });

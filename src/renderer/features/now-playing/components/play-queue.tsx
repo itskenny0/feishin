@@ -22,7 +22,10 @@ import { useItemListColumnReorder } from '/@/renderer/components/item-list/helpe
 import { useItemListColumnResize } from '/@/renderer/components/item-list/helpers/use-item-list-column-resize';
 import { ItemListHandle } from '/@/renderer/components/item-list/types';
 import { eventEmitter } from '/@/renderer/events/event-emitter';
-import { buildRemoteQueueView } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
+import {
+    buildRemoteQueueView,
+    remoteRowId,
+} from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { useIsPlayerFetching, usePlayer } from '/@/renderer/features/player/context/player-context';
 import { EmptyState } from '/@/renderer/features/shared/components/empty-state';
@@ -135,7 +138,7 @@ export const PlayQueue = forwardRef<ItemListHandle, QueueProps>(
             });
             return view.map((song, idx) => ({
                 ...(song as Song),
-                _uniqueId: `remote:${song.id}:${idx}`,
+                _uniqueId: remoteRowId(song.id, idx),
             })) as QueueSong[];
         }, [isRemote, remoteQueue, remoteQueueIndex, remoteUpcomingItemIds]);
 
@@ -366,6 +369,7 @@ export const PlayQueue = forwardRef<ItemListHandle, QueueProps>(
                     <PlayQueueTable
                         activeRowId={currentSongUniqueId}
                         autoFitColumns={table.autoFitColumns}
+                        autoScrollToActiveRow={followCurrentSong && !isRemote}
                         columns={table.columns}
                         data={filteredData}
                         enableAlternateRowColors={table.enableAlternateRowColors}

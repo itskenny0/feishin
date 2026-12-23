@@ -6,7 +6,7 @@ import {
 } from '/@/renderer/features/radio/hooks/use-radio-player';
 import {
     useFullscreenAutoOpenTimeout,
-    useFullScreenPlayerStore,
+    useFullScreenPlayerOverlayState,
     usePlayerStatus,
     useSetFullScreenPlayerStore,
 } from '/@/renderer/store';
@@ -28,7 +28,7 @@ export const useFullscreenAutoOpen = () => {
     const status = usePlayerStatus();
     const isRadioActive = useIsRadioActive();
     const { isPlaying: isRadioPlaying } = useRadioPlayer();
-    const { expanded } = useFullScreenPlayerStore();
+    const { expanded, visualizerExpanded } = useFullScreenPlayerOverlayState();
     const setFullScreenPlayerStore = useSetFullScreenPlayerStore();
 
     const isPlaying = status === PlayerStatus.PLAYING || (isRadioActive && isRadioPlaying);
@@ -37,7 +37,7 @@ export const useFullscreenAutoOpen = () => {
     const lastResetAtRef = useRef(0);
 
     useEffect(() => {
-        if (!timeoutMinutes || !isPlaying || expanded) {
+        if (!timeoutMinutes || !isPlaying || expanded || visualizerExpanded) {
             return;
         }
 
@@ -80,5 +80,5 @@ export const useFullscreenAutoOpen = () => {
                 window.removeEventListener(event, onActivity);
             }
         };
-    }, [timeoutMinutes, isPlaying, expanded, setFullScreenPlayerStore]);
+    }, [timeoutMinutes, isPlaying, expanded, visualizerExpanded, setFullScreenPlayerStore]);
 };

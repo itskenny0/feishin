@@ -60,16 +60,11 @@ export const FolderTreeBrowser = ({ fetchFolder, rootFolderQuery }: FolderTreeBr
     const previousFolderPathRef = useRef<Array<{ id: string; name: string }>>([]);
     const lastInternalFolderPathRef = useRef<Array<{ id: string; name: string }> | null>(null);
 
-    // Initialize root folder children when data is loaded
+    // Initialize (and, after a refresh, update) the root folder children
     useEffect(() => {
-        if (rootFolderQuery.data?.children?.folders && !loadedNodes.has('0')) {
-            setLoadedNodes((prev) => {
-                const newMap = new Map(prev);
-                newMap.set('0', rootFolderQuery.data?.children?.folders || []);
-                return newMap;
-            });
-        }
-    }, [rootFolderQuery.data, loadedNodes]);
+        const folders = rootFolderQuery.data?.children?.folders;
+        if (folders) setLoadedNodes((prev) => new Map(prev).set('0', folders));
+    }, [rootFolderQuery.data]);
 
     // Fetch folder when expanding a node
     const fetchFolderChildren = useCallback(
@@ -78,30 +73,26 @@ export const FolderTreeBrowser = ({ fetchFolder, rootFolderQuery }: FolderTreeBr
                 return;
             }
 
+            // Nothing is recorded on failure, and the node is collapsed again,
+            // so the next click retries.
+            const forget = () =>
+                setExpandedNodes((prev) => {
+                    const next = new Set(prev);
+                    next.delete(folderId);
+                    return next;
+                });
+
             try {
                 const result = await fetchFolder(folderId);
-
-                if (result?.children?.folders) {
-                    setLoadedNodes((prev) => {
-                        const newMap = new Map(prev);
-                        const folders = result?.children?.folders || [];
-                        newMap.set(folderId, folders);
-                        return newMap;
-                    });
-                } else {
-                    // Even if no children, mark as loaded to avoid refetching
-                    setLoadedNodes((prev) => {
-                        const newMap = new Map(prev);
-                        newMap.set(folderId, []);
-                        return newMap;
-                    });
+                if (!result) {
+                    forget();
+                    return;
                 }
+                setLoadedNodes((prev) =>
+                    new Map(prev).set(folderId, result.children?.folders || []),
+                );
             } catch {
-                setLoadedNodes((prev) => {
-                    const newMap = new Map(prev);
-                    newMap.set(folderId, []);
-                    return newMap;
-                });
+                forget();
             }
         },
         [fetchFolder, loadedNodes],
@@ -305,6 +296,12 @@ export const FolderTreeBrowser = ({ fetchFolder, rootFolderQuery }: FolderTreeBr
             currentFolderId,
             data: flattenedNodes,
             handleNodeClick,
+            // The one row in the Tab order: the open folder, else the first row
+            // (at the root, or when the open folder is under a collapsed parent).
+            tabStopIndex: Math.max(
+                0,
+                flattenedNodes.findIndex((node) => node.folder.id === currentFolderId),
+            ),
             toggleNode,
         }),
         [currentFolderId, flattenedNodes, handleNodeClick, toggleNode],
@@ -473,6 +470,7 @@ const RowComponent = ({
     handleNodeClick,
     index,
     style,
+    tabStopIndex,
     toggleNode,
 }: RowComponentProps<{
     currentFolderId: null | string;
@@ -483,6 +481,7 @@ const RowComponent = ({
         isExpanded: boolean,
         isCurrentFolder: boolean,
     ) => void;
+    tabStopIndex: number;
     toggleNode: (folderId: string, hasChildren: boolean, folder?: Folder) => void;
 }>) => {
     const item = data[index];
@@ -649,7 +648,7 @@ const RowComponent = ({
                     ...style,
                     paddingLeft: `${paddingLeft}px`,
                 }}
-                tabIndex={isActive || (currentFolderId === null && index === 0) ? 0 : -1}
+                tabIndex={index === tabStopIndex ? 0 : -1}
             >
                 <div className={styles.rowContent}>
                     {item.hasChildren ? (

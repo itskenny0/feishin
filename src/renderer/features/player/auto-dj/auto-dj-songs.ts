@@ -124,8 +124,12 @@ const collectSongsSimilar = async (args: AutoDjSongCollectArgs): Promise<Song[]>
                 }),
             });
 
-            if (!args.trySimilarSongs) {
-                const randomSongCount = Math.max(1, Math.ceil(genreLimit * 0.2));
+            // A fifth of the request is random "spice"; the rest stays in the genre
+            const spiceCount = Math.floor(args.itemCount * 0.2);
+
+            if (!args.trySimilarSongs && spiceCount > 0) {
+                // Larger pool than needed so queued songs can be filtered out
+                const randomSongCount = 10;
 
                 const randomSongs = await args.queryClient.fetchQuery({
                     ...songsQueries.random({
@@ -134,7 +138,7 @@ const collectSongsSimilar = async (args: AutoDjSongCollectArgs): Promise<Song[]>
                     }),
                 });
 
-                const spiceSlotsToFill = Math.min(randomSongCount, remainingCount());
+                const spiceSlotsToFill = Math.min(spiceCount, remainingCount());
                 const shuffledSpiceSongs = shuffleInPlace(
                     randomSongs.items.filter((song) =>
                         isSongAvailable(

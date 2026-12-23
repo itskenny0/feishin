@@ -285,6 +285,65 @@ export const parseTcpTarget = (
     }
 };
 
+/** Delay before the first reconnect attempt; doubles while the broker stays away. */
+export const RECONNECT_PERIOD_MS = 4_000;
+const MAX_RECONNECT_PERIOD_MS = 60_000;
+
+/**
+ * Timer behind mqtt.js' keepalive. The default runs in a Web Worker, which keeps
+ * ticking on time in a hidden desktop window. On Android the page clock falls
+ * behind a worker that is first created after the device has slept, so every
+ * interval fires at once and each connection dies with 'Keepalive timeout'.
+ */
+export const getTimerVariant = (): 'auto' | 'native' => (isAndroidPlatform() ? 'native' : 'auto');
+
+/**
+ * Slow down reconnects while the broker is unreachable (a phone away from home)
+ * and retry right away when the network or the app comes back. Returns a cleanup
+ * for the window listeners.
+ */
+export const attachReconnectBackoff = (client: MqttClient): (() => void) => {
+    let hasConnected = false;
+    let isWaiting = false;
+    let period = RECONNECT_PERIOD_MS;
+    const setPeriod = (next: number) => {
+        if (next === period) return;
+        period = next;
+        // mqtt.js reads the option whenever it arms its reconnect timer.
+        client.options.reconnectPeriod = next;
+    };
+
+    client.on('connect', () => {
+        hasConnected = true;
+        isWaiting = false;
+        setPeriod(RECONNECT_PERIOD_MS);
+    });
+    client.on('reconnect', () => {
+        isWaiting = false;
+    });
+    client.on('close', () => {
+        if (!hasConnected) setPeriod(Math.min(period * 2, MAX_RECONNECT_PERIOD_MS));
+        hasConnected = false;
+        isWaiting = true;
+    });
+
+    const wake = () => {
+        if (client.connected) return;
+        setPeriod(RECONNECT_PERIOD_MS);
+        // Not during an attempt: mqtt.js would open a second stream next to it.
+        if (isWaiting) client.reconnect();
+    };
+    const handleVisibility = () => {
+        if (document.visibilityState === 'visible') wake();
+    };
+    window.addEventListener('online', wake);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+        window.removeEventListener('online', wake);
+        document.removeEventListener('visibilitychange', handleVisibility);
+    };
+};
+
 export interface PeerClientStartArgs {
     /** External broker password — only used when non-empty. Overrides the
      *  default room-key-as-password used against the embedded broker. */
@@ -323,6 +382,7 @@ export interface PeerEvents {
 interface ActiveSession {
     args: PeerClientStartArgs;
     client: MqttClient;
+    detachBackoff: () => void;
     events: PeerEvents;
     selfAddress: PeerAddress;
 }
@@ -597,8 +657,11 @@ export const startPeerClient = (args: PeerClientStartArgs, events: PeerEvents = 
         // client to v4 avoids a CONNACK "Unacceptable protocol version"
         // bounce on the very first connect.
         protocolVersion: 4,
-        reconnectPeriod: 4_000,
+        // A command pressed while offline must not reach the target minutes later.
+        queueQoSZero: false,
+        reconnectPeriod: RECONNECT_PERIOD_MS,
         rejectUnauthorized: args.tls !== false,
+        timerVariant: getTimerVariant(),
         username: useExternalAuth ? args.brokerUsername : args.userId,
         will: {
             payload: presencePayload(false, args.jellyfinDeviceId),
@@ -623,7 +686,13 @@ export const startPeerClient = (args: PeerClientStartArgs, events: PeerEvents = 
     // (C3 stale-session guard, presence publish, message routing) is identical
     // regardless of transport.
     const wire = (client: MqttClient): void => {
-        session = { args, client, events, selfAddress };
+        session = {
+            args,
+            client,
+            detachBackoff: attachReconnectBackoff(client),
+            events,
+            selfAddress,
+        };
         wireClient(session, loggedUrl, presenceTopic);
     };
 
@@ -895,6 +964,7 @@ export const stopPeerClient = (): void => {
     const s = session;
     if (!s) return;
     session = null;
+    s.detachBackoff();
     // Detach our event handlers before end() so the close/error/offline
     // events mqtt.js fires during teardown can't race a fresh
     // startPeerClient and flicker the new session's UI to 'disconnected'.

@@ -25,10 +25,10 @@ import {
     markSearchDirty,
     prepareExplicitRefresh,
     readSnapshot,
+    toCachedPlaylistRow,
     useCachedQuery,
 } from '/@/renderer/cache';
 import {
-    Playlist,
     PlaylistDetailQuery,
     PlaylistDetailResponse,
     PlaylistListQuery,
@@ -72,14 +72,6 @@ interface PlaylistSongListSuspenseQueryArgs {
     queryKey?: QueryKey;
     serverId: string | undefined;
 }
-
-const toCachedPlaylistRow = (playlist: Playlist) => ({
-    __cachedAt: Date.now(),
-    DateLastSaved: '',
-    Id: playlist.id,
-    Payload: playlist,
-    SortName: playlist.name ?? '',
-});
 
 // ---------------------------------------------------------------------------
 // List

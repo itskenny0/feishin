@@ -11,13 +11,15 @@ import { startHaClient, stopHaClient } from './ha-mqtt-client';
 
 import { useCurrentServer } from '/@/renderer/store/auth.store';
 import { usePeerSyncSettings } from '/@/renderer/store/settings.store';
+import { useDebouncedValue } from '/@/shared/hooks/use-debounced-value';
 
 export const useHomeAssistantBridge = (): void => {
     const peerSync = usePeerSyncSettings();
     const server = useCurrentServer();
 
     const enabled = peerSync.homeAssistant?.enabled === true;
-    const deviceName = peerSync.homeAssistant?.deviceName ?? '';
+    // The settings field writes every keystroke, and each change reconnects.
+    const [deviceName = ''] = useDebouncedValue(peerSync.homeAssistant?.deviceName, 1500);
     const brokerUrl = peerSync.brokerUrl?.trim() ?? '';
     const { brokerPassword, brokerUsername, peerId, transport } = peerSync;
     // Mirror the peer-sync hook's room identity: the namespace is the Jellyfin
@@ -31,7 +33,7 @@ export const useHomeAssistantBridge = (): void => {
     useEffect(() => {
         if (!enabled || !brokerUrl || !userId) {
             stopHaClient();
-            return undefined;
+            return;
         }
         startHaClient({
             brokerPassword,
@@ -43,7 +45,8 @@ export const useHomeAssistantBridge = (): void => {
             transport,
             userId,
         });
-        return () => stopHaClient();
+        // No cleanup: startHaClient replaces the previous session itself, and
+        // stopping here would remove the device from Home Assistant every time.
     }, [
         enabled,
         deviceName,
@@ -55,6 +58,8 @@ export const useHomeAssistantBridge = (): void => {
         peerId,
         userId,
     ]);
+
+    useEffect(() => () => stopHaClient(), []);
 };
 
 export const HomeAssistantHook = (): null => {

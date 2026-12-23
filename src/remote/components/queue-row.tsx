@@ -164,7 +164,7 @@ export const QueueRow = ({
                             </Text>
                         </Stack>
                         <Text className={styles.duration} isMuted isNoSelect size="sm">
-                            {formatDuration(item.duration)}
+                            {formatDuration(item.duration || 0)}
                         </Text>
                         <div
                             className={styles['drag-handle']}

@@ -52,7 +52,8 @@
      *      --mobile-fullscreen-overlay-strength. Set inline by the
      *      MobilePlayerContainer based on the cover's relative
      *      luminance — bright covers (yellow, cream, pastel) get
-     *      ~0.72, normal/dark covers ~0.42. Without this, a solid-
+     *      ~0.72, normal/dark covers ~0.42, and the Opacity setting
+     *      raises it further. Without this, a solid-
      *      yellow album like "Жёлтый альбом" by Краски painted the
      *      whole player face bright yellow and the white title /
      *      artist text disappeared into it.
@@ -66,7 +67,6 @@
             rgb(0 0 0 / calc(var(--mobile-fullscreen-overlay-strength, 0.42) * 85%)) 100%
         ),
         var(--theme-overlay-header);
-    backdrop-filter: blur(var(--image-blur));
 
     /* The dark wash made theme-coloured (dark) text unreadable on light themes. */
     @mixin light {
@@ -74,11 +74,9 @@
     }
 }
 
-.background-overlay {
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
+/* Only over an image: blurring the flat colour costs a full-screen filter pass for nothing. */
+.background-image-overlay-blurred {
+    backdrop-filter: blur(var(--image-blur));
 }
 
 .player-state,
@@ -289,9 +287,12 @@
 
 .lyrics-card-body {
     position: relative;
+
+    /* A definite height, so the lyrics inside scroll to the active line
+       instead of growing to their full length. */
+    height: 38vh;
     min-height: 8rem;
-    max-height: 38vh;
-    overflow-y: auto;
+    overflow: hidden;
     color: #fff;
 
     /*
@@ -302,25 +303,11 @@
      * track every time the user tried to scroll inside the card.
      */
     pointer-events: none;
-
-    /*
-     * Hide the scrollbar inside the preview card — pointer-events:
-     * none above means the user can't scroll manually anyway (taps
-     * open the full lyrics tab), and an empty visual scrollbar
-     * trail was the only chrome giving the card the look of a
-     * desktop widget.
-     */
-    scrollbar-width: none;
-    -ms-overflow-style: none;
 }
 
 .lyrics-card-body * {
     color: inherit !important;
     text-shadow: 0 1px 2px rgb(0 0 0 / 60%);
-}
-
-.lyrics-card-body::-webkit-scrollbar {
-    display: none;
 }
 
 /*
@@ -363,6 +350,9 @@
     width: 96px;
     height: 96px;
     object-fit: cover;
+
+    /* Shows while the cover is not cached; CachedImage is transparent then. */
+    background: rgb(255 255 255 / 10%);
     border-radius: var(--theme-radius-md);
 }
 
@@ -441,11 +431,10 @@
     width: 56px;
     height: 56px;
     object-fit: cover;
-    border-radius: var(--theme-radius-md);
-}
 
-.album-card-image-placeholder {
+    /* Shows while the cover is not cached; CachedImage is transparent then. */
     background: rgb(255 255 255 / 10%);
+    border-radius: var(--theme-radius-md);
 }
 
 .album-card-meta {
@@ -590,20 +579,24 @@
     width: 100%;
     min-height: 0;
     padding: 1rem 1.5rem 0.5rem;
+
+    /* .image sizes itself from this box with cqw / cqh units. */
+    container-type: size;
 }
 
 .image {
     /*
-     * Spotify-mobile sizing: max(min(container.width, container.height), 0).
-     * aspect-ratio: 1 keeps it square; max-width and max-height both at
-     * 100% means the image becomes the largest square that fits inside
-     * the .image-container, preserving the album art's native 1:1
-     * presentation rather than clipping or stretching.
+     * Spotify-mobile sizing: the largest square that fits inside the
+     * .image-container, so the cover is never cropped or stretched. The
+     * width has to pick the smaller side itself: with a height of 100% a
+     * clamped width would drop the aspect ratio. The first width is the
+     * fallback for WebViews without container units.
      */
     position: relative;
-    width: auto;
+    width: min(100%, 480px);
+    width: min(100cqw, 100cqh, 480px);
     max-width: min(100%, 480px);
-    height: 100%;
+    height: auto;
     max-height: 100%;
     aspect-ratio: 1;
     overflow: hidden;
@@ -641,6 +634,7 @@
  */
 @media (600px <= width <= 834px) and (orientation: portrait) {
     .image {
+        width: min(100cqw, 100cqh, 560px);
         max-width: min(100%, 560px);
         border-radius: 18px;
     }
@@ -677,9 +671,18 @@
 }
 
 .image-native-aspect-ratio {
+    width: auto;
     height: auto;
     max-height: 100%;
     aspect-ratio: auto;
+}
+
+/* Fill the row, or a small cached cover shows at its own pixel size. */
+@media (orientation: portrait) {
+    .image-native-aspect-ratio {
+        width: 100%;
+        width: 100cqw;
+    }
 }
 
 /*
@@ -693,17 +696,13 @@
  */
 
 /*
- * Side-of-cover preview cards. Stretched from top to bottom of the
- * positioning context (imageContainer is position: relative) so the
- * `.image` class's aspect-ratio: 1 + height: 100% sizes the preview
- * to match the active cover. Vertical centering via top/bottom: 0
- * instead of top: 50% + translateY(-50%) so Motion's inline drag
- * transform (translateX) doesn't fight a CSS-side translateY.
+ * Side-of-cover preview cards. `.image` sizes them like the active cover.
+ * They set no top / bottom, so the container's align-items: center places
+ * them on the same line as the cover. No translateY centring, because
+ * Motion's inline drag transform (translateX) would replace it.
  */
 .image-next-preview {
     position: absolute;
-    top: 0;
-    bottom: 0;
     left: calc(100% + var(--theme-spacing-md));
     pointer-events: none;
     opacity: 0.6;
@@ -712,9 +711,7 @@
 
 .image-previous-preview {
     position: absolute;
-    top: 0;
     right: calc(100% + var(--theme-spacing-md));
-    bottom: 0;
     pointer-events: none;
     opacity: 0.6;
     filter: saturate(0.85);
@@ -740,8 +737,10 @@
 
 .image-native-aspect-ratio .album-image {
     position: relative;
+    display: block;
     height: auto;
     max-height: 50dvh;
+    max-height: min(50dvh, 100cqh);
     margin: 0 auto;
 }
 
@@ -1204,7 +1203,8 @@
     }
 
     .progress-container {
-        gap: 0.5rem;
+        /* Half of the 28px touch thumb overhangs the track at both ends. */
+        gap: 1rem;
         padding: 0 0.75rem 1rem;
     }
 
@@ -1219,7 +1219,6 @@
 
     .queue-header,
     .lyrics-header,
-    .queue-content,
     .lyrics-content {
         padding: 0.75rem;
     }
@@ -1320,27 +1319,7 @@
        PlayQueue table and synced lyrics read with more breathing
        room. The grow factor on flex:1 keeps the column filling
        the available height regardless. */
-    .queue-content,
     .lyrics-content {
         padding: 0.5rem 1.25rem 1.25rem;
     }
-}
-
-/*
- * The fullscreen-player config popover only ever renders in the mobile shell —
- * which includes landscape phones (800–1000px WIDE via the
- * `orientation: landscape and max-height: 480px` clause) and the force-mobile
- * override on large displays. The shared popover only goes viewport-width at
- * `width <= 767px`, so in those wider mobile-shell cases the oversized config
- * content (~15 options) overflowed both screen edges. Constrain this popover to
- * the viewport unconditionally and wrap the side-by-side slider groups so they
- * stack instead of overflowing.
- */
-.config-dropdown {
-    width: min(480px, calc(100vw - 24px));
-}
-
-/* stylelint-disable-next-line selector-class-pattern */
-.config-dropdown :global(.mantine-Group-root) {
-    flex-wrap: wrap !important;
 }

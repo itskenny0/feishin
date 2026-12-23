@@ -7,7 +7,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+    load: vi.fn(async (ref: { path: string }) =>
+        ref.path.includes('unreadable') ? undefined : new Blob([ref.path], { type: 'image/webp' }),
+    ),
     rows: [] as unknown[],
+}));
+
+vi.mock('/@/renderer/cache/backends/active-backend', () => ({
+    backendForRef: () => ({ load: mocks.load }),
 }));
 
 vi.mock('/@/renderer/cache/db', () => ({
@@ -57,6 +64,25 @@ describe('getCachedThumbnailDataUrl', () => {
         expect(url).toMatch(/^data:image\/jpeg;base64,/);
         // smallest = itemCard (600KB) → base64 ≈ 800K chars.
         expect(url!.length).toBeGreaterThan(700_000);
+    });
+
+    it('reads only the chosen file for file-backed rows, or the next one if unreadable', async () => {
+        const fsRow = (variant: string, bytes: number, path = `/covers/${variant}`) => ({
+            ByteSize: bytes,
+            ItemId: 'item-1',
+            Path: path,
+            Variant: variant,
+        });
+        mocks.rows = [fsRow('table', 3_000), fsRow('fullScreen', 90_000), fsRow('itemCard', 9_000)];
+        expect(await getCachedThumbnailDataUrl('item-1')).toBe(
+            `data:image/webp;base64,${btoa('/covers/fullScreen')}`,
+        );
+        expect(mocks.load).toHaveBeenCalledTimes(1);
+
+        mocks.rows = [fsRow('table', 3_000), fsRow('fullScreen', 90_000, '/covers/unreadable')];
+        expect(await getCachedThumbnailDataUrl('item-1')).toBe(
+            `data:image/webp;base64,${btoa('/covers/table')}`,
+        );
     });
 
     it('ignores negative-cache markers (rows without a Blob)', async () => {

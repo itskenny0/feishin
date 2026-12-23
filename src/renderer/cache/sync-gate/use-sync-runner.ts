@@ -16,7 +16,8 @@ import type { ServerListItem } from '/@/shared/types/domain-types';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { hydrate } from '../sync';
+import { getActiveCacheDbFor } from '../db';
+import { hydrate, isHydrationPausedByUser } from '../sync';
 import { backoffDelayMs, canContinueAnyway } from './backoff';
 import { isFirstSyncComplete } from './gate-state';
 
@@ -24,6 +25,7 @@ import { useCacheStore } from '/@/renderer/cache/store';
 import { useSettingsStore } from '/@/renderer/store';
 
 const TAG = '[sync-gate]';
+const DB_OPEN_TIMEOUT_MS = 15_000;
 
 export type RunnerPhase = 'failed' | 'idle' | 'retry-wait' | 'syncing';
 
@@ -51,13 +53,16 @@ const INITIAL: SyncRunnerState = {
 };
 
 /**
- * Runs the blocking first-full-sync for `server`. Only call while the gate is
- * actually blocking (the SyncGate mounts the dashboard, which mounts this).
- * Unmounts when the gate releases, which cancels any pending retry timer (the
- * in-flight hydrate keeps running harmlessly — its results still land in the
- * cache).
+ * Runs the first full sync for `server` until it completes. Only call while it
+ * is still owed: the SyncGate mounts the dashboard, which mounts this, or - after
+ * "Continue anyway" - mounts it alongside the app with `background` set.
+ * Unmounting cancels any pending retry timer (the in-flight hydrate keeps
+ * running harmlessly - its results still land in the cache).
  */
-export const useSyncRunner = (server: null | ServerListItem): SyncRunnerState => {
+export const useSyncRunner = (
+    server: null | ServerListItem,
+    background = false,
+): SyncRunnerState => {
     const [state, setState] = useState<SyncRunnerState>(INITIAL);
     const serverId = server?.id;
 
@@ -80,6 +85,14 @@ export const useSyncRunner = (server: null | ServerListItem): SyncRunnerState =>
         cancelledRef.current = false;
         failureCountRef.current = 0;
 
+        // The user paused it: resuming is up to them, or the next launch.
+        const stopIfPaused = (): boolean => {
+            if (!background || !isHydrationPausedByUser()) return false;
+            console.info(`${TAG} background sync paused by the user`, { serverId });
+            setState((s) => ({ ...s, nextRetryAt: undefined, phase: 'idle' }));
+            return true;
+        };
+
         const runOnce = async (): Promise<void> => {
             if (cancelledRef.current || runningRef.current) return;
             runningRef.current = true;
@@ -95,6 +108,14 @@ export const useSyncRunner = (server: null | ServerListItem): SyncRunnerState =>
 
             let threw: string | undefined;
             try {
+                // The DB opens in parallel (after a server switch the previous
+                // one is still active); hydrating without it would count as a
+                // failed attempt. On a timeout, hydrate reports exactly that.
+                const deadline = Date.now() + DB_OPEN_TIMEOUT_MS;
+                while (!getActiveCacheDbFor(server.id) && Date.now() < deadline) {
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+                    if (cancelledRef.current) return;
+                }
                 await hydrate(server, 'full');
             } catch (err) {
                 // hydrate() swallows internally, but guard anyway.
@@ -125,11 +146,13 @@ export const useSyncRunner = (server: null | ServerListItem): SyncRunnerState =>
                 return;
             }
 
+            if (stopIfPaused()) return;
+
             // Incomplete (a sweep aborted, the server stalled, or some entity
             // never reached `full`). Treat as a failure and schedule a retry.
             failureCountRef.current += 1;
             const failureCount = failureCountRef.current;
-            const delay = backoffDelayMs(failureCount);
+            const delay = backoffDelayMs(failureCount, background);
             const nextRetryAt = Date.now() + delay;
             console.warn(`${TAG} full sync incomplete, scheduling retry`, {
                 attempt,
@@ -147,7 +170,7 @@ export const useSyncRunner = (server: null | ServerListItem): SyncRunnerState =>
             }));
             clearRetryTimer();
             retryTimerRef.current = setTimeout(() => {
-                if (cancelledRef.current) return;
+                if (cancelledRef.current || stopIfPaused()) return;
                 void runOnce();
             }, delay);
         };

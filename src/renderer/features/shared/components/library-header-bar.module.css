@@ -4,9 +4,17 @@
     gap: 1rem;
     align-items: center;
     width: 100%;
+
+    /* Let a long nowrap title ellipsise instead of widening the bar. */
+    min-width: 0;
     max-width: var(--theme-content-max-width);
     height: 100%;
     padding: 0 var(--theme-spacing-sm);
+}
+
+/* The title shrinks, the count does not. */
+.badge {
+    flex-shrink: 0;
 }
 
 .play-button-container {

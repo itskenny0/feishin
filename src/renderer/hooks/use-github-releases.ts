@@ -47,6 +47,7 @@ export const useGithubReleasesList = (perPage = RELEASES_TO_FETCH) => {
 };
 
 export const useGithubLatestRelease = (options?: {
+    enabled?: boolean;
     refetchInterval?: number;
     refetchIntervalInBackground?: boolean;
 }) => {

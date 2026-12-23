@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { constrainRightSidebarWidth, constrainSidebarWidth } from './constrain-sidebar-width';
 import { getHeaderColor } from './get-header-color';
-import { getServerUrl, normalizeServerUrl } from './normalize-server-url';
-import { rgbToRgba } from './rgb-to-rgba';
+import { getServerUrl, normalizeInputUrl, normalizeServerUrl } from './normalize-server-url';
 import { sentenceCase } from './sentence-case';
 import { titleCase } from './title-case';
 import { truncateMiddle } from './truncate-middle';
@@ -75,20 +74,6 @@ describe('titleCase', () => {
 
     it('capitalises each space-separated word independently', () => {
         expect(titleCase('the rolling stones')).toBe('The Rolling Stones');
-    });
-});
-
-describe('rgbToRgba', () => {
-    it('returns undefined when no colour is provided', () => {
-        expect(rgbToRgba(undefined, 0.5)).toBeUndefined();
-    });
-
-    it('converts an rgb string to rgba with the given alpha', () => {
-        expect(rgbToRgba('rgb(10, 20, 30)', 0.5)).toBe('rgba(10, 20, 30, 0.5)');
-    });
-
-    it('supports a zero alpha', () => {
-        expect(rgbToRgba('rgb(0, 0, 0)', 0)).toBe('rgba(0, 0, 0, 0)');
     });
 });
 
@@ -192,5 +177,17 @@ describe('getServerUrl', () => {
             remoteUrl: 'https://remote.example.com',
         });
         expect(getServerUrl(server, true)).toBe('https://remote.example.com');
+    });
+});
+
+describe('normalizeInputUrl', () => {
+    it('adds a scheme when the user typed none', () => {
+        expect(normalizeInputUrl(' music.example.com/ ')).toBe('http://music.example.com');
+        expect(normalizeInputUrl('host:8096')).toBe('http://host:8096');
+    });
+
+    it('keeps an existing scheme', () => {
+        expect(normalizeInputUrl('HTTPS://music.example.com/')).toBe('HTTPS://music.example.com');
+        expect(normalizeInputUrl('')).toBe('');
     });
 });

@@ -1,7 +1,8 @@
 import { closeAllModals, openContextModal } from '@mantine/modals';
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import merge from 'lodash/merge';
-import { Suspense, useMemo, useRef } from 'react';
+import { nanoid } from 'nanoid/non-secure';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { persist } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
@@ -14,6 +15,7 @@ import { albumQueries } from '/@/renderer/features/albums/api/album-api';
 import { useGenreList } from '/@/renderer/features/genres/api/genres-api';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { PlayButtonGroup } from '/@/renderer/features/shared/components/play-button-group';
+import { getNavigatorOnline } from '/@/renderer/lib/network-status';
 import { useCurrentServer } from '/@/renderer/store';
 import { Checkbox } from '/@/shared/components/checkbox/checkbox';
 import { Divider } from '/@/shared/components/divider/divider';
@@ -22,9 +24,10 @@ import { NumberInput } from '/@/shared/components/number-input/number-input';
 import { SegmentedControl } from '/@/shared/components/segmented-control/segmented-control';
 import { Select } from '/@/shared/components/select/select';
 import { Stack } from '/@/shared/components/stack/stack';
+import { toast } from '/@/shared/components/toast/toast';
 import {
-    AlbumListQuery,
     AlbumListSort,
+    instanceOfCancellationError,
     LibraryItem,
     Played,
     RandomSongListQuery,
@@ -84,6 +87,7 @@ export const useShuffleAllStoreActions = () => useShuffleAllStore((state) => sta
 
 export const ShuffleAllContextModal = () => {
     const server = useCurrentServer();
+    const queryClient = useQueryClient();
     const { addToQueueByData, addToQueueByFetch } = usePlayer();
     const { t } = useTranslation();
     const playedData = useMemo(
@@ -107,65 +111,85 @@ export const ShuffleAllContextModal = () => {
     } = useShuffleAllStore();
     const { setStore } = useShuffleAllStoreActions();
 
-    const clampedLimit = Math.min(500, Math.max(1, limit || 100));
+    const [fetchingType, setFetchingType] = useState<null | Play>(null);
+    // One key per modal, so editing the form cannot abort a running request.
+    const [queryKey] = useState(() => queryKeys.player.fetch({ fetchId: nanoid() }));
 
-    const { isFetching: isFetchingSongs, refetch: refetchSongs } = useQuery({
-        ...randomFetchQuery({
-            query: {
-                genre,
-                limit: limit || 100,
-                maxYear: enableMaxYear ? maxYear || undefined : undefined,
-                minYear: enableMinYear ? minYear || undefined : undefined,
-                musicFolderId: musicFolderId || undefined,
-                played,
-            },
-            serverId: server.id,
-        }),
-        enabled: false,
-        gcTime: 0,
-        staleTime: 0,
-    });
+    // Closing the modal cancels the request.
+    useEffect(
+        () => () => {
+            queryClient.cancelQueries({ queryKey });
+        },
+        [queryClient, queryKey],
+    );
 
-    const { isFetching: isFetchingAlbums, refetch: refetchAlbums } = useQuery({
-        ...shuffleAlbumListQuery({
-            query: {
-                genreIds: genre ? [genre.id] : undefined,
-                limit: clampedLimit,
-                minYear: enableMinYear ? minYear || undefined : undefined,
-                musicFolderId: musicFolderId || undefined,
-                sortBy: AlbumListSort.RANDOM,
-                sortOrder: SortOrder.ASC,
-                startIndex: 0,
-            },
-            serverId: server.id,
-        }),
-        enabled: false,
-        gcTime: 0,
-        staleTime: 0,
-    });
+    const fetchAlbumIds = async () => {
+        const albums = await queryClient.fetchQuery({
+            ...albumQueries.list({
+                query: {
+                    genreIds: genre ? [genre.id] : undefined,
+                    limit: Math.min(500, Math.max(1, limit || 100)),
+                    minYear: enableMinYear ? minYear || undefined : undefined,
+                    musicFolderId: musicFolderId || undefined,
+                    sortBy: AlbumListSort.RANDOM,
+                    sortOrder: SortOrder.ASC,
+                    startIndex: 0,
+                },
+                serverId: server.id,
+            }),
+            gcTime: 0,
+            // A cancelled fetch would resolve with the snapshot instead of throwing.
+            initialData: undefined,
+            queryKey,
+            staleTime: 0,
+        });
+        return albums.items.map((album) => album.id);
+    };
 
-    const fetchTypeRef = useRef<Play>(null);
+    const fetchSongs = async () => {
+        const songs = await queryClient.fetchQuery({
+            gcTime: 0,
+            queryFn: ({ signal }) =>
+                api.controller.getRandomSongList({
+                    apiClientProps: { serverId: server.id, signal },
+                    query: {
+                        genre,
+                        limit: limit || 100,
+                        maxYear: enableMaxYear ? maxYear || undefined : undefined,
+                        minYear: enableMinYear ? minYear || undefined : undefined,
+                        musicFolderId: musicFolderId || undefined,
+                        played,
+                    },
+                }),
+            queryKey,
+            staleTime: 0,
+        });
+        return songs?.items ?? [];
+    };
 
     const handlePlay = async (playType: Play) => {
-        fetchTypeRef.current = playType;
+        if (fetchingType) return;
+        setFetchingType(playType);
 
-        if (playbackKind === 'albums') {
-            const { data } = await refetchAlbums();
-
-            closeAllModals();
-
-            addToQueueByFetch(
-                server.id,
-                data?.items.map((a) => a.id) ?? [],
-                LibraryItem.ALBUM,
-                playType,
-            );
-        } else {
-            const { data } = await refetchSongs();
-
-            closeAllModals();
-
-            addToQueueByData(data?.items || [], playType);
+        try {
+            if (playbackKind === 'albums') {
+                const albumIds = await fetchAlbumIds();
+                closeAllModals();
+                addToQueueByFetch(server.id, albumIds, LibraryItem.ALBUM, playType);
+            } else {
+                const songs = await fetchSongs();
+                closeAllModals();
+                addToQueueByData(songs, playType);
+            }
+        } catch (err) {
+            if (instanceOfCancellationError(err)) return;
+            toast.error({
+                message: getNavigatorOnline()
+                    ? (err as Error).message
+                    : t('error.offlineNotAvailable'),
+            });
+        } finally {
+            setFetchingType(null);
         }
     };
 
@@ -250,28 +274,9 @@ export const ShuffleAllContextModal = () => {
                 />
             )}
             <Divider />
-            <PlayButtonGroup loading={isFetchingSongs || isFetchingAlbums} onPlay={handlePlay} />
+            <PlayButtonGroup loading={fetchingType ?? false} onPlay={handlePlay} />
         </Stack>
     );
-};
-
-const randomFetchQuery = (args: { query: RandomSongListQuery; serverId: string }) => {
-    return queryOptions({
-        queryFn: async ({ signal }) => {
-            return api.controller.getRandomSongList({
-                apiClientProps: { serverId: args.serverId, signal },
-                query: args.query,
-            });
-        },
-        queryKey: queryKeys.player.fetch(),
-    });
-};
-
-const shuffleAlbumListQuery = (args: { query: AlbumListQuery; serverId: string }) => {
-    return albumQueries.list({
-        query: args.query,
-        serverId: args.serverId,
-    });
 };
 
 export const openShuffleAllModal = async () => {

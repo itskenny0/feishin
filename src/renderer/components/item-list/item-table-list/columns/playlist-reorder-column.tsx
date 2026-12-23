@@ -312,6 +312,7 @@ const PlaylistReorderColumnBase = (props: ItemTableListInnerColumn) => {
             <ActionIconGroup className={styles.group} w="100%">
                 <ActionIcon
                     {...upButtonHandlers}
+                    aria-label={t('action.moveUp')}
                     icon="arrowUp"
                     iconProps={{ size: 'md' }}
                     size="xs"
@@ -334,6 +335,7 @@ const PlaylistReorderColumnBase = (props: ItemTableListInnerColumn) => {
                 />
                 <ActionIcon
                     {...downButtonHandlers}
+                    aria-label={t('action.moveDown')}
                     icon="arrowDown"
                     iconProps={{ size: 'md' }}
                     size="xs"
@@ -355,6 +357,7 @@ const PlaylistReorderColumnBase = (props: ItemTableListInnerColumn) => {
                     variant="default"
                 />
                 <ActionIcon
+                    aria-label={t('common.dragToReorder')}
                     icon="dragVertical"
                     iconProps={{ size: isTouch ? 'lg' : 'md' }}
                     ref={dragRef}

@@ -58,6 +58,11 @@ export interface AdaptivePageOptions {
     minPage?: number;
     // Abort signal — a rejected/aborted fetch ends the stream cleanly.
     signal?: AbortSignal;
+    // All-or-nothing mode for callers that replace stored data with the result.
+    // Returns the server's total. A failed or aborted page and the page cap then
+    // throw instead of ending the stream with a partial list, and a short page
+    // is only the last one once the total is reached (servers may cap pages).
+    strictTotal?: () => number;
 }
 
 /**
@@ -90,7 +95,7 @@ export async function* streamAdaptivePaged<T>(
     const initialPage = opts.initialPage ?? DEFAULT_PAGE;
     const minPage = opts.minPage ?? DEFAULT_MIN_PAGE;
     const maxPages = opts.maxPages ?? DEFAULT_MAX_PAGES;
-    const { label = '', signal } = opts;
+    const { label = '', signal, strictTotal } = opts;
 
     let startIndex = 0;
     let pageSize = initialPage;
@@ -98,8 +103,12 @@ export async function* streamAdaptivePaged<T>(
     let pageCount = 0;
     let floorRetries = 0;
     while (true) {
-        if (signal?.aborted) return;
+        if (signal?.aborted) {
+            if (strictTotal) throw new DOMException('aborted', 'AbortError');
+            return;
+        }
         if (pageCount >= maxPages) {
+            if (strictTotal) throw new Error(`${label} page cap reached`);
             console.warn(`${TAG} ${label} page cap reached, ending stream`, { pageCount });
             return;
         }
@@ -107,7 +116,10 @@ export async function* streamAdaptivePaged<T>(
         try {
             items = await fetchPage(startIndex, pageSize);
         } catch (err) {
-            if (isAbortError(err, signal)) return;
+            if (isAbortError(err, signal)) {
+                if (strictTotal) throw err;
+                return;
+            }
             if (pageSize > minPage) {
                 // Aggressive first shrink (a 500 timeout means the server needs a
                 // much smaller query), then straight to the floor.
@@ -123,7 +135,8 @@ export async function* streamAdaptivePaged<T>(
                 await sleep(floorRetryBaseMs * floorRetries, signal);
                 continue; // transient blip at the floor — retry the same offset
             }
-            if (firstPage) throw err; // nothing fetched even at the floor → surface it
+            // nothing fetched even at the floor → surface it
+            if (firstPage || strictTotal) throw err;
             console.warn(`${TAG} ${label} page error at min size, ending stream`, {
                 err,
                 startIndex,
@@ -142,7 +155,8 @@ export async function* streamAdaptivePaged<T>(
         // add their own non-advance guard for the exact-multiple case this can't
         // see by length alone.)
         if (items.length > pageSize) return;
-        if (items.length < pageSize) return;
         startIndex += items.length;
+        if (items.length === 0) return;
+        if (items.length < pageSize && startIndex >= (strictTotal?.() ?? 0)) return;
     }
 }

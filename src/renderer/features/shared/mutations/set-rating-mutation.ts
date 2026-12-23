@@ -3,7 +3,7 @@ import { AxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 
 import { queryKeys } from '/@/renderer/api/query-keys';
-import { enqueueMutation } from '/@/renderer/cache';
+import { enqueueMutation, useQueuedMutationNetworkMode } from '/@/renderer/cache';
 import { eventEmitter } from '/@/renderer/events/event-emitter';
 import {
     applyItemOptimisticUpdates,
@@ -20,6 +20,7 @@ export const useSetRatingMutation = (args: MutationHookArgs) => {
     const { options } = args || {};
     const queryClient = useQueryClient();
     const { t } = useTranslation();
+    const networkMode = useQueuedMutationNetworkMode();
 
     return useMutation<RatingResponse, AxiosError, SetRatingArgs, PreviousQueryData[]>({
         mutationFn: async (args) => {
@@ -30,6 +31,7 @@ export const useSetRatingMutation = (args: MutationHookArgs) => {
             return undefined;
         },
         mutationKey: setRatingMutationKey,
+        networkMode,
         onError: (error, _variables, context) => {
             // Re-emitting here would only re-apply the new rating: the event
             // carries one value for all ids, and their previous ratings differ.

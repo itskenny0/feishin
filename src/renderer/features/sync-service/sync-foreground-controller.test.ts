@@ -29,13 +29,13 @@ vi.mock('./sync-foreground-bridge', () => ({
 }));
 
 // --- Mock the two cancel entry points the action handler routes to.
-const { cancelOfflineSyncMock } = vi.hoisted(() => ({ cancelOfflineSyncMock: vi.fn() }));
+const { pauseAllOfflineSyncMock } = vi.hoisted(() => ({ pauseAllOfflineSyncMock: vi.fn() }));
 const { cancelHydrationMock } = vi.hoisted(() => ({ cancelHydrationMock: vi.fn() }));
 
 vi.mock('/@/renderer/cache/offline-media', () => ({
-    cancelOfflineSync: cancelOfflineSyncMock,
+    pauseAllOfflineSync: pauseAllOfflineSyncMock,
 }));
-vi.mock('/@/renderer/cache/sync', () => ({
+vi.mock('/@/renderer/cache/sync/hydrate', () => ({
     cancelHydration: cancelHydrationMock,
 }));
 
@@ -102,6 +102,16 @@ describe('sync-foreground-controller', () => {
         expect(arg.kind).toBe('downloads');
         expect(arg.title).toContain('My Album');
         expect(arg.max).toBe(12);
+        c.stop();
+    });
+
+    it('words the notifications like the in-app sync surfaces', () => {
+        const c = startSyncForegroundController();
+        actions().setSweep({ entity: 'thumbnails', progress: sweepProgress() as never });
+        actions().setOfflineSync(offlineProgress({ foundCount: 1, phase: 'enumerating' }) as never);
+        expect(updateMock.mock.calls[0][0].title).toBe('Caching thumbnails');
+        expect(updateMock.mock.calls[1][0].title).toBe('Downloading My Album');
+        expect(updateMock.mock.calls[1][0].text).toBe('1 song found');
         c.stop();
     });
 
@@ -181,22 +191,22 @@ describe('sync-foreground-controller', () => {
         c.stop();
     });
 
-    it('routes a downloads stop action to cancelOfflineSync', async () => {
+    it('routes a downloads stop action to pauseAllOfflineSync', async () => {
         const c = startSyncForegroundController();
         await Promise.resolve(); // let addSyncActionListener resolve
         expect(actionListeners).toHaveLength(1);
         actionListeners[0]({ action: 'stop', kind: 'downloads' });
-        expect(cancelOfflineSyncMock).toHaveBeenCalledTimes(1);
+        expect(pauseAllOfflineSyncMock).toHaveBeenCalledTimes(1);
         expect(cancelHydrationMock).not.toHaveBeenCalled();
         expect(c.isDownloadsPaused()).toBe(false);
         c.stop();
     });
 
-    it('routes a downloads pause action to cancelOfflineSync + sets the paused flag', async () => {
+    it('routes a downloads pause action to pauseAllOfflineSync + sets the paused flag', async () => {
         const c = startSyncForegroundController();
         await Promise.resolve();
         actionListeners[0]({ action: 'pause', kind: 'downloads' });
-        expect(cancelOfflineSyncMock).toHaveBeenCalledTimes(1);
+        expect(pauseAllOfflineSyncMock).toHaveBeenCalledTimes(1);
         expect(c.isDownloadsPaused()).toBe(true);
         c.stop();
     });
@@ -206,7 +216,7 @@ describe('sync-foreground-controller', () => {
         await Promise.resolve();
         actionListeners[0]({ action: 'pause', kind: 'images' });
         expect(cancelHydrationMock).toHaveBeenCalledTimes(1);
-        expect(cancelOfflineSyncMock).not.toHaveBeenCalled();
+        expect(pauseAllOfflineSyncMock).not.toHaveBeenCalled();
         expect(c.isImagesPaused()).toBe(true);
         c.stop();
     });

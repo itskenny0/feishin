@@ -41,7 +41,7 @@ export function SearchAlbumsSection({
     const { t } = useTranslation();
     const useFsForAlbums = useShowFilesystemNameForAlbums();
 
-    const { data, fetchNextPage, hasNextPage, isFetched, isFetchingNextPage, isLoading } =
+    const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage, isLoading } =
         useInfiniteQuery(
             searchQueries.searchAlbumsInfinite({
                 enabled: isHome && debouncedQuery !== '' && query !== '',
@@ -79,7 +79,7 @@ export function SearchAlbumsSection({
             heading={t('entity.album', { count: 2 })}
             onToggle={onToggle}
             subtitle={
-                isFetched ? (
+                data ? (
                     <>
                         {query ? (
                             <Button
@@ -88,15 +88,14 @@ export function SearchAlbumsSection({
                                     e.stopPropagation();
                                     handleGoToPage();
                                 }}
-                                onKeyDown={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                }}
                                 size="compact-xs"
                                 variant="filled"
                                 w="8rem"
                             >
-                                {t('common.numberOfResults', { numberOfResults })}
+                                {t('common.numberOfResults', {
+                                    count: albums.length,
+                                    numberOfResults,
+                                })}
                             </Button>
                         ) : null}
                     </>
@@ -144,7 +143,7 @@ export function SearchAlbumsSection({
                     ))}
                     {hasNextPage && (
                         <CommandItemSelectable
-                            disabled={isFetchingNextPage}
+                            disabled={isFetching}
                             onSelect={() => fetchNextPage()}
                             value="search-albums-load-more"
                         >

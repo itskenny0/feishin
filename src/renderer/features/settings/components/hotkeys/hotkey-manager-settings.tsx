@@ -5,7 +5,6 @@ import { useTranslation } from 'react-i18next';
 
 import styles from './hotkeys-manager-settings.module.css';
 
-import i18n from '/@/i18n/i18n';
 import { SettingsOptions } from '/@/renderer/features/settings/components/settings-option';
 import {
     SettingOption,
@@ -26,87 +25,50 @@ import {
 
 const ipc = isElectron() ? window.api.ipc : null;
 
+// The setting.hotkey translation context of each binding
 const BINDINGS_MAP: Record<BindingActions, string> = {
-    browserBack: i18n.t('setting.hotkey', { context: 'browserBack' }),
-    browserForward: i18n.t('setting.hotkey', {
-        context: 'browserForward',
-    }),
-    favoriteCurrentAdd: i18n.t('setting.hotkey', {
-        context: 'favoriteCurrentSong',
-    }),
-    favoriteCurrentRemove: i18n.t('setting.hotkey', {
-        context: 'unfavoriteCurrentSong',
-    }),
-    favoriteCurrentToggle: i18n.t('setting.hotkey', {
-        context: 'toggleCurrentSongFavorite',
-    }),
-    favoritePreviousAdd: i18n.t('setting.hotkey', {
-        context: 'favoritePreviousSong',
-    }),
-    favoritePreviousRemove: i18n.t('setting.hotkey', {
-        context: 'unfavoritePreviousSong',
-    }),
-    favoritePreviousToggle: i18n.t('setting.hotkey', {
-        context: 'togglePreviousSongFavorite',
-    }),
-    globalSearch: i18n.t('setting.hotkey', {
-        context: 'globalSearch',
-    }),
-    listNavigateToPage: i18n.t('setting.hotkey', {
-        context: 'listNavigateToPage',
-    }),
-    listPlayDefault: i18n.t('setting.hotkey', {
-        context: 'listPlayDefault',
-    }),
-    listPlayLast: i18n.t('setting.hotkey', {
-        context: 'listPlayLast',
-    }),
-    listPlayNext: i18n.t('setting.hotkey', {
-        context: 'listPlayNext',
-    }),
-    listPlayNow: i18n.t('setting.hotkey', { context: 'listPlayNow' }),
-    listShowPlayingSong: i18n.t('setting.hotkey', { context: 'listShowPlayingSong' }),
-    localSearch: i18n.t('setting.hotkey', { context: 'localSearch' }),
-    navigateHome: i18n.t('setting.hotkey', {
-        context: 'navigateHome',
-    }),
-    next: i18n.t('setting.hotkey', { context: 'playbackNext' }),
-    nextAlbum: i18n.t('setting.hotkey', { context: 'playbackNextAlbum' }),
-    pause: i18n.t('setting.hotkey', { context: 'playbackPause' }),
-    play: i18n.t('setting.hotkey', { context: 'playbackPlay' }),
-    playPause: i18n.t('setting.hotkey', {
-        context: 'playbackPlayPause',
-    }),
-    previous: i18n.t('setting.hotkey', {
-        context: 'playbackPrevious',
-    }),
-    previousAlbum: i18n.t('setting.hotkey', { context: 'playbackPreviousAlbum' }),
-    rate0: i18n.t('setting.hotkey', { context: 'rate0' }),
-    rate1: i18n.t('setting.hotkey', { context: 'rate1' }),
-    rate2: i18n.t('setting.hotkey', { context: 'rate2' }),
-    rate3: i18n.t('setting.hotkey', { context: 'rate3' }),
-    rate4: i18n.t('setting.hotkey', { context: 'rate4' }),
-    rate5: i18n.t('setting.hotkey', { context: 'rate5' }),
-    skipBackward: i18n.t('setting.hotkey', {
-        context: 'skipBackward',
-    }),
-    skipForward: i18n.t('setting.hotkey', { context: 'skipForward' }),
-    stop: i18n.t('setting.hotkey', { context: 'playbackStop' }),
-    toggleFullscreenPlayer: i18n.t('setting.hotkey', {
-        context: 'toggleFullScreenPlayer',
-    }),
-    toggleQueue: i18n.t('setting.hotkey', { context: 'toggleQueue' }),
-    toggleRepeat: i18n.t('setting.hotkey', {
-        context: 'toggleRepeat',
-    }),
-    toggleShuffle: i18n.t('setting.hotkey', {
-        context: 'toggleShuffle',
-    }),
-    volumeDown: i18n.t('setting.hotkey', { context: 'volumeDown' }),
-    volumeMute: i18n.t('setting.hotkey', { context: 'volumeMute' }),
-    volumeUp: i18n.t('setting.hotkey', { context: 'volumeUp' }),
-    zoomIn: i18n.t('setting.hotkey', { context: 'zoomIn' }),
-    zoomOut: i18n.t('setting.hotkey', { context: 'zoomOut' }),
+    browserBack: 'browserBack',
+    browserForward: 'browserForward',
+    favoriteCurrentAdd: 'favoriteCurrentSong',
+    favoriteCurrentRemove: 'unfavoriteCurrentSong',
+    favoriteCurrentToggle: 'toggleCurrentSongFavorite',
+    favoritePreviousAdd: 'favoritePreviousSong',
+    favoritePreviousRemove: 'unfavoritePreviousSong',
+    favoritePreviousToggle: 'togglePreviousSongFavorite',
+    globalSearch: 'globalSearch',
+    listNavigateToPage: 'listNavigateToPage',
+    listPlayDefault: 'listPlayDefault',
+    listPlayLast: 'listPlayLast',
+    listPlayNext: 'listPlayNext',
+    listPlayNow: 'listPlayNow',
+    listShowPlayingSong: 'listShowPlayingSong',
+    localSearch: 'localSearch',
+    navigateHome: 'navigateHome',
+    next: 'playbackNext',
+    nextAlbum: 'playbackNextAlbum',
+    pause: 'playbackPause',
+    play: 'playbackPlay',
+    playPause: 'playbackPlayPause',
+    previous: 'playbackPrevious',
+    previousAlbum: 'playbackPreviousAlbum',
+    rate0: 'rate0',
+    rate1: 'rate1',
+    rate2: 'rate2',
+    rate3: 'rate3',
+    rate4: 'rate4',
+    rate5: 'rate5',
+    skipBackward: 'skipBackward',
+    skipForward: 'skipForward',
+    stop: 'playbackStop',
+    toggleFullscreenPlayer: 'toggleFullScreenPlayer',
+    toggleQueue: 'toggleQueue',
+    toggleRepeat: 'toggleRepeat',
+    toggleShuffle: 'toggleShuffle',
+    volumeDown: 'volumeDown',
+    volumeMute: 'volumeMute',
+    volumeUp: 'volumeUp',
+    zoomIn: 'zoomIn',
+    zoomOut: 'zoomOut',
 };
 
 // Bindings main can register as OS-wide shortcuts (HOTKEY_CHANNELS in
@@ -139,7 +101,6 @@ export const HotkeyManagerSettings = memo(() => {
 
     const debouncedSetHotkey = debounce(
         (binding: BindingActions, e: KeyboardEvent<HTMLInputElement>) => {
-            e.preventDefault();
             const keys: string[] = [];
             if (e.ctrlKey) keys.push('mod');
             if (e.altKey) keys.push('alt');
@@ -173,6 +134,10 @@ export const HotkeyManagerSettings = memo(() => {
 
     const handleSetHotkey = useCallback(
         (binding: BindingActions, e: KeyboardEvent<HTMLInputElement>) => {
+            // Plain Tab still leaves the field, or keyboard users would be stuck
+            if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) return;
+            // Must happen during the event, or the browser default still fires
+            e.preventDefault();
             debouncedSetHotkey(binding, e);
         },
         [debouncedSetHotkey],
@@ -244,12 +209,12 @@ export const HotkeyManagerSettings = memo(() => {
         }
 
         return base.filter((binding) => {
-            const item = BINDINGS_MAP[binding as keyof typeof BINDINGS_MAP];
-            if (!item) return false;
+            const context = BINDINGS_MAP[binding as keyof typeof BINDINGS_MAP];
+            if (!context) return false;
 
-            return item.toLocaleLowerCase().includes(keyword);
+            return t('setting.hotkey', { context }).toLocaleLowerCase().includes(keyword);
         });
-    }, [bindings, keyword]);
+    }, [bindings, keyword, t]);
 
     // A stale isGlobal on a binding main can't run globally stays visible so
     // it can be unchecked (in-app handlers skip bindings marked global).
@@ -275,7 +240,12 @@ export const HotkeyManagerSettings = memo(() => {
                                 {filteredBindings.map((binding) => (
                                     <Table.Tr key={`hotkey-${binding}`}>
                                         <Table.Td style={{ userSelect: 'none' }}>
-                                            {BINDINGS_MAP[binding as keyof typeof BINDINGS_MAP]}
+                                            {t('setting.hotkey', {
+                                                context:
+                                                    BINDINGS_MAP[
+                                                        binding as keyof typeof BINDINGS_MAP
+                                                    ],
+                                            })}
                                         </Table.Td>
                                         <Table.Td>
                                             <TextInput

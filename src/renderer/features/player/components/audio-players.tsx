@@ -17,6 +17,7 @@ import { WebPlayer } from '/@/renderer/features/player/audio-player/web-player';
 import { SleepTimerHook } from '/@/renderer/features/player/components/sleep-timer-button';
 import { AutoDJHook } from '/@/renderer/features/player/hooks/use-auto-dj';
 import { AutosaveHook } from '/@/renderer/features/player/hooks/use-autosave';
+import { useIdleAudioContextSuspend } from '/@/renderer/features/player/hooks/use-idle-audio-context-suspend';
 import { MediaSessionHook } from '/@/renderer/features/player/hooks/use-media-session';
 import { MPRISHook } from '/@/renderer/features/player/hooks/use-mpris';
 import { PlaybackHotkeysHook } from '/@/renderer/features/player/hooks/use-playback-hotkeys';
@@ -50,13 +51,14 @@ import {
     useCurrentServerId,
     usePlaybackSettings,
     usePlaybackType,
+    usePlayerStatus,
     useSettingsStore,
     useSettingsStoreActions,
 } from '/@/renderer/store';
 import { logger } from '/@/renderer/utils/logger';
 import { toast } from '/@/shared/components/toast/toast';
 import { LibraryItem } from '/@/shared/types/domain-types';
-import { PlayerType, WebAudio } from '/@/shared/types/types';
+import { PlayerStatus, PlayerType, WebAudio } from '/@/shared/types/types';
 
 // The peer-sync subsystem statically pulls in the MQTT client (`mqtt` + its
 // `mqtt-packet`/`number-allocator` deps, ~360 KB of parsed JS). Loading it
@@ -310,6 +312,7 @@ const AudioPlayersContent = ({
     webAudio: boolean;
 }) => {
     const isRadioActive = useIsRadioActive();
+    const playerStatus = usePlayerStatus();
 
     useEffect(() => {
         logger.info('Playback engine', { playbackType });
@@ -321,11 +324,21 @@ const AudioPlayersContent = ({
         }
 
         mpvPlayerListener.rendererPlayerFallback((isFallback: boolean) => {
-            if (isFallback) {
-                logger.warn('Playback engine fell back to web');
-            } else {
+            if (!isFallback) {
                 logger.info('Playback engine using local (mpv)');
+                return;
             }
+
+            logger.warn('Playback engine fell back to web');
+
+            // The user may have moved on to another engine while mpv was starting.
+            const { actions, playback } = useSettingsStore.getState();
+            if (playback.type !== PlayerType.LOCAL) {
+                return;
+            }
+
+            actions.setSettings({ playback: { type: PlayerType.WEB } });
+            window.api.localSettings.set('playbackType', PlayerType.WEB);
         });
     }, []);
 
@@ -461,6 +474,8 @@ const AudioPlayersContent = ({
             document.removeEventListener('keydown', unlock, { capture: true });
         };
     }, [audioContext]);
+
+    useIdleAudioContextSuspend(audioContext, playerStatus === PlayerStatus.PLAYING);
 
     useEffect(() => {
         // Not standard, just used in chromium-based browsers. See

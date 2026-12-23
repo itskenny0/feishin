@@ -25,6 +25,7 @@ import {
 import { useSetRating } from '/@/renderer/features/shared/hooks/use-set-rating';
 import { useCreateFavorite } from '/@/renderer/features/shared/mutations/create-favorite-mutation';
 import { useDeleteFavorite } from '/@/renderer/features/shared/mutations/delete-favorite-mutation';
+import { useIsTabletRange } from '/@/renderer/hooks/use-breakpoint';
 import { useHotkeys } from '/@/renderer/hooks/use-hotkeys';
 import {
     AUTO_DJ_MODE,
@@ -39,7 +40,6 @@ import {
     usePlaybackSettings,
     usePlaybackType,
     usePlayerData,
-    usePlayerMuted,
     useSetFullScreenPlayerStore,
     useSettingsStoreActions,
     useShowFavorites,
@@ -91,10 +91,17 @@ const calculateVolumeDown = (volume: number, volumeWheelStep: number) => {
     return volumeToSet;
 };
 
-// Below 835px (and on touch up to 1280px, where every bar button grows to
-// 44px) the full cluster is far wider than its grid column and used to spill
-// over the transport. There, the secondary controls swap in behind a toggle.
-const CRAMPED_QUERY = '(max-width: 834px), (pointer: coarse) and (max-width: 1280px)';
+// Up to 1200px (and on touch up to 1280px, where every bar button grows to
+// 44px) the full cluster, at its widest with the cast and Connect buttons, is
+// wider than its grid column and spills over the transport. There, the
+// secondary controls swap in behind a toggle.
+const CRAMPED_QUERY = '(max-width: 1200px), (pointer: coarse) and (max-width: 1280px)';
+// The volume slider moves into a popover only where even the cramped row has no
+// room for it inline.
+const NO_INLINE_SLIDER_QUERY = '(max-width: 834px), (pointer: coarse) and (max-width: 1280px)';
+// A wider slider (the setting goes up to 180px) would push the cramped row back
+// onto the transport.
+const CRAMPED_MAX_SLIDER_WIDTH = 70;
 
 export const RightControls = () => {
     const { t } = useTranslation();
@@ -102,33 +109,45 @@ export const RightControls = () => {
     const showRatings = useShowRatings();
     const playbackType = usePlaybackType();
     const isCramped = useMediaQuery(CRAMPED_QUERY);
+    const hideSlider = useMediaQuery(NO_INLINE_SLIDER_QUERY);
     const [showSecondary, setShowSecondary] = useState(false);
 
     if (isCramped) {
         return (
             <Flex align="center" h="100%" justify="flex-end" px="0.5rem" py="0.5rem">
                 <Group align="center" gap={4} wrap="nowrap">
-                    {showSecondary ? (
-                        <>
-                            {showRatings && <RatingButton />}
-                            <AutoDJButton />
-                            <SleepTimerButton />
-                            <PlayerConfig />
-                            <LyricsButton />
-                        </>
-                    ) : (
-                        <>
-                            <DlnaCastButton />
-                            {showFavorites && <FavoriteButton />}
-                            <QueueButton />
-                            <DevicePickerButton />
-                            {playbackType === PlayerType.DLNA ? (
-                                <DlnaVolumeButton />
-                            ) : (
-                                <VolumeButton hideSlider />
-                            )}
-                        </>
-                    )}
+                    {/* Both sets stay mounted: each button registers its own hotkeys. */}
+                    <Group
+                        align="center"
+                        gap={4}
+                        style={{ display: showSecondary ? undefined : 'none' }}
+                        wrap="nowrap"
+                    >
+                        {showRatings && <RatingButton />}
+                        <AutoDJButton />
+                        <SleepTimerButton />
+                        <PlayerConfig />
+                        <LyricsButton />
+                    </Group>
+                    <Group
+                        align="center"
+                        gap={4}
+                        style={{ display: showSecondary ? 'none' : undefined }}
+                        wrap="nowrap"
+                    >
+                        <DlnaCastButton />
+                        {showFavorites && <FavoriteButton />}
+                        <QueueButton onToggle={() => setShowSecondary(false)} />
+                        <DevicePickerButton />
+                        {playbackType === PlayerType.DLNA ? (
+                            <DlnaVolumeButton />
+                        ) : (
+                            <VolumeButton
+                                hideSlider={hideSlider}
+                                maxSliderWidth={CRAMPED_MAX_SLIDER_WIDTH}
+                            />
+                        )}
+                    </Group>
                     <ActionIcon
                         aria-expanded={showSecondary}
                         aria-label={showSecondary ? t('common.close') : t('common.more')}
@@ -405,11 +424,14 @@ export const AutoDJButton = () => {
     );
 };
 
-const QueueButton = () => {
+const QueueButton = ({ onToggle }: { onToggle?: () => void }) => {
     const { t } = useTranslation();
     const isSidebarRightExpanded = useSidebarRightExpanded();
     const { setSideBar } = useAppStoreActions();
     const sideQueueType = useSideQueueType();
+    // The desktop shell does not mount the queue sidebar in the tablet range.
+    const isTabletRange = useIsTabletRange();
+    const useSidebarQueue = sideQueueType === 'sideQueue' && !isTabletRange;
     // Surface queue size on the toggle button itself via a small numeric
     // badge — saves a click for "how many tracks are queued?". usePlayerData
     // is already memoised with shallow equality so this doesn't add a
@@ -419,7 +441,8 @@ const QueueButton = () => {
     const { bindings } = useHotkeySettings();
     const [popoverOpened, setPopoverOpened] = useState(false);
     const handleToggleQueue = () => {
-        if (sideQueueType === 'sideQueue') setSideBar({ rightExpanded: !isSidebarRightExpanded });
+        onToggle?.();
+        if (useSidebarQueue) setSideBar({ rightExpanded: !isSidebarRightExpanded });
         else setPopoverOpened((prev) => !prev);
     };
     useHotkeys([
@@ -430,14 +453,14 @@ const QueueButton = () => {
         [
             'Escape',
             (e) => {
-                if (sideQueueType === 'sideQueue' && isSidebarRightExpanded) {
+                if (useSidebarQueue && isSidebarRightExpanded) {
                     e.preventDefault();
                     setSideBar({ rightExpanded: false });
                 }
             },
         ],
     ]);
-    if (sideQueueType === 'sideQueue') {
+    if (useSidebarQueue) {
         return (
             <div className={styles.queueButtonWrapper}>
                 <ActionIcon
@@ -661,15 +684,18 @@ const RatingButton = () => {
     );
 };
 
-const VolumeButton = ({ hideSlider = false }: { hideSlider?: boolean }) => {
+const VolumeButton = ({
+    hideSlider = false,
+    maxSliderWidth = Infinity,
+}: {
+    hideSlider?: boolean;
+    maxSliderWidth?: number;
+}) => {
     const { bindings } = useHotkeySettings();
     const source = useActivePlayerSource();
     const canSetVolume = useTransportEnabled('SetVolume');
-    const localMuted = usePlayerMuted();
     const volume = source.volume;
-    // In remote mode, volume === 0 is a proxy for muted; in local mode, keep the
-    // dedicated muted store value which can be independent of slider volume.
-    const muted = source.mode === 'remote' ? source.volume === 0 : localMuted;
+    const muted = source.isMuted;
     const volumeWheelStep = useVolumeWheelStep();
     const volumeWidth = useVolumeWidth();
     const { decreaseVolume, increaseVolume, mediaToggleMute, setVolume } = usePlayer();
@@ -698,6 +724,7 @@ const VolumeButton = ({ hideSlider = false }: { hideSlider?: boolean }) => {
     );
 
     const [sliderValue, setSliderValue] = useState(volume);
+    const [sliderOpened, setSliderOpened] = useState(false);
 
     // Sync external volume changes to local state. Drops re-fires from our
     // own optimistic mirror so we don't fight the slider mid-drag.
@@ -762,50 +789,96 @@ const VolumeButton = ({ hideSlider = false }: { hideSlider?: boolean }) => {
         [bindings.volumeMute.isGlobal ? '' : bindings.volumeMute.hotkey, handleMute],
     ]);
 
+    const muteIcon =
+        muted || volume === 0 ? 'volumeMute' : volume > 50 ? 'volumeMax' : 'volumeNormal';
+
+    const renderSlider = (width: number) => (
+        <CustomPlayerbarSlider
+            aria-label={t('player.volume')}
+            disabled={!canSetVolume}
+            max={100}
+            min={0}
+            onChange={handleVolumeSlider}
+            onClick={(e) => {
+                e.stopPropagation();
+            }}
+            onWheel={handleVolumeWheel}
+            size={6}
+            style={{ opacity: canSetVolume ? undefined : 0.4 }}
+            value={sliderValue}
+            w={width}
+        />
+    );
+
+    // Without room for an inline slider the icon opens it in a popover (which
+    // also holds mute), so touch tablets can still change the volume.
     return (
         <>
             <ContextMenu>
-                <ContextMenu.Target>
-                    {/*
-                     * ActionIcon renders a Mantine Tooltip wrapper, which does not
-                     * forward the onContextMenu/ref that Radix injects via asChild to
-                     * the underlying button. Wrap in a real DOM node so right-click
-                     * reliably opens the menu.
-                     */}
-                    <div style={{ alignItems: 'center', display: 'flex' }}>
-                        <ActionIcon
-                            aria-label={
-                                muted || volume === 0 ? t('player.muted') : t('player.volume')
-                            }
-                            // Show the muted icon at 0 volume too — slider-to-zero
-                            // should look the same as explicit mute, otherwise the
-                            // icon stays at 'volumeNormal' while no sound plays and
-                            // it reads as "Feishin is broken".
-                            icon={
-                                muted || volume === 0
-                                    ? 'volumeMute'
-                                    : volume > 50
-                                      ? 'volumeMax'
-                                      : 'volumeNormal'
-                            }
-                            iconProps={{
-                                color: muted ? 'muted' : undefined,
-                                size: 'lg',
-                            }}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                handleMute();
-                            }}
-                            onWheel={handleVolumeWheel}
-                            size="sm"
-                            tooltip={{
-                                label: muted ? t('player.muted') : `${volume}%`,
-                                openDelay: 400,
-                            }}
-                            variant="subtle"
-                        />
-                    </div>
-                </ContextMenu.Target>
+                <Popover
+                    onChange={setSliderOpened}
+                    opened={hideSlider && sliderOpened}
+                    position="top"
+                    withArrow
+                >
+                    <ContextMenu.Target>
+                        {/*
+                         * ActionIcon renders a Mantine Tooltip wrapper, which does not
+                         * forward the onContextMenu/ref that Radix injects via asChild to
+                         * the underlying button. Wrap in a real DOM node so right-click
+                         * reliably opens the menu.
+                         */}
+                        <div style={{ alignItems: 'center', display: 'flex' }}>
+                            <Popover.Target>
+                                <div>
+                                    <ActionIcon
+                                        aria-expanded={hideSlider ? sliderOpened : undefined}
+                                        aria-label={
+                                            muted || volume === 0
+                                                ? t('player.muted')
+                                                : t('player.volume')
+                                        }
+                                        // Show the muted icon at 0 volume too - slider-to-zero
+                                        // should look the same as explicit mute, otherwise the
+                                        // icon stays at 'volumeNormal' while no sound plays and
+                                        // it reads as "Feishin is broken".
+                                        icon={muteIcon}
+                                        iconProps={{
+                                            color: muted ? 'muted' : undefined,
+                                            size: 'lg',
+                                        }}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (hideSlider) setSliderOpened((prev) => !prev);
+                                            else handleMute();
+                                        }}
+                                        onWheel={handleVolumeWheel}
+                                        size="sm"
+                                        tooltip={{
+                                            label: muted ? t('player.muted') : `${volume}%`,
+                                            openDelay: 400,
+                                        }}
+                                        variant="subtle"
+                                    />
+                                </div>
+                            </Popover.Target>
+                        </div>
+                    </ContextMenu.Target>
+                    <Popover.Dropdown onClick={(e) => e.stopPropagation()} p="sm">
+                        <Group align="center" gap="sm" wrap="nowrap">
+                            <ActionIcon
+                                aria-label={muted ? t('player.muted') : t('player.mute')}
+                                aria-pressed={muted}
+                                icon={muteIcon}
+                                iconProps={{ color: muted ? 'muted' : undefined, size: 'lg' }}
+                                onClick={handleMute}
+                                size="lg"
+                                variant="subtle"
+                            />
+                            {renderSlider(160)}
+                        </Group>
+                    </Popover.Dropdown>
+                </Popover>
                 <ContextMenu.Content>
                     <ContextMenu.Item
                         isSelected={!currentAudioDeviceId}
@@ -825,23 +898,9 @@ const VolumeButton = ({ hideSlider = false }: { hideSlider?: boolean }) => {
                     ))}
                 </ContextMenu.Content>
             </ContextMenu>
-            {!isMinWidth && !hideSlider ? (
-                <CustomPlayerbarSlider
-                    aria-label={t('player.volume')}
-                    disabled={!canSetVolume}
-                    max={100}
-                    min={0}
-                    onChange={handleVolumeSlider}
-                    onClick={(e) => {
-                        e.stopPropagation();
-                    }}
-                    onWheel={handleVolumeWheel}
-                    size={6}
-                    style={{ opacity: canSetVolume ? undefined : 0.4 }}
-                    value={sliderValue}
-                    w={volumeWidth}
-                />
-            ) : null}
+            {!isMinWidth && !hideSlider
+                ? renderSlider(Math.min(volumeWidth, maxSliderWidth))
+                : null}
         </>
     );
 };

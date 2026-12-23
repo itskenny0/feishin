@@ -65,14 +65,18 @@ const serializeFiltersToRulesJson = (filters: {
     };
 };
 
-const parseRulesJsonToSaveArgs = (
+export const parseRulesJsonToSaveArgs = (
     parsed: Record<string, any>,
 ): {
     extraFilters: { limit?: number; limitPercent?: number; sortBy?: string[] };
     filter: Record<string, any>;
 } => {
     const rootKey = parsed.all ? 'all' : 'any';
-    const filter = rootKey in parsed ? { [rootKey]: parsed[rootKey] } : { all: [] };
+    // Saving a match-all fallback instead would silently replace the user's rules.
+    if (!Array.isArray(parsed[rootKey])) {
+        throw new Error('Invalid rules structure');
+    }
+    const filter = { [rootKey]: parsed[rootKey] };
     return {
         extraFilters: {
             ...(parsed.limit != null && { limit: parsed.limit }),
@@ -225,14 +229,11 @@ export const PlaylistQueryEditor = forwardRef<PlaylistQueryEditorRef, PlaylistQu
                     if (editorMode === 'json') {
                         try {
                             const parsed = JSON.parse(jsonText) as Record<string, any>;
-                            const rootKey = parsed.all ? 'all' : 'any';
-                            if (!parsed[rootKey] || !Array.isArray(parsed[rootKey])) {
-                                throw new Error('Invalid rules structure');
-                            }
+                            const { filter } = parseRulesJsonToSaveArgs(parsed);
                             setAppliedJsonState({
                                 limit: parsed.limit,
                                 limitPercent: parsed.limitPercent,
-                                query: { [rootKey]: parsed[rootKey] },
+                                query: filter,
                                 sort: parsed.sort,
                             });
                         } catch {

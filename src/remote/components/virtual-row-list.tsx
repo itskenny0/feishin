@@ -3,6 +3,8 @@ import { List, RowComponentProps, useListRef } from 'react-window-v2';
 
 import { FadeIn } from '/@/remote/components/fade-in';
 import { useInfiniteScroll } from '/@/remote/hooks/use-infinite-scroll';
+import { Center } from '/@/shared/components/center/center';
+import { Spinner } from '/@/shared/components/spinner/spinner';
 import { Text } from '/@/shared/components/text/text';
 
 // 56px row (list-row.module.css's min-height) + the 4px gap rows used to get
@@ -53,6 +55,14 @@ export function VirtualRowList<RowProps extends object>({
     }, [resetKey]);
 
     if (rowCount === 0) {
+        if (isLoading) {
+            return (
+                <Center p="md">
+                    <Spinner />
+                </Center>
+            );
+        }
+
         return (
             <Text isMuted ta="center">
                 {emptyMessage}

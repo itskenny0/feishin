@@ -73,7 +73,7 @@ export function buildMpvAudioFilters(eq: EqSettings, compressor: CompressorSetti
                 `attack=${compressor.attack}:` +
                 `release=${compressor.release}:` +
                 `makeup=${makeupLinear.toFixed(6)}:` +
-                `knee=${compressor.knee}` +
+                `knee=${Math.min(8, Math.max(1, compressor.knee))}` +
                 `]`,
         );
     }

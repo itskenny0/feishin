@@ -12,12 +12,13 @@
 // the REAL LibraryCacheDb against fake-indexeddb.
 
 import 'fake-indexeddb/auto';
-import type { CachedAlbum, CachedSong } from '/@/renderer/cache/types';
+import type { CachedAlbum, CachedPlaylistSong, CachedSong } from '/@/renderer/cache/types';
 import type { Album, Song } from '/@/shared/types/domain-types';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { LibraryCacheDb } from '/@/renderer/cache/db';
+import { loadSongsRows, resetRowCache } from '/@/renderer/cache/local-cache';
 import { __testHandlers } from '/@/renderer/cache/mutations';
 import { LibraryItem } from '/@/shared/types/domain-types';
 
@@ -48,6 +49,18 @@ const songRow = (id: string, userFavorite: boolean): CachedSong =>
         ParentIndexNumber: 1,
         Payload: { id, name: id, userFavorite, userRating: null } as unknown as Song,
     }) satisfies CachedSong;
+
+const playlistSongRow = (
+    PlaylistId: string,
+    ListOrder: number,
+    id: string,
+): CachedPlaylistSong => ({
+    __cachedAt: 0,
+    ListOrder,
+    PlaylistId,
+    SongId: id,
+    SongPayload: { id, name: id, userFavorite: false, userRating: null } as unknown as Song,
+});
 
 const favoriteArgs = (id: string, type: LibraryItem) => ({
     apiClientProps: { serverId: 'server-1' },
@@ -95,6 +108,47 @@ describe('favorite/rating optimistic patches the entity Payload', () => {
         await __testHandlers.createFavorite.apply(db, favoriteArgs('song-1', LibraryItem.SONG));
 
         expect((await db.songs.get('song-1'))?.Payload.userFavorite).toBe(true);
+    });
+
+    it('keeps the in-memory song rows and shows the new flag in them', async () => {
+        await db.songs.bulkPut([songRow('song-1', false), songRow('song-2', false)]);
+        const rows = await loadSongsRows(db);
+
+        const snapshot = await __testHandlers.createFavorite.apply(
+            db,
+            favoriteArgs('song-2', LibraryItem.SONG),
+        );
+        expect(await loadSongsRows(db)).toBe(rows);
+        expect(rows.map((r) => r.Payload.userFavorite)).toEqual([false, true]);
+
+        await __testHandlers.createFavorite.rollback(db, snapshot);
+        expect(rows.map((r) => r.Payload.userFavorite)).toEqual([false, false]);
+        resetRowCache();
+    });
+
+    it('patches every playlist copy of a song and rolls them back', async () => {
+        await db.playlistSongs.bulkPut([
+            playlistSongRow('p1', 0, 'song-1'),
+            playlistSongRow('p1', 1, 'other'),
+            playlistSongRow('p2', 0, 'song-1'),
+        ]);
+        const favorites = async () =>
+            (await db.playlistSongs.toArray()).map((row) => row.SongPayload.userFavorite);
+
+        const snapshot = await __testHandlers.createFavorite.apply(
+            db,
+            favoriteArgs('song-1', LibraryItem.SONG),
+        );
+        expect(await favorites()).toEqual([true, false, true]);
+
+        await __testHandlers.setRating.apply(db, ratingArgs('song-1', LibraryItem.SONG, 4));
+        expect((await db.playlistSongs.get(['p2', 0]))?.SongPayload.userRating).toBe(4);
+
+        // p2 was edited in the meantime: its first row is another song now.
+        await db.playlistSongs.put(playlistSongRow('p2', 0, 'new'));
+        await __testHandlers.createFavorite.rollback(db, snapshot);
+        expect(await favorites()).toEqual([false, false, false]);
+        expect((await db.playlistSongs.get(['p2', 0]))?.SongId).toBe('new');
     });
 
     it('setRating writes the rating onto db.albums Payload.userRating', async () => {

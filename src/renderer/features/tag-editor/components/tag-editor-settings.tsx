@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { RiAddLine, RiCloseLine } from 'react-icons/ri';
 
 import { KNOWN_TAG_MAP, KNOWN_TAGS, resolveTagKey } from '../utils/known-tags';
+import { hasHighlightedOption } from '../utils/utils';
 
 import { sharedQueries } from '/@/renderer/features/shared/api/shared-api';
 import {
@@ -158,7 +159,7 @@ export const TagEditorSettings = () => {
                     flex={1}
                     onChange={setInput}
                     onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
+                        if (event.key === 'Enter' && !hasHighlightedOption(event.currentTarget)) {
                             event.preventDefault();
                             addField(input);
                         }
@@ -168,7 +169,11 @@ export const TagEditorSettings = () => {
                     py="md"
                     value={input}
                 />
-                <ActionIcon onClick={() => addField(input)} variant="filled">
+                <ActionIcon
+                    aria-label={t('common.add')}
+                    onClick={() => addField(input)}
+                    variant="filled"
+                >
                     <RiAddLine size={16} />
                 </ActionIcon>
             </Group>

@@ -67,7 +67,7 @@ Use a unique filename. The id is what appears in settings and what you use when 
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `mode` | No (default `dark`) | `"dark"` or `"light"`. Controls which theme group the theme appears in and the app color scheme. |
+| `mode` | No | `"dark"` or `"light"`. Controls which theme group the theme appears in and the app color scheme. Inherited from `extends` when omitted, otherwise `dark`. |
 | `extends` | No | Built-in theme id or another custom theme’s id (filename without `.json`). Your theme is merged on top of the base. |
 | `colors` | No | Palette overrides. Invalid CSS colors are dropped and shown as a warning in Settings. |
 | `app` | No | App chrome / layout CSS variable overrides. |

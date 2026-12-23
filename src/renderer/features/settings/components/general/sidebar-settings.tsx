@@ -76,13 +76,16 @@ export const SidebarSettings = memo(() => {
         setLocalFilterRegex(settings.sidebarPlaylistListFilterRegex);
     }, [settings.sidebarPlaylistListFilterRegex]);
 
-    const debouncedSetFilterRegex = useDebouncedCallback((value: string) => {
-        setSettings({
-            general: {
-                sidebarPlaylistListFilterRegex: value,
-            },
-        });
-    }, 500);
+    const debouncedSetFilterRegex = useDebouncedCallback(
+        (value: string) => {
+            setSettings({
+                general: {
+                    sidebarPlaylistListFilterRegex: value,
+                },
+            });
+        },
+        { delay: 500, flushOnUnmount: true },
+    );
 
     const [localSeparator, setLocalSeparator] = useState(settings.sidebarPlaylistFolderSeparator);
 
@@ -90,14 +93,17 @@ export const SidebarSettings = memo(() => {
         setLocalSeparator(settings.sidebarPlaylistFolderSeparator);
     }, [settings.sidebarPlaylistFolderSeparator]);
 
-    const debouncedSetSeparator = useDebouncedCallback((value: string) => {
-        if (value.length === 0) return;
-        setSettings({
-            general: {
-                sidebarPlaylistFolderSeparator: value,
-            },
-        });
-    }, 500);
+    const debouncedSetSeparator = useDebouncedCallback(
+        (value: string) => {
+            if (value.length === 0) return;
+            setSettings({
+                general: {
+                    sidebarPlaylistFolderSeparator: value,
+                },
+            });
+        },
+        { delay: 500, flushOnUnmount: true },
+    );
 
     const folderViewOptions: Array<{ label: string; value: FolderView }> = [
         {
@@ -316,6 +322,8 @@ export const SidebarSettings = memo(() => {
         {
             control: (
                 <ColorInput
+                    // Uncontrolled: a fixed value with no onChange rejects typing.
+                    defaultValue={settings.sidebarPlaylistFolderTreeLineColor}
                     format="rgba"
                     onChangeEnd={(value) => {
                         setSettings({
@@ -324,7 +332,6 @@ export const SidebarSettings = memo(() => {
                             },
                         });
                     }}
-                    value={settings.sidebarPlaylistFolderTreeLineColor}
                 />
             ),
             description: t('setting.sidebarPlaylistFolderTreeLineColor', {

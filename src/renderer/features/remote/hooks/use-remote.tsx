@@ -2,25 +2,25 @@ import { t } from 'i18next';
 import isElectron from 'is-electron';
 import { useEffect, useRef } from 'react';
 
-import { getItemImageUrl } from '/@/renderer/components/item-image/item-image';
+import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { useRemotePush } from '/@/renderer/features/remote/hooks/use-remote-push';
+import { getRemoteSongImageUrl } from '/@/renderer/features/remote/utils/remote-song-image-url';
 import { useSetRating } from '/@/renderer/features/shared/hooks/use-set-rating';
 import { useCreateFavorite } from '/@/renderer/features/shared/mutations/create-favorite-mutation';
 import { useDeleteFavorite } from '/@/renderer/features/shared/mutations/delete-favorite-mutation';
-import { usePlayerActions, useRemoteSettings } from '/@/renderer/store';
+import { useRemoteSettings } from '/@/renderer/store';
 import { usePlayerStoreBase } from '/@/renderer/store/player.store';
 import { logger } from '/@/renderer/utils/logger';
 import { toast } from '/@/shared/components/toast/toast';
 import { LibraryItem } from '/@/shared/types/domain-types';
+import { PlayerShuffle } from '/@/shared/types/types';
 
 const remote = isElectron() ? window.api.remote : null;
 
 export const useRemote = () => {
-    // Leaf subscription: pull the action handles directly instead of the
-    // whole player slice. The previous bare `usePlayerStore()` re-rendered
-    // this hook on every timestamp tick, queue mutation, and volume change,
-    // which tore down and re-bound all the IPC listeners below.
-    const { mediaSeekToTimestamp, setVolume } = usePlayerActions();
+    // The context, not the raw store actions: with a Connect target selected
+    // these must reach the target. use-mpris listens on the same channels.
+    const { mediaSeekToTimestamp, setVolume } = usePlayer();
 
     const remoteSettings = useRemoteSettings();
     const setRating = useSetRating();
@@ -119,7 +119,7 @@ export const useRemote = () => {
         setRating,
     ]);
 
-    // Send initial song if one is already playing
+    // Send the initial player state: the push hook only reports changes
     const isInitializedRef = useRef(false);
     useEffect(() => {
         if (isInitializedRef.current || !isRemoteEnabled || !remote) {
@@ -131,7 +131,13 @@ export const useRemote = () => {
         // One-shot init: pull the current song imperatively so this effect
         // doesn't subscribe to player-state changes that would re-fire it
         // each time the queue / index / status mutates.
-        const currentSong = usePlayerStoreBase.getState().getCurrentSong();
+        const { getCurrentSong, player } = usePlayerStoreBase.getState();
+        remote.updateVolume(player.volume);
+        remote.updatePlayback(player.status);
+        remote.updateRepeat(player.repeat);
+        remote.updateShuffle(player.shuffle !== PlayerShuffle.NONE);
+
+        const currentSong = getCurrentSong();
 
         if (currentSong) {
             logger.debug('Remote sending initial song', {
@@ -140,17 +146,7 @@ export const useRemote = () => {
                 name: currentSong.name,
             });
 
-            const imageUrl =
-                getItemImageUrl({
-                    id: currentSong.id,
-                    imageUrl: currentSong.imageUrl,
-                    itemType: LibraryItem.SONG,
-                    serverId: currentSong._serverId,
-                    type: 'itemCard',
-                    useRemoteUrl: true,
-                }) || null;
-
-            remote.updateSong(currentSong, imageUrl);
+            remote.updateSong(currentSong, getRemoteSongImageUrl(currentSong));
         }
     }, [isRemoteEnabled]);
 };

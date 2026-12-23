@@ -14,6 +14,7 @@
 import type { Song } from '/@/shared/types/domain-types';
 
 import { getActiveCacheDb } from './db';
+import { cmpByAlbum } from './local-filter';
 
 import { LibraryItem } from '/@/shared/types/domain-types';
 import { songCoverId } from '/@/shared/utils/song-cover-id';
@@ -66,9 +67,9 @@ export const resolveSongsByItemTypeLocal = async (args: {
                 const rows = await db.songs.where('AlbumArtistId').anyOf(args.id).toArray();
                 if (rows.length === 0) return undefined;
                 const songs = rows
-                    .map((r) => r.Payload as Song)
-                    .filter(Boolean)
-                    .sort(byAlbumOrder);
+                    .filter((r) => r.Payload)
+                    .sort(cmpByAlbum)
+                    .map((r) => r.Payload as Song);
                 return songs.length > 0 ? songs : undefined;
             }
             case LibraryItem.PLAYLIST: {
@@ -77,7 +78,11 @@ export const resolveSongsByItemTypeLocal = async (args: {
                     .anyOf(args.id)
                     .sortBy('ListOrder');
                 if (rows.length === 0) return undefined;
-                const songs = rows.map((r) => r.SongPayload).filter(Boolean);
+                // One playlist after the other, in the order they were asked for.
+                const songs = args.id
+                    .flatMap((id) => rows.filter((r) => r.PlaylistId === id))
+                    .map((r) => r.SongPayload)
+                    .filter(Boolean);
                 return songs.length > 0 ? songs : undefined;
             }
             // Plain song ids (pinned songs on the homepage, play-by-id).

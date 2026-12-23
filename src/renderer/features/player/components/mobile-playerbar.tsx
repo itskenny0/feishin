@@ -14,6 +14,7 @@ import {
     useActiveIsPaused,
     useActiveNowPlayingItem,
     useRemoteInterpolatedPositionMs,
+    useRemoteQueueBounds,
     useTransportEnabled,
 } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
@@ -22,7 +23,8 @@ import { RadioMetadataDisplay } from '/@/renderer/features/player/components/rad
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { decideCoverSwipeCommit } from '/@/renderer/features/player/utils/cover-swipe-signal';
 import {
-    useIsRadioActive,
+    useIsLocalRadioActive,
+    useRadioControls,
     useRadioPlayer,
 } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { ComponentErrorBoundary } from '/@/renderer/features/shared/components/component-error-boundary';
@@ -31,6 +33,7 @@ import { triggerHaptic } from '/@/renderer/hooks/use-haptic';
 import {
     useFullScreenPlayerExpanded,
     useFullScreenPlayerStoreActions,
+    useFullScreenPlayerVisualizerExpanded,
     usePlayerData,
     useSetFullScreenPlayerStore,
 } from '/@/renderer/store';
@@ -42,6 +45,7 @@ import {
 import { useTimestampStoreBase } from '/@/renderer/store/timestamp.store';
 import { onActivationKey } from '/@/renderer/utils/activation-key';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
+import { Center } from '/@/shared/components/center/center';
 import { Group } from '/@/shared/components/group/group';
 import { Icon } from '/@/shared/components/icon/icon';
 import { Separator } from '/@/shared/components/separator/separator';
@@ -69,17 +73,21 @@ export const MobilePlayerbar = () => {
     // springs back instead of triggering a mediaNext() that the store
     // would no-op while the cover visibly slides off.
     const { nextSong, previousSong } = usePlayerData();
-    const hasNext = Boolean(nextSong?._uniqueId);
-    const hasPrevious = Boolean(previousSong?._uniqueId);
-    const { currentStationArt } = useRadioPlayer();
+    const remoteBounds = useRemoteQueueBounds();
+    const hasNext = isRemote ? remoteBounds.hasNext : Boolean(nextSong?._uniqueId);
+    const hasPrevious = isRemote ? remoteBounds.hasPrevious : Boolean(previousSong?._uniqueId);
+    const { currentStationArt, isPlaying: isRadioPlaying } = useRadioPlayer();
+    const { pause: pauseRadio, play: playRadio } = useRadioControls();
     const { mediaNext, mediaPrevious, mediaTogglePlayPause } = usePlayer();
     const title = currentSong?.name;
     const artists = currentSong?.artists;
-    const isRadioActive = useIsRadioActive();
+    const isRadioActive = useIsLocalRadioActive();
+    const hasStationArt = Boolean(currentStationArt?.imageId || currentStationArt?.imageUrl);
     const isSongDefined = Boolean(currentSong?.id);
     const useFsAlbumName = useShowFilesystemNameForAlbums();
     const showNavButtons = useMobilePlayerbarShowNavButtons();
     const trackmapEnabled = useTrackmapEnabled();
+    const isVisualizerExpanded = useFullScreenPlayerVisualizerExpanded();
     const albumDisplayName =
         (useFsAlbumName ? albumFolderFromSongPath(currentSong?.path) : null) ||
         currentSong?.album ||
@@ -139,10 +147,7 @@ export const MobilePlayerbar = () => {
                 coverWidth: width,
                 hasNext,
                 hasPrevious,
-                // The mini-player is hidden entirely during radio
-                // playback, so there's no realistic "radio active"
-                // state to handle here — fixed to false.
-                isRadioActive: false,
+                isRadioActive,
                 isSongDefined,
                 offsetX: offset,
                 velocityX: velocity,
@@ -183,7 +188,7 @@ export const MobilePlayerbar = () => {
                 });
             }
         },
-        [hasNext, hasPrevious, isSongDefined, mediaNext, mediaPrevious, swipeX],
+        [hasNext, hasPrevious, isRadioActive, isSongDefined, mediaNext, mediaPrevious, swipeX],
     );
 
     /*
@@ -247,14 +252,16 @@ export const MobilePlayerbar = () => {
             onPointerUp={handleContainerPointerUp}
             ref={containerRef}
         >
-            {trackmapEnabled && isSongDefined && (
+            {/* Unmounted under the fullscreen player, which runs its own canvas:
+                two at once analyse the same song twice. */}
+            {trackmapEnabled && isSongDefined && !isFullScreenPlayerExpanded && (
                 <div aria-hidden className={styles.trackmapBackdrop}>
                     <ComponentErrorBoundary>
                         {/* Mini-bar renders the trackmap standalone, edge-to-edge,
                             with no seek slider behind it — so disable the slider
                             geometry inset that would otherwise make the playhead
                             lead the true progress by ~12px. */}
-                        <TrackmapCanvas sliderInsetPx={0} />
+                        <TrackmapCanvas sliderInsetPx={0} suspended={isVisualizerExpanded} />
                     </ComponentErrorBoundary>
                 </div>
             )}
@@ -283,7 +290,7 @@ export const MobilePlayerbar = () => {
             >
                 <LayoutGroup>
                     <AnimatePresence initial={false} mode="popLayout">
-                        {currentSong?.id && (
+                        {(isSongDefined || isRadioActive) && (
                             <div className={styles.imageWrapper}>
                                 <motion.div
                                     animate={{ opacity: 1, scale: 1 }}
@@ -305,32 +312,46 @@ export const MobilePlayerbar = () => {
                                         label={t('player.toggleFullscreenPlayer')}
                                         openDelay={400}
                                     >
-                                        <ItemImage
-                                            blurHash={isRadioActive ? null : currentSong.blurHash}
-                                            className={clsx(
-                                                styles.playerbarImage,
-                                                PlaybackSelectors.playerCoverArt,
-                                            )}
-                                            enableDebounce={false}
-                                            enableViewport={false}
-                                            explicitStatus={
-                                                isRadioActive
-                                                    ? undefined
-                                                    : currentSong.explicitStatus
-                                            }
-                                            fetchPriority="high"
-                                            // Keyed like the sweep caches it (album cover unless
-                                            // the track art is distinct). Matches every other
-                                            // player cover surface (left-controls, fullscreen art).
-                                            id={
-                                                isRadioActive
-                                                    ? currentStationArt?.imageId
-                                                    : songCoverId(currentSong)
-                                            }
-                                            itemType={LibraryItem.SONG}
-                                            thumbHash={isRadioActive ? null : currentSong.thumbHash}
-                                            type="table"
-                                        />
+                                        {isRadioActive && !hasStationArt ? (
+                                            <Center className={styles.playerbarImage}>
+                                                <Icon color="muted" icon="radio" size="40%" />
+                                            </Center>
+                                        ) : isRadioActive ? (
+                                            <ItemImage
+                                                className={clsx(
+                                                    styles.playerbarImage,
+                                                    PlaybackSelectors.playerCoverArt,
+                                                )}
+                                                enableDebounce={false}
+                                                enableViewport={false}
+                                                fetchPriority="high"
+                                                id={currentStationArt?.imageId ?? undefined}
+                                                itemType={LibraryItem.RADIO_STATION}
+                                                serverId={currentStationArt?.serverId}
+                                                src={currentStationArt?.imageUrl ?? ''}
+                                                thumbHash={currentStationArt?.thumbHash ?? null}
+                                                type="table"
+                                            />
+                                        ) : (
+                                            <ItemImage
+                                                blurHash={currentSong?.blurHash}
+                                                className={clsx(
+                                                    styles.playerbarImage,
+                                                    PlaybackSelectors.playerCoverArt,
+                                                )}
+                                                enableDebounce={false}
+                                                enableViewport={false}
+                                                explicitStatus={currentSong?.explicitStatus}
+                                                fetchPriority="high"
+                                                // Keyed like the sweep caches it (album cover unless
+                                                // the track art is distinct). Matches every other
+                                                // player cover surface (left-controls, fullscreen art).
+                                                id={songCoverId(currentSong)}
+                                                itemType={LibraryItem.SONG}
+                                                thumbHash={currentSong?.thumbHash}
+                                                type="table"
+                                            />
+                                        )}
                                     </Tooltip>
                                 </motion.div>
                             </div>
@@ -425,7 +446,7 @@ export const MobilePlayerbar = () => {
                 <MobileDevicePickerButton iconSize="md" variant="subtle" />
                 {showNavButtons && (
                     <PlayerButton
-                        disabled={!canPrevious}
+                        disabled={!canPrevious || isRadioActive}
                         icon={<Icon fill="default" icon="mediaPrevious" size="md" />}
                         onClick={(e) => {
                             e.stopPropagation();
@@ -439,16 +460,18 @@ export const MobilePlayerbar = () => {
                     />
                 )}
                 <MainPlayButton
-                    disabled={currentSong?.id === undefined || !canPlayPause}
-                    isPaused={isPaused}
+                    disabled={!isRadioActive && (!isSongDefined || !canPlayPause)}
+                    isPaused={isRadioActive ? !isRadioPlaying : isPaused}
                     onClick={(e) => {
                         e.stopPropagation();
-                        mediaTogglePlayPause();
+                        if (!isRadioActive) mediaTogglePlayPause();
+                        else if (isRadioPlaying) pauseRadio();
+                        else playRadio();
                     }}
                 />
                 {showNavButtons && (
                     <PlayerButton
-                        disabled={!canNext}
+                        disabled={!canNext || isRadioActive}
                         icon={<Icon fill="default" icon="mediaNext" size="md" />}
                         onClick={(e) => {
                             e.stopPropagation();

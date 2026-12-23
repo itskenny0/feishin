@@ -21,6 +21,9 @@ export function useDebouncedValue<T>(
             clearTimeout(timeoutRef.current);
         }
 
+        // Nothing to update, so do not schedule a render for it.
+        if (Object.is(value, debouncedValue)) return;
+
         // Set up a new timeout to update the debounced value
         timeoutRef.current = setTimeout(() => {
             setDebouncedValue(value);
@@ -32,7 +35,7 @@ export function useDebouncedValue<T>(
                 clearTimeout(timeoutRef.current);
             }
         };
-    }, [value, delay]);
+    }, [value, delay, debouncedValue]);
 
     // Cleanup on unmount
     useEffect(() => {

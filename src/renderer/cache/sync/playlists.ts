@@ -2,6 +2,7 @@ import type { LibraryCacheDb } from '../db';
 import type { CachedPlaylist } from '../types';
 import type { SweepContext } from './sweep';
 
+import { toCachedPlaylistRow } from '../row-mappers';
 import { runSweep } from './sweep';
 
 import { controller } from '/@/renderer/api/controller';
@@ -24,17 +25,8 @@ const fetchPlaylistsPage =
             },
         });
 
-        const now = Date.now();
-        const items: CachedPlaylist[] = (result?.items ?? []).map((playlist) => ({
-            __cachedAt: now,
-            DateLastSaved: '',
-            Id: playlist.id,
-            Payload: playlist,
-            SortName: playlist.name,
-        }));
-
         return {
-            items,
+            items: (result?.items ?? []).map(toCachedPlaylistRow),
             total: result?.totalRecordCount ?? 0,
         };
     };
@@ -43,7 +35,7 @@ const writePlaylistsPage = async (db: LibraryCacheDb, items: CachedPlaylist[]): 
     await db.playlists.bulkPut(items);
 };
 
-export const runPlaylistsSweep = (ctx: SweepContext, server: ServerListItem): Promise<void> => {
+export const runPlaylistsSweep = (ctx: SweepContext, server: ServerListItem): Promise<boolean> => {
     console.info('[cache] sweep:playlists dispatching with server', {
         baseUrl: server.url,
         serverId: server.id,
@@ -51,6 +43,7 @@ export const runPlaylistsSweep = (ctx: SweepContext, server: ServerListItem): Pr
     return runSweep<CachedPlaylist>({
         ctx,
         fetchPage: fetchPlaylistsPage(server),
+        reconcile: { id: (row) => row.Id },
         writePage: writePlaylistsPage,
     });
 };
@@ -77,11 +70,15 @@ export const runPlaylistSongsSweep = async (
     for (const id of ids) {
         if (signal.aborted) return;
         try {
+            // Without a limit the controller pages the whole list, and throws
+            // when it cannot get all of it.
             const result = await controller.getPlaylistSongList({
                 apiClientProps: { serverId: server.id, signal },
                 query: { id },
             });
-            const items = result?.items ?? [];
+            if (signal.aborted) return;
+            if (!result) throw new Error('playlist song list has no response');
+            const { items } = result;
             const now = Date.now();
             await db.transaction('rw', db.playlistSongs, async () => {
                 await db.playlistSongs.where('PlaylistId').equals(id).delete();
@@ -98,7 +95,7 @@ export const runPlaylistSongsSweep = async (
             });
             synced += 1;
         } catch (err) {
-            if ((err as Error)?.name === 'AbortError') return;
+            if (signal.aborted) return;
             failed += 1;
             console.warn('[cache] sweep:playlist-songs failed', {
                 error: (err as Error)?.message,

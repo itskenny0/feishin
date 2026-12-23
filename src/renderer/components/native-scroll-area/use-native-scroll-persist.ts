@@ -48,15 +48,21 @@ export const useNativeScrollPersist = ({ enabled, scrollRef }: UseNativeScrollPe
         let rafId = 0;
         let frames = 0;
         const maxFrames = 120; // ~2s at 60fps
+        const root = scrollRef.current;
+        // Any of these means the user has taken over scrolling.
+        const userEvents = ['keydown', 'pointerdown', 'touchstart', 'wheel'] as const;
 
         isRestoringRef.current = true;
 
+        // Ends the restore for good, whether it succeeded or not. A restore
+        // left armed would jump the page on any later DOM change.
         const finish = () => {
             restored = true;
             isRestoringRef.current = false;
             cancelAnimationFrame(rafId);
             resizeObserver.disconnect();
             mutationObserver.disconnect();
+            userEvents.forEach((name) => root?.removeEventListener(name, finish));
         };
 
         const tryApply = () => {
@@ -94,31 +100,24 @@ export const useNativeScrollPersist = ({ enabled, scrollRef }: UseNativeScrollPe
             tryApply();
         });
 
-        const root = scrollRef.current;
         if (root) {
             mutationObserver.observe(root, { childList: true, subtree: true });
+            userEvents.forEach((name) => root.addEventListener(name, finish, { passive: true }));
         }
         observeContent();
         tryApply();
 
         const tick = () => {
-            if (restored) return;
-            if (tryApply() || frames++ >= maxFrames) {
-                if (!restored) {
-                    isRestoringRef.current = false;
-                }
+            if (tryApply()) return;
+            if (frames++ >= maxFrames) {
+                finish();
                 return;
             }
             rafId = requestAnimationFrame(tick);
         };
-        rafId = requestAnimationFrame(tick);
+        if (!restored) rafId = requestAnimationFrame(tick);
 
-        return () => {
-            cancelAnimationFrame(rafId);
-            resizeObserver.disconnect();
-            mutationObserver.disconnect();
-            isRestoringRef.current = false;
-        };
+        return finish;
     }, [enabled, getOffset, location.key, navigationType, scrollRef]);
 
     useEffect(() => {

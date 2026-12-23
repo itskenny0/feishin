@@ -7,6 +7,10 @@
 const BASE_MS = 3_000;
 const MAX_MS = 60_000;
 
+// After "Continue anyway" nobody is waiting for the retry, and every attempt
+// re-checks the whole library: stretch the schedule to 30 s, up to 10 min.
+const BACKGROUND_FACTOR = 10;
+
 // After this many CONSECUTIVE incomplete/failed full-sync attempts the
 // "Continue anyway" escape hatch appears so a huge library / flaky server
 // can't brick the app behind the gate forever.
@@ -16,10 +20,10 @@ export const ESCAPE_HATCH_AFTER_FAILURES = 3;
  * Delay (ms) before retry attempt `failureCount` (1-indexed: the delay to wait
  * AFTER the Nth consecutive failure before the next attempt).
  */
-export const backoffDelayMs = (failureCount: number): number => {
+export const backoffDelayMs = (failureCount: number, background = false): number => {
     if (failureCount <= 0) return 0;
-    const ms = BASE_MS * 2 ** (failureCount - 1);
-    return Math.min(MAX_MS, ms);
+    const ms = Math.min(MAX_MS, BASE_MS * 2 ** (failureCount - 1));
+    return background ? ms * BACKGROUND_FACTOR : ms;
 };
 
 /**

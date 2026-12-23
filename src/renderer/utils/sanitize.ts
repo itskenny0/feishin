@@ -9,8 +9,25 @@ const SANITIZE_OPTIONS: Config = {
 
 const regex = /(url\(["'](?!data:))/gim;
 
-const addStyles = (output: string[], styles: CSSStyleDeclaration) => {
-    for (let prop = styles.length - 1; prop >= 0; prop -= 1) {
+// Stricter than `regex`: also matches unquoted urls, image-set() and CSS escapes,
+// which survive verbatim in the raw text of declarations that use var().
+const unsafeCssText = /url\((?!\s*["']?data:)|image-set\(|\\/i;
+
+// `content` and custom properties are forced !important so they override the theme, except in
+// keyframes, where browsers ignore !important declarations.
+const addStyles = (output: string[], styles: CSSStyleDeclaration, important = true) => {
+    // cssText keeps shorthands that use var(), whose longhands read back empty.
+    if (!unsafeCssText.test(styles.cssText)) {
+        for (const key of Array.from(styles)) {
+            if (important && (key === 'content' || key.startsWith('--'))) {
+                styles.setProperty(key, styles.getPropertyValue(key), 'important');
+            }
+        }
+        output.push(styles.cssText);
+        return;
+    }
+
+    for (let prop = 0; prop < styles.length; prop += 1) {
         const key = styles[prop] as string;
         if (key !== 'content' && styles[key]) {
             const value = styles[key];
@@ -24,14 +41,15 @@ const addStyles = (output: string[], styles: CSSStyleDeclaration) => {
                 output.push(`${key}:${value}${priorityString};`);
             }
         } else if (styles.getPropertyValue(key)) {
-            // These will not override the value unless not declared !important
-            output.push(`${key}: ${styles.getPropertyValue(key)} !important;`);
+            const priorityString = important ? ' !important' : '';
+            output.push(`${key}: ${styles.getPropertyValue(key)}${priorityString};`);
         }
     }
 };
 
 const addCssRules = (rules: CSSRuleList, output: string[]) => {
-    for (let index = rules.length - 1; index >= 0; index -= 1) {
+    // Source order matters: later rules override earlier ones.
+    for (let index = 0; index < rules.length; index += 1) {
         const rule = rules[index];
         if (rule.constructor.name === 'CSSStyleRule') {
             const cssRule = rule as CSSStyleRule;
@@ -47,14 +65,16 @@ const addCssRules = (rules: CSSRuleList, output: string[]) => {
             output.push('}');
         } else if (rule.constructor.name === 'CSSKeyframesRule') {
             const keyFrameRule = rule as CSSKeyframesRule;
-            for (let i = keyFrameRule.cssRules.length - 1; i >= 0; i -= 1) {
+            // `name` is unescaped: written raw, a quoted name could close the rule and add others.
+            output.push(`@keyframes ${CSS.escape(keyFrameRule.name)}{`);
+            for (let i = 0; i < keyFrameRule.cssRules.length; i += 1) {
                 const frame = keyFrameRule.cssRules[i];
                 if (frame.constructor.name === 'CSSKeyframeRule') {
                     const keyframeRule = frame as CSSKeyframeRule;
                     if (keyframeRule.keyText) {
                         output.push(`${keyframeRule.keyText}{`);
                         if (keyframeRule.style) {
-                            addStyles(output, keyframeRule.style);
+                            addStyles(output, keyframeRule.style, false);
                         }
                         output.push('}');
                     }

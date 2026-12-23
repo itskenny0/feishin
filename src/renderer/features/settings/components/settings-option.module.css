@@ -30,13 +30,23 @@
 
 /*
  * Desktop label column. Takes the room the control doesn't need, so
- * descriptions use the full card width instead of wrapping at half.
+ * descriptions use the full card width instead of wrapping at half. A control
+ * too wide to leave it 12rem (narrow pane, EQ bands) drops to its own line.
  */
 .row-label {
     display: flex;
-    flex: 1 1 0;
+    flex: 1 1 12rem;
     align-self: flex-start;
     min-width: 0;
+}
+
+.row-control {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.row-control > * {
+    max-width: 100%;
 }
 
 /*

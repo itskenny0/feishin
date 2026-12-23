@@ -101,17 +101,25 @@ export const MobileDevicePickerButton = ({
              * fixed positioning + z-index resolve against the document root
              * and the sheet sits above the player bar + tab bar. Desktop is
              * unaffected: its DevicePickerPopover already renders withinPortal.
+             *
+             * React events still bubble through the portal to the mini-player,
+             * whose tap and upward drag open the fullscreen player.
              */}
             <Portal>
-                <BottomSheet
-                    onClose={handleClose}
-                    opened={opened}
-                    title={t('page.remoteTarget.connectTitle', {
-                        defaultValue: 'Connect to a device',
-                    })}
+                <div
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
                 >
-                    <DevicePickerList onClose={handleClose} variant="mobile" />
-                </BottomSheet>
+                    <BottomSheet
+                        onClose={handleClose}
+                        opened={opened}
+                        title={t('page.remoteTarget.connectTitle', {
+                            defaultValue: 'Connect to a device',
+                        })}
+                    >
+                        <DevicePickerList onClose={handleClose} variant="mobile" />
+                    </BottomSheet>
+                </div>
             </Portal>
         </>
     );

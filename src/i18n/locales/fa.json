@@ -359,7 +359,7 @@
             "ignoreSsl": "نادیده گرفتن ssl ($t(common.restartRequired))"
         },
         "addToPlaylist": {
-            "success": "$t(entity.song, {\"count\": 2}) به {{numOfPlaylists}}$t(entity.playlist, {\"count\": 2}) افزوده شد",
+            "success": "$t(entity.trackWithCount, {\"count\": {{message}} }) به $t(entity.playlistWithCount, {\"count\": {{numOfPlaylists}} }) افزوده شد",
             "title": "افزودن به $t(entity.playlist, {\"count\": 1})",
             "input_playlists": "$t(entity.playlist, {\"count\": 2})",
             "input_skipDuplicates": "پرش از تکراری‌ها"

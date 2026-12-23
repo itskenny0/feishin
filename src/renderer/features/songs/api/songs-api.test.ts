@@ -4,10 +4,13 @@
 
 import type { CachedSong } from '/@/renderer/cache/types';
 
+import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+    controller: {} as Record<string, unknown>,
     favorites: [] as { IsFavorite: boolean; ItemId: string; Rating?: number }[],
+    folderSelected: false,
     rows: [] as unknown[],
 }));
 
@@ -41,13 +44,17 @@ vi.mock('/@/renderer/cache', async () => {
         toCachedSongRow: (song: unknown) => song,
     };
 });
-vi.mock('/@/renderer/api', () => ({ api: { controller: {} } }));
+vi.mock('/@/renderer/cache/db', () => ({ getActiveCacheDbFor: () => fakeDb }));
+vi.mock('/@/renderer/api', () => ({ api: { controller: mocks.controller } }));
 vi.mock('/@/renderer/api/controller', () => ({ controller: {} }));
 vi.mock('/@/renderer/api/utils-list-count', () => ({ getOptimizedListCount: vi.fn() }));
 vi.mock('/@/renderer/lib/react-query', () => ({}));
+vi.mock('/@/renderer/cache/music-folder-scope', () => ({
+    isMusicFolderScopeActive: () => mocks.folderSelected,
+}));
 
-import { songsQueries } from '/@/renderer/features/songs/api/songs-api';
-import { SongListQuery } from '/@/shared/types/domain-types';
+import { readAllSongsFromCache, songsQueries } from '/@/renderer/features/songs/api/songs-api';
+import { SongListQuery, SongListSort, SortOrder } from '/@/shared/types/domain-types';
 
 const songRow = (id: string, name: string, releaseYear: number, albumId = 'album-1'): CachedSong =>
     ({
@@ -97,5 +104,52 @@ describe('songsQueries.listCount from cache', () => {
 
     it('applies other filters on top of a single-album lookup', async () => {
         expect(await runCount({ albumIds: ['album-1'], minYear: 2000 })).toBe(1);
+    });
+});
+
+describe('readAllSongsFromCache', () => {
+    const sort = { sortBy: SongListSort.NAME, sortOrder: SortOrder.ASC };
+
+    it('returns every match in one pass', async () => {
+        const songs = await readAllSongsFromCache('server-1', { ...sort, searchTerm: 'blue' });
+        expect(songs?.map((s) => s.id)).toEqual(['3', '1']);
+    });
+
+    it('is a miss when the cache cannot answer', async () => {
+        expect(
+            await readAllSongsFromCache('server-1', { ...sort, _custom: { a: 1 } }),
+        ).toBeUndefined();
+        const saved = mocks.favorites;
+        mocks.favorites = [];
+        expect(
+            await readAllSongsFromCache('server-1', { ...sort, favorite: true }),
+        ).toBeUndefined();
+        mocks.favorites = saved;
+    });
+
+    it('is a miss while a music folder is selected, as cached rows do not record theirs', async () => {
+        mocks.folderSelected = true;
+        expect(
+            await readAllSongsFromCache('server-1', { ...sort, searchTerm: 'blue' }),
+        ).toBeUndefined();
+        mocks.folderSelected = false;
+    });
+});
+
+describe('songsQueries.random', () => {
+    it('asks the server every time and reports a failure', async () => {
+        const getRandomSongList = vi.fn(async () => ({ items: ['first'] }) as unknown);
+        mocks.controller.getRandomSongList = getRandomSongList;
+        const queryClient = new QueryClient();
+        const pick = () =>
+            queryClient.fetchQuery(
+                songsQueries.random({ query: { limit: 1 } as never, serverId: 'server-1' }),
+            );
+
+        expect(await pick()).toEqual({ items: ['first'] });
+        getRandomSongList.mockResolvedValueOnce({ items: ['second'] });
+        expect(await pick()).toEqual({ items: ['second'] });
+        getRandomSongList.mockRejectedValueOnce(new Error('offline'));
+        await expect(pick()).rejects.toThrow('offline');
     });
 });

@@ -13,6 +13,7 @@ import {
 import { QueryHookArgs } from '/@/renderer/lib/react-query';
 import { useCurrentServerId } from '/@/renderer/store';
 import {
+    Genre,
     GenreListQuery,
     GenreListResponse,
     GenreListSort,
@@ -110,7 +111,6 @@ export const useGenreList = () => {
             serverId,
         }),
         gcTime: Infinity,
-        staleTime: Infinity,
     });
 };
 
@@ -136,18 +136,25 @@ export const useGenreList = () => {
  *    least play the user's actual selection rather than an alphabetically-
  *    earlier sibling.
  */
+export const expandFuzzyGenreIds = (
+    items: Genre[] | undefined,
+    primaryGenreId: string,
+): string[] => {
+    const trimmed = primaryGenreId.trim();
+    if (!trimmed) return [];
+    const primary = items?.find((g) => g.id === trimmed);
+    if (!items || !primary) return [trimmed];
+    const needle = primary.name.trim().toLowerCase();
+    if (!needle) return [trimmed];
+    const matched = items.filter((g) => g.name.toLowerCase().includes(needle));
+    const matchedIds = matched.map((g) => g.id).filter((id) => id !== trimmed);
+    return [trimmed, ...matchedIds];
+};
+
 export const useFuzzyGenreIds = (primaryGenreId: string): string[] => {
     const { data: genres } = useGenreList();
-    return useMemo(() => {
-        const trimmed = primaryGenreId.trim();
-        if (!trimmed) return [];
-        if (!genres?.items) return [trimmed];
-        const primary = genres.items.find((g) => g.id === trimmed);
-        if (!primary) return [trimmed];
-        const needle = primary.name.trim().toLowerCase();
-        if (!needle) return [trimmed];
-        const matched = genres.items.filter((g) => g.name.toLowerCase().includes(needle));
-        const matchedIds = matched.map((g) => g.id).filter((id) => id !== trimmed);
-        return [trimmed, ...matchedIds];
-    }, [genres, primaryGenreId]);
+    return useMemo(
+        () => expandFuzzyGenreIds(genres?.items, primaryGenreId),
+        [genres, primaryGenreId],
+    );
 };

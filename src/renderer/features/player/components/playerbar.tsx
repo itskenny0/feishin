@@ -7,7 +7,8 @@ import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-targe
 import { CenterControls } from '/@/renderer/features/player/components/center-controls';
 import { LeftControls } from '/@/renderer/features/player/components/left-controls';
 import { RightControls } from '/@/renderer/features/player/components/right-controls';
-import { useDominantColor } from '/@/renderer/features/player/hooks/use-dominant-color';
+import { useCurrentSongColor } from '/@/renderer/features/player/hooks/use-dominant-color';
+import { useIsRadioActive } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { useIsMobile } from '/@/renderer/hooks/use-is-mobile';
 import { Spinner } from '/@/shared/components/spinner/spinner';
 
@@ -37,7 +38,9 @@ export const Playerbar = () => {
     // mounted — otherwise the reserved 90px row renders as an empty gap above
     // the tab bar while controlling a remote.
     const remoteTargetActive = useRemoteTargetStore((s) => s.targetDeviceId !== null);
-    const { color } = useDominantColor(currentSong?.imageUrl);
+    // Radio plays without adding a song to the queue.
+    const isRadioActive = useIsRadioActive();
+    const { color } = useCurrentSongColor();
 
     // Two related CSS variables for descendants. `--playerbar-art-tint` is
     // used by the background gradient and stays `transparent` when there's
@@ -55,22 +58,31 @@ export const Playerbar = () => {
 
     const mouseDownTarget = useRef<EventTarget | null>(null);
 
-    const handleToggleFullScreenPlayer = (e?: KeyboardEvent | MouseEvent<HTMLDivElement>) => {
-        e?.stopPropagation();
-        if (e && e.target !== mouseDownTarget.current) return;
+    const handleToggleFullScreenPlayer = (e: MouseEvent<HTMLDivElement>) => {
+        e.stopPropagation();
+        if (e.target !== mouseDownTarget.current) return;
+        // Only bare bar clicks toggle: not controls, and not clicks bubbling up
+        // from portalled popovers and menus.
+        const target = e.target as Element;
+        if (
+            !e.currentTarget.contains(target) ||
+            target.closest('button, a, input, label, [role="button"]')
+        ) {
+            return;
+        }
         setFullScreenPlayerStore({ expanded: !isFullScreenPlayerExpanded });
     };
 
     if (isMobile) {
         /*
          * Spotify-style empty state: hide the mini-player entirely when
-         * there's no song queued. Previously the bar still rendered with
+         * there's no song queued and no radio. Previously the bar still rendered with
          * '—' placeholder lines for title/artist/album and a floating
          * play button — looked broken on the action-required / empty
          * library screens. The bottom-tab-bar fills in nicely without
          * the gap above.
          */
-        if (!currentSong?.id && !remoteTargetActive) {
+        if (!currentSong?.id && !remoteTargetActive && !isRadioActive) {
             return null;
         }
         return (

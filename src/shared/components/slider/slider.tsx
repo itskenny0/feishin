@@ -1,7 +1,7 @@
 import type { SliderProps as MantineSliderProps } from '@mantine/core';
 
 import { Slider as MantineSlider } from '@mantine/core';
-import { forwardRef, memo } from 'react';
+import { forwardRef, memo, useEffect, useState } from 'react';
 
 import styles from './slider.module.css';
 
@@ -30,3 +30,10 @@ export const Slider = memo(
 );
 
 Slider.displayName = 'Slider';
+
+// Moves locally while dragging and only reports the value on release.
+export const CommitSlider = ({ onChangeEnd, value, ...props }: SliderProps & { value: number }) => {
+    const [local, setLocal] = useState(value);
+    useEffect(() => setLocal(value), [value]);
+    return <Slider {...props} onChange={setLocal} onChangeEnd={onChangeEnd} value={local} />;
+};

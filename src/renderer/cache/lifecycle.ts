@@ -14,13 +14,14 @@ import {
     resetCacheDb,
     setActiveCacheDb,
 } from './db';
-import { estimateBytes, evict } from './eviction';
-import { resolveThumbnail } from './images';
+import { reclaimDbFiles, scheduleEvict } from './eviction';
+import { resetThumbnailSession, resolveThumbnail } from './images';
 import { runIntegrityCheck } from './integrity';
-import { LIBRARY_RESYNC_FLAG, scheduleLibraryResyncOnce } from './library-resync-once';
+import { isLibraryResyncFlag, scheduleLibraryResyncOnce } from './library-resync-once';
 import { startWorker } from './mutations';
 import { refreshOfflineAvailability, refreshOfflineStats } from './offline-media';
 import { offlineManager } from './offline/manager';
+import { runWhenIdle } from './run-when-idle';
 import { resetSearchIndexes } from './search';
 import { clearAllSnapshots, dropSnapshotsForServer } from './snapshot';
 import { useCacheActions, useCacheStore } from './store';
@@ -28,6 +29,7 @@ import { cancelHydration, hydrate } from './sync';
 
 import { registerReachabilityProbe } from '/@/renderer/lib/network-status';
 import { useAuthStore, useSettingsStore } from '/@/renderer/store';
+import { getServerUrl } from '/@/renderer/utils/normalize-server-url';
 import { registerThumbnailResolver } from '/@/shared/components/image/use-native-image';
 import { toast } from '/@/shared/components/toast/toast';
 
@@ -66,8 +68,9 @@ registerThumbnailResolver(resolveThumbnail);
 // api/auth imports. The closure reads the live currentServer each tick.
 registerReachabilityProbe(async () => {
     const server = useAuthStore.getState().currentServer;
-    if (!server?.url) return false;
-    const base = server.url.replace(/\/+$/, '');
+    // The address API requests use: the remote one when the user prefers it.
+    const base = getServerUrl(server)?.replace(/\/+$/, '');
+    if (!server || !base) return false;
     const url = server.type === 'jellyfin' ? `${base}/System/Ping` : `${base}/rest/ping.view`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4_000);
@@ -166,6 +169,37 @@ const runThumbnailMissPurgeOnce = async (db: LibraryCacheDb): Promise<void> => {
     }
 };
 
+const restoreCounts = async (
+    db: LibraryCacheDb,
+    actions: ReturnType<typeof useCacheActions>,
+): Promise<void> => {
+    try {
+        // Blob thumbnails = all rows minus miss markers. Both counts are
+        // index-only; a .filter().count() would load every Blob.
+        const [albums, artists, songs, playlists, favorites, genres, totalThumbs, missThumbs] =
+            await Promise.all([
+                db.albums.count(),
+                db.artists.count(),
+                db.songs.count(),
+                db.playlists.count(),
+                db.favorites.count(),
+                db.genres.count(),
+                db.thumbnails.count(),
+                db.thumbnails.where('MissAt').above(0).count(),
+            ]);
+        // A server switch while counting must not stamp these on the new one.
+        if (db !== getActiveCacheDb()) return;
+        const thumbnails = totalThumbs - missThumbs;
+        const counts = { albums, artists, favorites, genres, playlists, songs, thumbnails };
+        for (const [entity, count] of Object.entries(counts)) {
+            actions.setEntityCount(entity as EntityType, count);
+        }
+        console.info('[cache] lifecycle: restored counts', counts);
+    } catch (err) {
+        console.warn('[cache] lifecycle: restore counts failed', err);
+    }
+};
+
 /**
  * Mount-once renderer hook that wires the Dexie-backed cache to the
  * current auth-store server. Its main jobs, one per effect:
@@ -174,8 +208,7 @@ const runThumbnailMissPurgeOnce = async (db: LibraryCacheDb): Promise<void> => {
  *     into `useCacheStore.cacheAvailable`.
  *  2. On `currentServer` changes, opens the matching `(serverId, userId)`
  *     Dexie DB, updates `useCacheStore.activeServer`, kicks the mutation
- *     queue worker so any queued writes drain on cold start, and seeds the
- *     dashboard's bytes-used readout with a best-effort eviction pass.
+ *     queue worker so any queued writes drain on cold start.
  *  3. On `currentServer` changes, checks whether any fully-hydrated entity
  *     is more than 24 hours stale and, if so, triggers a fresh full
  *     hydration automatically.
@@ -294,6 +327,70 @@ export const useCacheLifecycle = (): void => {
         }
 
         let cancelled = false;
+        let cancelCountRestore: (() => void) | undefined;
+
+        // Everything that follows a usable DB, whether it opened normally or
+        // was just re-created by an integrity / open-failure reset.
+        const activate = (db: LibraryCacheDb): void => {
+            actions.setActiveServer({ serverId, userId });
+            // Kick the mutation worker so any queued writes drain on
+            // cold start.
+            void startWorker();
+            // Re-check the quota cap in a while: it may have changed between
+            // sessions, and covers cached since need a first measurement.
+            scheduleEvict();
+            // Seed the offline-media aggregate stats + availability index
+            // from Dexie so the settings panel, the download banner, and
+            // the green "available offline" indicators reflect what's
+            // already on disk immediately after a cold start.
+            void refreshOfflineStats();
+            void refreshOfflineAvailability();
+            // Auto-resume any pending/interrupted offline downloads (queued
+            // targets + crash residue) now that the DB is open.
+            void offlineManager.resumePersisted();
+            // One-shot: backfill db.songs metadata for downloads made before
+            // metadata was persisted at download time, so the "Available
+            // offline" view stops undercounting.
+            void offlineManager.healSongMeta();
+            // One-shot: clear the ~46k false 404 markers the old resolver
+            // wrote against a load-shedding server, so the next sweep
+            // re-fetches them under the new soft-miss + stress gate.
+            // syncMeta-flagged → runs once per DB, never blocks boot.
+            void runThumbnailMissPurgeOnce(db);
+            // One-shot: re-sync albums, artists + songs once so rows written
+            // by an older version get the fields and artist kinds that a
+            // delta sync never adds. syncMeta-flagged.
+            void scheduleLibraryResyncOnce(db, currentServer);
+            // Restore hydration states and entity counts, which live in memory
+            // only, or the dashboard shows "0 / none" after every restart. The
+            // states come from a tiny table and drive the gate and banner, so
+            // they load now; the counts walk whole tables and wait until the
+            // first covers are painted.
+            void (async () => {
+                try {
+                    const metas = await db.syncMeta.toArray();
+                    if (cancelled) return;
+                    for (const meta of metas) {
+                        // Skip non-entity one-shot flag rows (e.g. the
+                        // miss-purge marker, the offline song-meta heal
+                        // flag) - they aren't hydration state.
+                        const et = meta.EntityType as string;
+                        if (
+                            et === MISS_PURGE_FLAG ||
+                            isLibraryResyncFlag(et) ||
+                            et === 'offlineSongMetaHeal_v1'
+                        ) {
+                            continue;
+                        }
+                        actions.setHydrationState(meta.EntityType, meta.hydrationState);
+                    }
+                } catch (err) {
+                    console.warn('[cache] lifecycle: restore hydration failed', err);
+                }
+            })();
+            cancelCountRestore = runWhenIdle(() => void restoreCounts(db, actions), 5_000);
+        };
+
         console.info('[cache] lifecycle: opening db', { serverId, userId });
         setActiveCacheDb(serverId, userId)
             .then(async (db) => {
@@ -315,10 +412,10 @@ export const useCacheLifecycle = (): void => {
                             useSettingsStore.getState().actions.clearFirstSyncComplete(serverId);
                             await resetCacheDb(serverId, userId);
                             const fresh = await setActiveCacheDb(serverId, userId);
-                            if (!fresh) throw new Error('reopen after auto-reset failed');
                             if (cancelled) return;
+                            if (!fresh) throw new Error('reopen after auto-reset failed');
                             console.info('[integrity] auto-reset reopened clean DB', { serverId });
-                            actions.setActiveServer({ serverId, userId });
+                            activate(fresh);
                         } catch (err) {
                             console.warn('[integrity] auto-reset failed; manual toast', err);
                             toastCorruptedOnce(key);
@@ -333,132 +430,20 @@ export const useCacheLifecycle = (): void => {
                 // syncMeta and heal (background re-sync) or hard-reset (re-gate)
                 // BEFORE seeding counts. On a reset the runner wipes + re-opens
                 // the DB and clears the first-sync flag, so the SyncGate re-blocks
-                // and re-syncs — skip the rest of this activation (the old `db`
-                // handle is now closed; the fresh sync repopulates).
+                // and re-syncs; the old `db` handle is closed, so activation
+                // continues on the fresh one.
+                let activeDb: LibraryCacheDb | undefined = db;
                 try {
                     const verdict = await runIntegrityCheck(db, currentServer);
                     if (cancelled) return;
                     if (verdict.action === 'reset') {
                         console.info('[cache] lifecycle: integrity reset complete', { serverId });
-                        return;
+                        activeDb = getActiveCacheDb();
                     }
                 } catch (err) {
                     console.warn('[cache] lifecycle: integrity check failed', err);
                 }
-                // Bug 9 — only emit setActiveServer when the (serverId,userId)
-                // pair actually changes; the cache store stores a fresh object
-                // on every call and subscribers can't distinguish a cosmetic
-                // re-emit from a true switch.
-                const existing = useCacheStore.getState().activeServer;
-                if (existing?.serverId !== serverId || existing?.userId !== userId) {
-                    actions.setActiveServer({ serverId, userId });
-                } else {
-                    console.info('[cache] lifecycle: activeServer unchanged, skipping re-emit', {
-                        serverId,
-                        userId,
-                    });
-                }
-                // Kick the mutation worker so any queued writes drain on
-                // cold start.
-                void startWorker();
-                // Seed the dashboard's bytes-used readout once on activation.
-                void estimateBytes()
-                    .then((n) => actions.setBytesUsed(n))
-                    .catch((err) => console.warn('[cache] estimateBytes failed', err));
-                // Run an eviction pass on activation in case quotas changed
-                // between sessions (best-effort, no-op when under cap).
-                void evict();
-                // Seed the offline-media aggregate stats + availability index
-                // from Dexie so the settings panel, the download banner, and
-                // the green "available offline" indicators reflect what's
-                // already on disk immediately after a cold start.
-                void refreshOfflineStats();
-                void refreshOfflineAvailability();
-                // Auto-resume any pending/interrupted offline downloads (queued
-                // targets + crash residue) now that the DB is open.
-                void offlineManager.resumePersisted();
-                // One-shot: backfill db.songs metadata for downloads made before
-                // metadata was persisted at download time, so the "Available
-                // offline" view stops undercounting.
-                void offlineManager.healSongMeta();
-                // One-shot: clear the ~46k false 404 markers the old resolver
-                // wrote against a load-shedding server, so the next sweep
-                // re-fetches them under the new soft-miss + stress gate.
-                // syncMeta-flagged → runs once per DB, never blocks boot.
-                void runThumbnailMissPurgeOnce(db);
-                // One-shot: re-sync albums + songs once so installs whose sync
-                // stopped at ~1000 rows (suppressed-count bug) get the rest, and
-                // cached songs pick up their own cover identity. syncMeta-flagged.
-                void scheduleLibraryResyncOnce(db, currentServer);
-                // Restore the cache store from the persistent layer so the
-                // dashboard shows accurate counts + hydration states after
-                // a cold start. Both fields live in memory only; without
-                // this step the user sees "0 / none" on every restart
-                // even when Dexie has thousands of rows.
-                void (async () => {
-                    try {
-                        // Count blob thumbnails via the MissAt index:
-                        // miss rows have MissAt > 0 (indexed); blob
-                        // rows have MissAt undefined (skipped by the
-                        // index). totalRows - missRows = blobRows.
-                        // Avoids the .filter().count() table scan,
-                        // which loaded every Blob into memory on every
-                        // server activation.
-                        const [
-                            albums,
-                            artists,
-                            songs,
-                            playlists,
-                            favorites,
-                            genres,
-                            totalThumbs,
-                            missThumbs,
-                        ] = await Promise.all([
-                            db.albums.count(),
-                            db.artists.count(),
-                            db.songs.count(),
-                            db.playlists.count(),
-                            db.favorites.count(),
-                            db.genres.count(),
-                            db.thumbnails.count(),
-                            db.thumbnails.where('MissAt').above(0).count(),
-                        ]);
-                        const thumbnails = totalThumbs - missThumbs;
-                        actions.setEntityCount('albums', albums);
-                        actions.setEntityCount('artists', artists);
-                        actions.setEntityCount('songs', songs);
-                        actions.setEntityCount('playlists', playlists);
-                        actions.setEntityCount('favorites', favorites);
-                        actions.setEntityCount('genres', genres);
-                        actions.setEntityCount('thumbnails', thumbnails);
-                        const metas = await db.syncMeta.toArray();
-                        for (const meta of metas) {
-                            // Skip non-entity one-shot flag rows (e.g. the
-                            // miss-purge marker, the offline song-meta heal
-                            // flag) — they aren't hydration state.
-                            const et = meta.EntityType as string;
-                            if (
-                                et === MISS_PURGE_FLAG ||
-                                et === LIBRARY_RESYNC_FLAG ||
-                                et === 'offlineSongMetaHeal_v1'
-                            ) {
-                                continue;
-                            }
-                            actions.setHydrationState(meta.EntityType, meta.hydrationState);
-                        }
-                        console.info('[cache] lifecycle: restored counts + hydration', {
-                            albums,
-                            artists,
-                            favorites,
-                            genres,
-                            playlists,
-                            songs,
-                            thumbnails,
-                        });
-                    } catch (err) {
-                        console.warn('[cache] lifecycle: restore counts failed', err);
-                    }
-                })();
+                if (activeDb) activate(activeDb);
             })
             .catch((err) => {
                 if (cancelled) return;
@@ -471,14 +456,19 @@ export const useCacheLifecycle = (): void => {
         const previousServerId = serverId;
         return () => {
             cancelled = true;
+            cancelCountRestore?.();
             // Bug 3 — the in-flight hydration sweep was writing to the
             // previous server's DB. Cancel it before the next effect run
             // swaps the active DB to a different server.
             cancelHydration('lifecycle cleanup');
+            // The next server's library is described anew. This also drops the
+            // row, sort and search caches, which follow `activeServer`.
+            actions.resetServerState();
             // Bug 3 — drop the snapshot map entries for the previous server
             // so that server-A's query data never bleeds into server-B's
             // placeholderData reads on the next mount.
             dropSnapshotsForServer(previousServerId);
+            resetThumbnailSession();
             console.info('[cache] lifecycle: cleanup for previous server', {
                 previousServerId,
             });
@@ -499,6 +489,7 @@ export const useCacheLifecycle = (): void => {
         if (!serverId || serverType !== 'jellyfin') return;
 
         let cancelled = false;
+        let cancelResync: (() => void) | undefined;
         void (async () => {
             try {
                 // Await the DB so the daily auto-resync isn't silently skipped
@@ -528,8 +519,23 @@ export const useCacheLifecycle = (): void => {
                     useSettingsStore.getState().localCache?.resyncOnStartup !== false;
                 if (!resyncOnStartup) {
                     console.info('[cache] lifecycle: startup re-sync disabled by setting');
-                } else {
-                    if (ageMs > oneDayMs) {
+                } else if (ageMs > oneDayMs) {
+                    // Not during the first seconds: a full pass hits the
+                    // network and the DB while the first page still paints.
+                    cancelResync = runWhenIdle(() => {
+                        const server = useAuthStore.getState().currentServer;
+                        if (server?.id !== serverId) return;
+                        // hydrate() aborts a run in flight (an integrity heal,
+                        // a manual sync). The next launch retries.
+                        if (useCacheStore.getState().sweep) return;
+                        // After "Continue anyway" the gate's background runner
+                        // is already hydrating; a second call would abort it.
+                        if (
+                            useSettingsStore.getState().localCache?.firstSyncComplete?.[serverId]
+                                ?.partial === true
+                        ) {
+                            return;
+                        }
                         console.info(
                             '[cache] lifecycle: oldest full sync stale, auto re-hydrating',
                             {
@@ -537,16 +543,16 @@ export const useCacheLifecycle = (): void => {
                                 oldestAt: oldest,
                             },
                         );
-                        const server = useAuthStore.getState().currentServer;
-                        if (server?.id === serverId) void hydrate(server, 'full');
-                    } else {
-                        console.info('[cache] lifecycle: full sync still fresh', {
-                            ageHours: Math.round(ageMs / (60 * 60 * 1000)),
+                        // Then pull songs newly added to offline targets
+                        // (playlist/album grew) since the last daily pass.
+                        void hydrate(server, 'full').then(() => {
+                            if (!cancelled) void offlineManager.refreshTargets();
                         });
-                    }
-                    // Piggyback the daily resync: pull any songs newly added to
-                    // offline targets (playlist/album grew) since last launch.
-                    void offlineManager.refreshTargets();
+                    }, 20_000);
+                } else {
+                    console.info('[cache] lifecycle: full sync still fresh', {
+                        ageHours: Math.round(ageMs / (60 * 60 * 1000)),
+                    });
                 }
             } catch (err) {
                 console.warn('[cache] lifecycle: auto-resync check failed', err);
@@ -555,6 +561,7 @@ export const useCacheLifecycle = (): void => {
 
         return () => {
             cancelled = true;
+            cancelResync?.();
         };
     }, [enabled, serverId, serverType]);
 
@@ -568,7 +575,7 @@ export const useCacheLifecycle = (): void => {
             const detail = (e as CustomEvent<{ serverId: string; userId: string }>).detail;
             if (!detail?.serverId || !detail?.userId) return;
             console.info('[cache] lifecycle: server deleted, dropping db', detail);
-            deleteCacheDb(detail.serverId, detail.userId).catch((err) =>
+            deleteCacheDb(detail.serverId, detail.userId, reclaimDbFiles).catch((err) =>
                 console.warn('[cache] lifecycle: deleteCacheDb failed', err),
             );
         };
@@ -578,98 +585,4 @@ export const useCacheLifecycle = (): void => {
         }
         return undefined;
     }, [enabled]);
-
-    // Job 6 — keep `bytesUsed` fresh. The dashboard reads
-    // `useCacheStore.bytesUsed`, which is sourced from
-    // `navigator.storage.estimate().usage` (i.e. total origin bytes). Before
-    // this effect existed, that value was only refreshed on activation and
-    // on eviction, so the user perceived the cache as "not filling up" even
-    // while sweep was writing rows to IndexedDB. We now refresh on three
-    // triggers:
-    //  - any thumbnail write (the `feishin:thumbnail-written` event)
-    //  - a periodic 15s tick while the cache is active
-    //  - whenever the sweep state transitions (entity progressed / done)
-    // All three coalesce through a single throttled writer so the cache
-    // store doesn't tear under burst-write conditions.
-    const activeServer = useCacheStore((s) => s.activeServer);
-    useEffect(() => {
-        if (!enabled) return;
-        if (!activeServer) return;
-
-        let cancelled = false;
-        let pending = false;
-        let lastAt = 0;
-        const MIN_INTERVAL_MS = 2_000;
-
-        const tick = async () => {
-            if (cancelled) return;
-            // While ANY sweep is running, skip the cache-size estimate: it does
-            // an O(N) `db.thumbnails.orderBy('ByteSize').keys()` scan (see
-            // eviction.estimateBytes) that grows with the table and serializes
-            // on the single IndexedDB worker against the sweep's own writes —
-            // the dominant cause of the sweep slowing to a crawl "after a few
-            // thousand" items (worst in download mode, where every thumbnail
-            // write fires `feishin:thumbnail-written` → this tick). The readout
-            // refreshes when the sweep clears (the store subscription below
-            // fires `tick()` on the sweep→undefined transition) and the
-            // post-sweep eviction pass recomputes it. Mirrors the eviction
-            // listener's own sweep gate (eviction.ts).
-            if (useCacheStore.getState().sweep) return;
-            const now = Date.now();
-            if (now - lastAt < MIN_INTERVAL_MS) {
-                if (!pending) {
-                    pending = true;
-                    setTimeout(
-                        () => {
-                            pending = false;
-                            void tick();
-                        },
-                        MIN_INTERVAL_MS - (now - lastAt),
-                    );
-                }
-                return;
-            }
-            lastAt = now;
-            try {
-                const n = await estimateBytes();
-                if (!cancelled) actions.setBytesUsed(n);
-            } catch (err) {
-                console.warn('[cache] lifecycle: estimateBytes failed', err);
-            }
-        };
-
-        const onThumb = () => void tick();
-        const onSweep = () => void tick();
-        const interval = setInterval(() => void tick(), 15_000);
-
-        if (typeof window !== 'undefined') {
-            window.addEventListener('feishin:thumbnail-written', onThumb);
-            window.addEventListener('feishin:sweep-progress', onSweep);
-        }
-
-        // Also subscribe to the cache store's `sweep` field so progress
-        // ticks update the readout even when the sweep itself doesn't
-        // dispatch a window event.
-        let lastSweep = useCacheStore.getState().sweep;
-        const unsubscribe = useCacheStore.subscribe((state) => {
-            if (state.sweep !== lastSweep) {
-                lastSweep = state.sweep;
-                void tick();
-            }
-        });
-
-        // Kick a refresh now so the dashboard reflects whatever rows the
-        // hydration sweep has already written by the time this effect runs.
-        void tick();
-
-        return () => {
-            cancelled = true;
-            clearInterval(interval);
-            if (typeof window !== 'undefined') {
-                window.removeEventListener('feishin:thumbnail-written', onThumb);
-                window.removeEventListener('feishin:sweep-progress', onSweep);
-            }
-            unsubscribe();
-        };
-    }, [actions, activeServer, enabled]);
 };

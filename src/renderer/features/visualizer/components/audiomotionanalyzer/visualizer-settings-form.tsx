@@ -7,6 +7,11 @@ import { useTranslation } from 'react-i18next';
 import styles from './visualizer-settings-form.module.css';
 
 import {
+    builtInGradients,
+    mergeGradients,
+    uniqueGradientName,
+} from '/@/renderer/features/visualizer/components/audiomotionanalyzer/gradients';
+import {
     getButterchurnPresetOptions,
     loadAllButterchurnPresets,
 } from '/@/renderer/features/visualizer/components/butternchurn/visualizer';
@@ -138,6 +143,7 @@ const maxFreqOptions = [
     { label: '10000', value: '10000' },
     { label: '15000', value: '15000' },
     { label: '20000', value: '20000' },
+    { label: '22000', value: '22000' },
     { label: '22050', value: '22050' },
 ];
 
@@ -148,7 +154,7 @@ const barSpaceOptions = [
     { label: '0.4', value: '0.4' },
     { label: '0.5', value: '0.5' },
     { label: '0.75', value: '0.7' },
-    { label: '1.0', value: '1.0' },
+    { label: '1.0', value: '1' },
 ];
 
 const useUpdateAudioMotionAnalyzer = () => {
@@ -254,6 +260,8 @@ const VisualizerSelect = (props: SelectProps) => {
             searchable
             styles={{ label: { display: 'flex', justifyContent: 'center' } }}
             {...props}
+            // Controlled, so a preset or pasted config shows up in the field.
+            value={props.value ?? props.defaultValue ?? null}
         />
     );
 };
@@ -495,6 +503,10 @@ const PresetSettings = () => {
         const presetValue = {
             ...initialDefaults,
             ...preset.value,
+            customGradients: mergeGradients(
+                visualizer.audiomotionanalyzer.customGradients ?? [],
+                preset.value.customGradients ?? [],
+            ),
         };
 
         setSettings({
@@ -771,42 +783,15 @@ const PresetSettings = () => {
                 weightingFilter: '' as const,
             };
 
-            const pastedCustomGradients = Array.isArray(parsed.customGradients)
-                ? parsed.customGradients
-                : [];
-
-            const parsedWithoutCustomGradients = { ...parsed };
-            delete parsedWithoutCustomGradients.customGradients;
-
-            // Determine the channel layout from the pasted config (or use default)
-            const pastedChannelLayout = parsed.channelLayout || initialDefaults.channelLayout;
-
-            // Get the gradient values that would be used based on channel layout
-            const gradientNamesToCheck: (string | undefined)[] = [];
-            if (pastedChannelLayout === 'single') {
-                gradientNamesToCheck.push(parsed.gradient);
-            } else {
-                gradientNamesToCheck.push(parsed.gradientLeft, parsed.gradientRight);
-            }
-
-            // Check if any of the gradient names match custom gradients in the pasted config
-            const pastedCustomGradientNames = pastedCustomGradients.map((g) => g.name);
-            const isUsingCustomGradient = gradientNamesToCheck.some(
-                (gradientName) => gradientName && pastedCustomGradientNames.includes(gradientName),
+            const customGradients = mergeGradients(
+                visualizer.audiomotionanalyzer.customGradients ?? [],
+                Array.isArray(parsed.customGradients) ? parsed.customGradients : [],
             );
-
-            // Only append custom gradients if they're actually being used in the configuration
-            const customGradientsToUse = isUsingCustomGradient
-                ? [
-                      ...(visualizer.audiomotionanalyzer.customGradients || []),
-                      ...pastedCustomGradients,
-                  ]
-                : pastedCustomGradients;
 
             const configValue = {
                 ...initialDefaults,
-                ...parsedWithoutCustomGradients,
-                customGradients: customGradientsToUse,
+                ...parsed,
+                customGradients,
             };
 
             setSettings({
@@ -1191,7 +1176,11 @@ const CustomGradientsManager = () => {
     const handleAddGradient = () => {
         if (!newGradient.name.trim()) return;
 
-        const updatedGradients = [...customGradients, newGradient];
+        const name = uniqueGradientName(
+            newGradient.name.trim(),
+            customGradients.map((g) => g.name),
+        );
+        const updatedGradients = [...customGradients, { ...newGradient, name }];
         updateProperty('customGradients', updatedGradients);
         setNewGradient({
             colorStops: [
@@ -1224,9 +1213,18 @@ const CustomGradientsManager = () => {
     const handleSaveEdit = () => {
         if (!newGradient.name.trim() || editingIndex === null) return;
 
+        const oldName = customGradients[editingIndex]?.name;
+        const name = uniqueGradientName(
+            newGradient.name.trim(),
+            customGradients.filter((_, i) => i !== editingIndex).map((g) => g.name),
+        );
         const updatedGradients = [...customGradients];
-        updatedGradients[editingIndex] = newGradient;
+        updatedGradients[editingIndex] = { ...newGradient, name };
         updateProperty('customGradients', updatedGradients);
+        // A renamed gradient stays selected under its new name.
+        for (const key of ['gradient', 'gradientLeft', 'gradientRight'] as const) {
+            if (visualizer.audiomotionanalyzer[key] === oldName) updateProperty(key, name);
+        }
         setNewGradient({
             colorStops: [{ color: '#ff0000', levelEnabled: false, positionEnabled: false }],
             dir: 'v',
@@ -1364,19 +1362,10 @@ const CustomGradientsManager = () => {
                 throw new Error('Invalid gradient format');
             }
 
-            // Generate a unique name if the pasted gradient has a name that already exists
-            let gradientName = parsed.name || generateDefaultName();
-            const existingNames = customGradients.map((g) => g.name);
-            if (existingNames.includes(gradientName)) {
-                const pattern = /^(.+?)(\s+\((\d+)\))?$/;
-                const match = gradientName.match(pattern);
-                const baseName = match ? match[1] : gradientName;
-                let counter = 1;
-                while (existingNames.includes(`${baseName} (${counter})`)) {
-                    counter++;
-                }
-                gradientName = `${baseName} (${counter})`;
-            }
+            const gradientName = uniqueGradientName(
+                parsed.name || generateDefaultName(),
+                customGradients.map((g) => g.name),
+            );
 
             const pastedGradient: CustomGradient = {
                 colorStops: parsed.colorStops.map((stop: any) => ({
@@ -1538,14 +1527,19 @@ const CustomGradientsManager = () => {
                                 </Group>
                                 {newGradient.colorStops.map((stop, index) => {
                                     return (
-                                        <Group grow key={index}>
+                                        // Remount on add / remove / switch: the color
+                                        // field is uncontrolled and would keep old text.
+                                        <Group
+                                            grow
+                                            key={`${editingIndex}-${newGradient.colorStops.length}-${index}`}
+                                        >
                                             <ColorInput
+                                                defaultValue={stop.color}
                                                 format="hex"
                                                 onChangeEnd={(color) =>
                                                     handleColorStopChange(index, color)
                                                 }
                                                 size="sm"
-                                                value={stop.color}
                                             />
                                             <VisualizerSlider
                                                 defaultValue={stop.pos}
@@ -1656,10 +1650,14 @@ const ColorSettings = () => {
         () => [
             {
                 group: t('visualizer.custom'),
-                items: (visualizer.audiomotionanalyzer.customGradients || []).map((gradient) => ({
-                    label: gradient.name,
-                    value: gradient.name,
-                })),
+                // Settings saved by older versions can hold duplicate or built-in names.
+                items: [
+                    ...new Set(
+                        (visualizer.audiomotionanalyzer.customGradients || []).map((g) => g.name),
+                    ),
+                ]
+                    .filter((name) => name && !builtInGradients.includes(name))
+                    .map((name) => ({ label: name, value: name })),
             },
             {
                 group: t('visualizer.builtIn'),

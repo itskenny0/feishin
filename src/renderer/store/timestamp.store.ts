@@ -1,9 +1,10 @@
 import { del, get, set } from 'idb-keyval';
+import throttle from 'lodash/throttle';
 import { useEffect, useState } from 'react';
 import { persist, subscribeWithSelector } from 'zustand/middleware';
 import { createWithEqualityFn } from 'zustand/traditional';
 
-const PLAYER_TIMESTAMP_POLL_INTERVAL_MS = 500;
+const PLAYER_TIMESTAMP_UI_INTERVAL_MS = 500;
 
 interface TimestampState {
     setTimestamp: (timestamp: number) => void;
@@ -136,18 +137,24 @@ export const usePlayerTimestamp = () => {
         () => useTimestampStoreBase.getState().timestamp,
     );
 
+    // Driven by store changes (at most one update per interval), so nothing
+    // wakes up while playback is paused or stopped.
     useEffect(() => {
-        const syncTimestamp = () => {
-            const nextTimestamp = useTimestampStoreBase.getState().timestamp;
-            setLocalTimestamp((prevTimestamp) =>
-                prevTimestamp !== nextTimestamp ? nextTimestamp : prevTimestamp,
-            );
-        };
+        const syncTimestamp = throttle(
+            () => setLocalTimestamp(useTimestampStoreBase.getState().timestamp),
+            PLAYER_TIMESTAMP_UI_INTERVAL_MS,
+        );
 
         syncTimestamp();
-        const interval = setInterval(syncTimestamp, PLAYER_TIMESTAMP_POLL_INTERVAL_MS);
+        const unsubscribe = useTimestampStoreBase.subscribe(
+            (state) => state.timestamp,
+            syncTimestamp,
+        );
 
-        return () => clearInterval(interval);
+        return () => {
+            unsubscribe();
+            syncTimestamp.cancel();
+        };
     }, []);
 
     return timestamp;

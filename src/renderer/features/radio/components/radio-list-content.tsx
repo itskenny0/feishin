@@ -58,7 +58,8 @@ export const RadioListContent = () => {
         return <RouteSkeleton />;
     }
 
-    if (radioListQuery.isError) {
+    // A failed or offline load without a snapshot resolves to null or stays paused.
+    if (radioListQuery.isError || radioListQuery.data == null) {
         return (
             <EmptyState
                 action={

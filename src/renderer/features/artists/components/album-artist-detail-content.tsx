@@ -14,10 +14,14 @@ import { useGridRows } from '/@/renderer/components/item-list/helpers/use-grid-r
 import { useItemListColumnReorder } from '/@/renderer/components/item-list/helpers/use-item-list-column-reorder';
 import { useItemListColumnResize } from '/@/renderer/components/item-list/helpers/use-item-list-column-resize';
 import { SONG_TABLE_COLUMNS } from '/@/renderer/components/item-list/item-table-list/default-columns';
-import { ItemTableList } from '/@/renderer/components/item-list/item-table-list/item-table-list';
+import {
+    ItemTableList,
+    TableItemSize,
+} from '/@/renderer/components/item-list/item-table-list/item-table-list';
 import { ItemTableListColumn } from '/@/renderer/components/item-list/item-table-list/item-table-list-column';
 import { ItemControls } from '/@/renderer/components/item-list/types';
 import { AlbumArtistGridCarousel } from '/@/renderer/features/artists/components/album-artist-grid-carousel';
+import { useFavoriteSongsQueryType } from '/@/renderer/features/artists/hooks/use-favorite-songs-query-type';
 import {
     useAlbumArtistDetailQuery,
     useAlbumArtistInfoQuery,
@@ -48,6 +52,7 @@ import { usePlayButtonClick } from '/@/renderer/features/shared/hooks/use-play-b
 import { searchLibraryItems } from '/@/renderer/features/shared/utils';
 import { songsQueries } from '/@/renderer/features/songs/api/songs-api';
 import { useContainerQuery } from '/@/renderer/hooks';
+import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import { useGenreRoute } from '/@/renderer/hooks/use-genre-route';
 import { useHotkeys } from '/@/renderer/hooks/use-hotkeys';
 import { AppRoute } from '/@/renderer/router/routes';
@@ -57,8 +62,6 @@ import {
     useCurrentServer,
     useCurrentServerId,
     usePlayerSong,
-    useShowFavorites,
-    useShowRatings,
 } from '/@/renderer/store';
 import {
     useArtistItems,
@@ -289,9 +292,9 @@ const AlbumArtistMetadataBiography = ({
 };
 
 const TABLE_ROW_HEIGHT = {
-    compact: 40,
-    default: 64,
-    large: 88,
+    compact: TableItemSize.COMPACT,
+    default: TableItemSize.DEFAULT,
+    large: TableItemSize.LARGE,
 } as const;
 
 const TABLE_HEADER_HEIGHT = 40;
@@ -315,8 +318,10 @@ const SongTableListContainer = ({
     maxRows = 5,
     tableSize = 'default',
 }: SongTableListContainerProps) => {
-    const rowHeight = getTableRowHeight(tableSize);
-    const headerOffset = enableHeader ? TABLE_HEADER_HEIGHT : 0;
+    // The phone layout draws 64px rows without a header, whatever the settings.
+    const isMobileShell = useIsMobileShell();
+    const rowHeight = isMobileShell ? 64 : getTableRowHeight(tableSize);
+    const headerOffset = enableHeader && !isMobileShell ? TABLE_HEADER_HEIGHT : 0;
     const height = headerOffset + rowHeight * Math.min(itemCount, maxRows);
     return <div style={{ height }}>{children}</div>;
 };
@@ -659,12 +664,13 @@ const AlbumArtistMetadataFavoriteSongs = ({
     const { t } = useTranslation();
     const [searchTerm, setSearchTerm] = useState('');
     const [debouncedSearchTerm] = useDebouncedValue(searchTerm, 300);
-    const [favoriteSongsQueryType, setFavoriteSongsQueryType] = useLocalStorage<
-        'favorite' | 'rating'
-    >({
-        defaultValue: 'favorite',
-        key: 'album-artist-favorite-songs-query-type',
-    });
+    const {
+        canShowRatings,
+        setType: setFavoriteSongsQueryType,
+        showFavorites,
+        storedType: favoriteSongsQueryType,
+        type: favoriteSongsQueryTypeFilter,
+    } = useFavoriteSongsQueryType();
     const albumArtistDetailFavoriteSongsSort = useAppStore(
         (state) => state.albumArtistDetailFavoriteSongsSort,
     );
@@ -677,18 +683,7 @@ const AlbumArtistMetadataFavoriteSongs = ({
     const currentSong = usePlayerSong();
     const player = usePlayer();
     const serverId = useCurrentServerId();
-    const server = useCurrentServer();
-    const showRatings = useShowRatings();
-    const showFavorites = useShowFavorites();
-    const canShowRatings = showRatings && server?.type !== ServerType.JELLYFIN;
     const showFavoriteAndRatingSegmentControl = showFavorites && canShowRatings;
-
-    let favoriteSongsQueryTypeFilter = favoriteSongsQueryType;
-    if (canShowRatings && !showFavorites) {
-        favoriteSongsQueryTypeFilter = 'rating';
-    } else if (!canShowRatings && showFavorites) {
-        favoriteSongsQueryTypeFilter = 'favorite';
-    }
 
     const favoritesQuery = useArtistFavoriteSongsQuery({
         options: { enabled: showFavorites },

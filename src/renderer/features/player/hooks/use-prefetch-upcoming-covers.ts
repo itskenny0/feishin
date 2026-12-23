@@ -42,7 +42,7 @@ type NeighborState = {
  * is on. This mirrors the store's own `getCurrentSong` / `getPlayerData`
  * shuffle+repeat mapping so we warm exactly what the player will show.
  */
-const collectNeighborSongs = (
+export const collectNeighborSongs = (
     state: NeighborState,
     upcomingCount: number,
 ): { current: QueueSong | undefined; previous: QueueSong | undefined; upcoming: QueueSong[] } => {

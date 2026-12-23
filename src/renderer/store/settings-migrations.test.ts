@@ -187,4 +187,96 @@ describe('settings migrations', { timeout: 20_000 }, () => {
         expect(store.getState().localCache.imageVariants).toEqual(DEFAULT_IMAGE_VARIANTS);
         expect(store.getState().localCache.resyncOnStartup).toBe(false);
     });
+
+    it('adds default columns that a saved table misses, disabled and at the end', async () => {
+        seed(
+            {
+                lists: {
+                    song: {
+                        table: {
+                            columns: [
+                                { id: 'title', isEnabled: true, width: 111 },
+                                { id: 'album', isEnabled: true, width: 222 },
+                            ],
+                        },
+                    },
+                },
+            },
+            81,
+        );
+
+        const store = await loadStore();
+        const { columns } = store.getState().lists.song!.table;
+        expect(columns.slice(0, 2).map((c) => c.id)).toEqual(['title', 'album']);
+        expect(columns[0].width).toBe(111);
+        for (const id of ['date', 'year', 'folderName']) {
+            expect(columns.filter((c) => c.id === id)).toMatchObject([{ isEnabled: false }]);
+        }
+    });
+
+    it('validates an imported file that lacks fork-only settings', async () => {
+        const store = await loadStore();
+        const { migrateSettings, ValidationSettingsStateSchema } =
+            await import('/@/renderer/store/settings.store');
+        const {
+            actions: _,
+            tabSubpage: __,
+            ...file
+        } = structuredClone({
+            ...store.getState(),
+            actions: undefined,
+        });
+        const general = file.general as Partial<typeof file.general>;
+        delete general.collapsedDetailSections;
+        delete general.queueInPlaybackOrder;
+        file.lyrics.sources = [];
+
+        const migrated = migrateSettings(file as never, 34);
+
+        expect(ValidationSettingsStateSchema.safeParse(migrated).error).toBeUndefined();
+        expect(migrated.lyrics.sources).toEqual([]);
+    });
+
+    it('clears an optional setting that is set to undefined', async () => {
+        const store = await loadStore();
+        const { setSettings } = store.getState().actions;
+
+        setSettings({ playback: { previousLocalVolume: 55 } });
+        setSettings({ playback: { previousLocalVolume: undefined } });
+
+        expect(store.getState().playback.previousLocalVolume).toBeUndefined();
+    });
+
+    it('hides the sidebar playlists when the env setting says so', async () => {
+        const env = window as unknown as Record<string, unknown>;
+        env.FS_GENERAL_SIDEBAR_PLAYLIST_LIST = 'false';
+
+        const store = await loadStore();
+        delete env.FS_GENERAL_SIDEBAR_PLAYLIST_LIST;
+
+        expect(store.getState().general.sidebarBottomSection).toBe('none');
+    });
+
+    it('moves the unused compact album table size to the default (v81->82)', async () => {
+        seed({ lists: { albumDetail: { table: { columns: [], size: 'compact' } } } }, 81);
+
+        const store = await loadStore();
+
+        expect(store.getState().lists.albumDetail?.table.size).toBe('default');
+    });
+
+    it('keeps a large album table and survives a blob without that list (v81->82)', async () => {
+        seed({ lists: { albumDetail: { table: { columns: [], size: 'large' } } } }, 81);
+        expect((await loadStore()).getState().lists.albumDetail?.table.size).toBe('large');
+
+        seed({ lists: {} }, 81);
+        const { migrate } = (await loadStore()).persist.getOptions();
+        expect(() => migrate!({ general: {}, lists: {} }, 81)).not.toThrow();
+    });
+
+    it('starts a new install with the default album table size', async () => {
+        const store = await loadStore();
+
+        expect(store.getState().lists.albumDetail?.table.size).toBe('default');
+    });
 });

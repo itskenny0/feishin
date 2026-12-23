@@ -48,7 +48,7 @@ import {
     useSidebarPlaylistSorting,
 } from '/@/renderer/store';
 import { formatDurationString } from '/@/renderer/utils';
-import { Accordion } from '/@/shared/components/accordion/accordion';
+import { Accordion, DIV_CONTROL_PROPS } from '/@/shared/components/accordion/accordion';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { ButtonProps } from '/@/shared/components/button/button';
 import { Divider } from '/@/shared/components/divider/divider';
@@ -473,7 +473,7 @@ const useSidebarPlaylistItems = (scope: 'owned' | 'shared') => {
 
     const [playlistOrder, setPlaylistOrder] = useLocalStorage<string[]>({
         defaultValue: [],
-        key: getPlaylistOrderKey(server.id, scope),
+        key: getPlaylistOrderKey(server?.id, scope),
     });
 
     const items = useMemo(() => {
@@ -737,7 +737,7 @@ export const SidebarSharedPlaylistList = () => {
 
     return (
         <Accordion.Item value="shared-playlists">
-            <Accordion.Control component="div" role="button" style={{ userSelect: 'none' }}>
+            <Accordion.Control {...DIV_CONTROL_PROPS}>
                 <Group gap="xs" style={{ minWidth: 0 }} wrap="nowrap">
                     {inNavigation && (
                         <ActionIcon

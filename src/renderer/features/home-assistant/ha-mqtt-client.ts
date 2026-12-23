@@ -4,7 +4,8 @@
 // same broker/credentials read from the peerSync settings slice. On connect it
 // publishes availability=online, the autodiscovery configs, and an initial
 // state snapshot, then subscribes the command wildcard. On stop it clears the
-// discovery (removing the HA device) and goes offline. Transport (ws/tcp) is
+// discovery (removing the HA device) and goes offline; a restart only goes
+// offline, so Home Assistant keeps its entity customisations. Transport (ws/tcp) is
 // resolved with the SAME helpers peer-sync uses so Android raw-TCP brokers work
 // identically.
 
@@ -26,9 +27,12 @@ import {
 } from './ha-topics';
 
 import {
+    attachReconnectBackoff,
     buildNativeTcpStreamBuilder,
     createStreamClient,
+    getTimerVariant,
     normalizeBrokerUrl,
+    RECONNECT_PERIOD_MS,
     resolveEffectiveTransport,
 } from '/@/renderer/features/peer-sync/controller/peer-client';
 
@@ -48,7 +52,9 @@ export interface HaClientArgs {
 }
 
 interface HaSession {
+    brokerUrl: string;
     client: MqttClient;
+    detachBackoff: () => void;
     nodeId: string;
     stopArtPublisher?: () => void;
     stopPublisher?: () => void;
@@ -66,8 +72,9 @@ const buildOptions = (args: HaClientArgs, nodeId: string): IClientOptions => {
         keepalive: 30,
         password: useExternalAuth ? (args.brokerPassword ?? '') : args.roomKey,
         protocolVersion: 4,
-        reconnectPeriod: 4_000,
+        reconnectPeriod: RECONNECT_PERIOD_MS,
         rejectUnauthorized: args.tls !== false,
+        timerVariant: getTimerVariant(),
         username: useExternalAuth ? args.brokerUsername : args.userId,
         will: {
             payload: Buffer.from('offline'),
@@ -94,7 +101,12 @@ const publish = (
 };
 
 const wire = (client: MqttClient, args: HaClientArgs, nodeId: string): void => {
-    const s: HaSession = { client, nodeId };
+    const s: HaSession = {
+        brokerUrl: args.brokerUrl,
+        client,
+        detachBackoff: attachReconnectBackoff(client),
+        nodeId,
+    };
     session = s;
 
     client.on('connect', () => {
@@ -131,9 +143,12 @@ const wire = (client: MqttClient, args: HaClientArgs, nodeId: string): void => {
 };
 
 export const startHaClient = (args: HaClientArgs): void => {
-    stopHaClient();
-    const myEpoch = ++epoch;
     const nodeId = haNodeId(args.peerId);
+    // The new session republishes the same retained topics. Clearing them first
+    // would make Home Assistant drop the device, so only do that when the old
+    // device is really gone: another node id, or another broker.
+    teardown(session?.nodeId !== nodeId || session.brokerUrl !== args.brokerUrl);
+    const myEpoch = ++epoch;
     const opts = buildOptions(args, nodeId);
     const resolvedUrl = normalizeBrokerUrl(args.brokerUrl);
     const transport = resolveEffectiveTransport(args.transport, args.brokerUrl);
@@ -160,17 +175,18 @@ export const startHaClient = (args: HaClientArgs): void => {
     wire(mqtt.connect(resolvedUrl, opts), args, nodeId);
 };
 
-export const stopHaClient = (): void => {
+const teardown = (removeDevice: boolean): void => {
     epoch += 1; // invalidate any in-flight async connect
     const s = session;
     session = null;
     if (!s) return;
-    log('stopping', { nodeId: s.nodeId });
+    log('stopping', { nodeId: s.nodeId, removeDevice });
+    s.detachBackoff();
     s.stopPublisher?.();
     s.stopArtPublisher?.();
     try {
         // Remove the HA device + go offline (retained) before disconnecting.
-        for (const msg of clearDiscovery(s.nodeId)) {
+        for (const msg of removeDevice ? clearDiscovery(s.nodeId) : []) {
             s.client.publish(msg.topic, msg.payload, { qos: 1, retain: true });
         }
         s.client.publish(haAvailabilityTopic(s.nodeId), 'offline', { qos: 1, retain: true });
@@ -184,5 +200,8 @@ export const stopHaClient = (): void => {
     s.client.removeAllListeners('message');
     s.client.end(!s.client.connected);
 };
+
+/** Stop the bridge and remove its device from Home Assistant. */
+export const stopHaClient = (): void => teardown(true);
 
 export const isHaClientConnected = (): boolean => Boolean(session?.client.connected);

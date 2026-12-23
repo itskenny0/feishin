@@ -14,6 +14,14 @@
 
 export type BlobNamespace = 'audio' | 'image';
 
+/**
+ * Storage key of a cover file. Files of every account share one directory while
+ * rows live in a DB per (server, user), so the key carries the owning DB:
+ * otherwise clearing one account's covers would delete another's.
+ */
+export const imageStorageKey = (dbName: string, itemId: string, variant: string): string =>
+    `${dbName}:${itemId}::${variant}`;
+
 export type BlobRef = { blob: Blob; kind: 'idb' } | { kind: 'fs'; path: string; volumeId: string };
 
 export interface MediaBlobBackend {

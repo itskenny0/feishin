@@ -5,6 +5,8 @@ import type {
 } from '/@/renderer/features/jellyfin-remote-target/types';
 import type { ServerListItemWithCredential, Song } from '/@/shared/types/domain-types';
 
+import chunk from 'lodash/chunk';
+
 import { jfApiClient } from '/@/renderer/api/jellyfin/jellyfin-api';
 import { JF_FIELDS } from '/@/renderer/api/jellyfin/jellyfin-controller';
 import { jfNormalize } from '/@/shared/api/jellyfin/jellyfin-normalize';
@@ -60,6 +62,28 @@ interface RawSession {
 type ServerArg = { server: ServerListItemWithCredential };
 
 /**
+ * Ids travel in the query string at about 35 characters each and servers reject
+ * a request line over 8 KB with HTTP 414, so longer lists go out in batches.
+ */
+const MAX_IDS_PER_REQUEST = 200;
+/** Fewest tracks kept ahead of a start track that lies beyond the first batch. */
+const TRACKS_KEPT_BEFORE_START = 50;
+/**
+ * Gives the target time to load the PlayNow batch before the rest is appended.
+ * Clients handle Play messages concurrently, and a PlayLast that arrives while
+ * nothing is playing yet would start its own queue.
+ */
+const APPEND_DELAY_MS = 1_500;
+
+/** Bumped by every PlayNow so a superseded one stops appending its remainder. */
+let playNowGeneration = 0;
+
+/** For a stop, or a play over MQTT, which also ends the queue being appended to. */
+export const cancelPendingAppend = (): void => {
+    playNowGeneration += 1;
+};
+
+/**
  * Convert a raw `/Sessions` payload row to a `RemoteDevice`. Narrow and
  * defensive — any malformed row is dropped rather than allowed to poison the
  * device list. Shared by the poller path (this module) and the WS push path
@@ -95,26 +119,30 @@ export const safeSessionToDevice = (raw: unknown): null | RemoteDevice => {
 export const remoteTargetApi = {
     /**
      * Hydrate a list of item IDs into Song objects via the existing /Items
-     * route. Used for the mirrored queue display.
+     * route, in request order. Unknown ids are left out. Rejects when a request
+     * fails, so callers can tell an error from an empty result.
      */
     hydrateSongs: async (args: ServerArg & { itemIds: string[] }): Promise<Song[]> => {
         if (args.itemIds.length === 0) return [];
         const server = args.server;
         if (!server.userId) return [];
-        const res = await jfApiClient({ server }).getSongList({
-            params: { userId: server.userId },
-            query: {
-                Fields: JF_FIELDS.SONG,
-                Ids: args.itemIds.join(','),
-                IncludeItemTypes: 'Audio',
-                Limit: args.itemIds.length,
-                Recursive: true,
-            },
-        });
-        if (res.status !== 200) return [];
-        const byId = new Map(
-            res.body.Items.map((item) => [item.Id, jfNormalize.song(item, server)]),
-        );
+        const byId = new Map<string, Song>();
+        for (const ids of chunk(args.itemIds, MAX_IDS_PER_REQUEST)) {
+            const res = await jfApiClient({ server }).getSongList({
+                params: { userId: server.userId },
+                query: {
+                    Fields: JF_FIELDS.SONG,
+                    Ids: ids.join(','),
+                    IncludeItemTypes: 'Audio',
+                    Limit: ids.length,
+                    Recursive: true,
+                },
+            });
+            if (res.status !== 200) {
+                throw new RemoteCommandError('GET /Items', res.status ?? 0, res.body);
+            }
+            for (const item of res.body.Items) byId.set(item.Id, jfNormalize.song(item, server));
+        }
         return args.itemIds.map((id) => byId.get(id)).filter((s): s is Song => Boolean(s));
     },
 
@@ -150,6 +178,10 @@ export const remoteTargetApi = {
 
     /**
      * Push a list of itemIds to a session with PlayNow/PlayNext/PlayLast.
+     *
+     * A long PlayNow resolves once the target has accepted the batch holding
+     * the start track; the rest is appended in the background. Jellyfin cannot
+     * prepend, so tracks far ahead of a late start track are dropped.
      */
     play: async (
         args: ServerArg & {
@@ -160,17 +192,61 @@ export const remoteTargetApi = {
             startPositionTicks?: number;
         },
     ): Promise<void> => {
-        const res = await jfApiClient({ server: args.server }).postPlaying({
-            body: null,
-            params: { sessionId: args.sessionId },
-            query: {
-                ItemIds: args.itemIds.join(','),
-                PlayCommand: args.playCommand,
-                StartIndex: args.startIndex,
-                StartPositionTicks: args.startPositionTicks,
-            },
+        const { itemIds, playCommand, server, sessionId, startIndex, startPositionTicks } = args;
+        const send = async (
+            ids: string[],
+            command: RemotePlayCommand,
+            start?: { index?: number; positionTicks?: number },
+        ) => {
+            const res = await jfApiClient({ server }).postPlaying({
+                body: null,
+                params: { sessionId },
+                query: {
+                    ItemIds: ids.join(','),
+                    PlayCommand: command,
+                    StartIndex: start?.index,
+                    StartPositionTicks: start?.positionTicks,
+                },
+            });
+            assertOk('Play', res);
+        };
+
+        const generation = playCommand === 'PlayNow' ? ++playNowGeneration : playNowGeneration;
+        if (itemIds.length <= MAX_IDS_PER_REQUEST) {
+            await send(itemIds, playCommand, {
+                index: startIndex,
+                positionTicks: startPositionTicks,
+            });
+            return;
+        }
+
+        if (playCommand !== 'PlayNow') {
+            const batches = chunk(itemIds, MAX_IDS_PER_REQUEST);
+            // Each PlayNext batch lands directly after the current track.
+            if (playCommand === 'PlayNext') batches.reverse();
+            for (const ids of batches) await send(ids, playCommand);
+            return;
+        }
+
+        const start = startIndex ?? 0;
+        // Near the end of the queue the first batch reaches further back to be full.
+        const from =
+            start < MAX_IDS_PER_REQUEST
+                ? 0
+                : Math.min(start - TRACKS_KEPT_BEFORE_START, itemIds.length - MAX_IDS_PER_REQUEST);
+        const [first, ...rest] = chunk(itemIds.slice(from), MAX_IDS_PER_REQUEST);
+        await send(first, 'PlayNow', { index: start - from, positionTicks: startPositionTicks });
+
+        void (async () => {
+            await new Promise((resolve) => setTimeout(resolve, APPEND_DELAY_MS));
+            for (const ids of rest) {
+                if (generation !== playNowGeneration) return;
+                await send(ids, 'PlayLast');
+            }
+        })().catch((err) => {
+            // Playback already started; rejecting here would restart it.
+            console.warn('[remote-target] appending the rest of the queue failed', err);
         });
-        assertOk('Play', res);
     },
 
     /**

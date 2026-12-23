@@ -361,10 +361,13 @@ export const lyricsQueries = {
             }
 
             // Default to the first synced main lyric, not index 0: structured
-            // lists can lead with an unsynced or translation entry.
-            const selectedStructuredIndex =
-                prev?.selectedStructuredIndex ??
-                (Array.isArray(local) && local.length > 0 ? getDefaultStructuredIndex(local) : 0);
+            // lists can lead with an unsynced or translation entry. An index is
+            // only carried over from a list: a cached single lyric reports 0.
+            const selectedStructuredIndex = Array.isArray(prev?.local)
+                ? prev.selectedStructuredIndex
+                : Array.isArray(local) && local.length > 0
+                  ? getDefaultStructuredIndex(local)
+                  : 0;
 
             const partial: Pick<
                 LyricsQueryResult,
@@ -410,6 +413,12 @@ export const lyricsQueries = {
                     apply: async (db, fresh) => {
                         const selected = fresh?.selected;
                         if (!song?.id || !selected) return;
+                        // An automatic internet match must not replace a cached server
+                        // lyric, or turning 'Prefer local lyrics' back on could not find it.
+                        if ('remote' in selected && selected.remote && !fresh.overrideSelection) {
+                            const existing = await db.lyrics.get(song.id);
+                            if (existing?.Payload && !existing.Payload.remote) return;
+                        }
                         await db.lyrics.put(toLyricsRow(song.id, selected, Date.now()));
                     },
                     ctx,
@@ -426,6 +435,26 @@ export const lyricsQueries = {
                         if (prev?.overrideSelection || prev?.suppressRemoteAuto) return undefined;
                         const cached = await db.lyrics.get(song.id);
                         if (!cached?.Payload) return undefined;
+                        // Internet lyrics win when local ones are not preferred. The
+                        // cached server lyric shows meanwhile, and stays if the
+                        // providers fail, hang or find nothing.
+                        const { preferLocalLyrics } = useSettingsStore.getState().lyrics;
+                        if (!preferLocalLyrics && !cached.Payload.remote) {
+                            void fetchRemoteLyricsAuto(song).then((remoteAuto) => {
+                                const settings = useSettingsStore.getState().lyrics;
+                                if (!remoteAuto || settings.preferLocalLyrics) return;
+                                queryClient.setQueryData<LyricsQueryResult>(lyricsKey, (data) =>
+                                    data && !data.overrideSelection && !data.suppressRemoteAuto
+                                        ? {
+                                              ...data,
+                                              remoteAuto,
+                                              selected: remoteAuto,
+                                              selectedSynced: Array.isArray(remoteAuto.lyrics),
+                                          }
+                                        : data,
+                                );
+                            });
+                        }
                         return {
                             ...emptyResult(),
                             local: cached.Payload,
@@ -467,6 +496,12 @@ export const lyricsQueries = {
         });
     },
 };
+
+/** Re-resolves every song's lyrics after a setting that picks their source changed. */
+export const invalidateSongLyrics = () =>
+    queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[1] === 'song' && query.queryKey[2] === 'lyrics',
+    });
 
 /**
  * Did the lyrics query resolve to actual lyrics for this song?

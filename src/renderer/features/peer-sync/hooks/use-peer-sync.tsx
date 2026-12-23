@@ -15,6 +15,7 @@
 import isElectron from 'is-electron';
 import { useEffect } from 'react';
 
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { resolveEmbeddedBrokerUrl } from '/@/renderer/features/peer-sync/controller/embedded-broker-url';
 import {
     isPeerClientConnected,
@@ -28,8 +29,13 @@ import {
     warmMqttPublish,
 } from '/@/renderer/features/peer-sync/controller/peer-dispatcher';
 import { applyPeerCommand } from '/@/renderer/features/peer-sync/controller/peer-receiver';
-import { applyPeerStateToStore } from '/@/renderer/features/peer-sync/controller/peer-state-mirror';
 import {
+    applyPeerStateToStore,
+    forgetPeerState,
+    replayTargetState,
+} from '/@/renderer/features/peer-sync/controller/peer-state-mirror';
+import {
+    republishState,
     startStatePublisher,
     stopStatePublisher,
 } from '/@/renderer/features/peer-sync/controller/state-publisher';
@@ -86,6 +92,9 @@ export const usePeerSync = () => {
         setSyncEnabled(
             Boolean(peerSync.enabled && peerSync.jellyfinRemoteEnabled && peerSync.onboarded),
         );
+        // Turning any of these off unmounts the hook, so the effect does not
+        // run again with the new value.
+        return () => setSyncEnabled(false);
     }, [peerSync.enabled, peerSync.jellyfinRemoteEnabled, peerSync.onboarded]);
 
     useEffect(() => {
@@ -180,6 +189,11 @@ export const usePeerSync = () => {
             const prev = prevTransport.get(peerId);
             prevTransport.set(peerId, kind);
             if (prev !== undefined) recordTransportFlip(peerId, prev, kind);
+            // The retained state can arrive before the presence that opens the lane.
+            if (kind === 'mqtt') replayTargetState();
+        });
+        const unsubscribeTarget = useRemoteTargetStore.subscribe((state, prev) => {
+            if (state.targetDeviceId !== prev.targetDeviceId) replayTargetState();
         });
         const userIdForPings = effectiveUserId;
 
@@ -214,6 +228,7 @@ export const usePeerSync = () => {
                 onConnectionChange: (status) => {
                     log('connection', { status });
                     recordBrokerStatus(status);
+                    if (status === 'connected') republishState();
                 },
                 onPong: (from, pong) => {
                     // SEV-1: a successful RTT probe proves the peer is still
@@ -230,8 +245,12 @@ export const usePeerSync = () => {
                 },
                 onPresence: (from, presence) => {
                     recordPresenceFrame(from.peerId, presence);
-                    if (presence.online) knownPeers.add(from.peerId);
-                    else knownPeers.delete(from.peerId);
+                    if (presence.online) {
+                        knownPeers.add(from.peerId);
+                    } else {
+                        knownPeers.delete(from.peerId);
+                        forgetPeerState(from.peerId);
+                    }
                 },
                 onState: (from, state) => {
                     // Forward into the existing remote-target store via the
@@ -286,6 +305,8 @@ export const usePeerSync = () => {
             stopStatePublisher();
             clearMqttCoalesce();
             unsubscribeTransport();
+            unsubscribeTarget();
+            forgetPeerState();
             pendingPings.clear();
             knownPeers.clear();
             prevTransport.clear();

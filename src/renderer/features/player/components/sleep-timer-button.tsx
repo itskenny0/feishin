@@ -3,12 +3,13 @@ import { useTranslation } from 'react-i18next';
 
 import styles from './sleep-timer-button.module.css';
 
+import { useActiveIsPaused } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { usePlayerEvents } from '/@/renderer/features/player/audio-player/hooks/use-player-events';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import {
     usePlayerActions,
     usePlayerShuffle,
-    usePlayerStatus,
     usePlayerStoreBase,
 } from '/@/renderer/store/player.store';
 import {
@@ -101,8 +102,10 @@ const useSleepTimer = () => {
             mediaPauseRef.current();
             return;
         }
-        const startingVolume = usePlayerStoreBase.getState().player.volume;
-        if (startingVolume <= 0) {
+        const { status, volume: startingVolume } = usePlayerStoreBase.getState().player;
+        // Nothing audible to fade: playback already paused (end-of-song pauses
+        // before this runs) or a remote device is the one playing.
+        if (status !== PlayerStatus.PLAYING || startingVolume <= 0) {
             mediaPauseRef.current();
             return;
         }
@@ -182,12 +185,12 @@ const useSleepTimer = () => {
         }
     }, [active, mode, cancelTimer, pauseWithOptionalFade, evaluateEndOfAlbum]);
 
-    const status = usePlayerStatus();
+    const isPaused = useActiveIsPaused();
 
     // Count down in timed mode by wall clock while playing. Player progress events can't be
     // used: the engines report the position several times per second.
     useEffect(() => {
-        if (!active || mode !== 'timed' || status !== PlayerStatus.PLAYING) {
+        if (!active || mode !== 'timed' || isPaused) {
             return undefined;
         }
 
@@ -212,13 +215,22 @@ const useSleepTimer = () => {
         }, 1000);
 
         return () => window.clearInterval(interval);
-    }, [active, cancelTimer, mode, pauseWithOptionalFade, setRemaining, status]);
+    }, [active, cancelTimer, isPaused, mode, pauseWithOptionalFade, setRemaining]);
+
+    // With repeat-one the song never changes, so end-of-song ends on the repeat
+    const handleOnRepeated = useCallback(() => {
+        if (active && mode === 'endOfSong') {
+            cancelTimer();
+            pauseWithOptionalFade();
+        }
+    }, [active, mode, cancelTimer, pauseWithOptionalFade]);
 
     usePlayerEvents(
         {
             onCurrentSongChange: handleOnCurrentSongChange,
+            onPlayerRepeated: handleOnRepeated,
         },
-        [handleOnCurrentSongChange],
+        [handleOnCurrentSongChange, handleOnRepeated],
     );
 
     // End-of-song mode: set the pauseOnNextSongEnd flag so that
@@ -280,6 +292,8 @@ export const SleepTimerButton = () => {
     // meaningless. Album shuffle keeps each album intact, so keep 'end-of-'album
     // enabled there
     const isTrackShuffle = shuffle === PlayerShuffle.TRACK;
+    // End-of-song/album rely on local track changes, which a remote device never sends
+    const isRemote = useRemoteTargetStore((s) => s.targetDeviceId !== null);
 
     const [showCustom, setShowCustom] = useState(false);
     const [customHours, setCustomHours] = useState<number>(0);
@@ -400,7 +414,8 @@ export const SleepTimerButton = () => {
                                 (option) =>
                                     option.mode === 'endOfSong' || option.mode === 'endOfAlbum',
                             ).map((option) => {
-                                const disabled = option.mode === 'endOfAlbum' && isTrackShuffle;
+                                const disabled =
+                                    isRemote || (option.mode === 'endOfAlbum' && isTrackShuffle);
 
                                 return (
                                     <Button

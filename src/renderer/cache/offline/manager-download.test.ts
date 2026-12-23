@@ -3,7 +3,7 @@ import type { Mock } from 'vitest';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { LibraryCacheDb } from '../db';
+import { closeCacheDb, LibraryCacheDb, openCacheDb } from '../db';
 import { LocalMediaStore } from '../media-store';
 import { setEnumerateRetryBaseMsForTests } from './enumerate';
 import { OfflineDownloadManager } from './manager';
@@ -184,6 +184,129 @@ describe('processTarget', () => {
         expect(t?.Status).toBe('partial');
         expect(t?.DownloadedCount).toBe(1);
         expect(t?.LastError).toBe('Storage cap reached');
+    });
+
+    it('applies the byte cap across targets, not per target', async () => {
+        settings.maxBytes = 15; // one 10-byte song fits, two do not
+        getAlbumDetail.mockImplementation(async ({ query }: { query: { id: string } }) => ({
+            songs: [song(`${query.id}-s1`)],
+        }));
+        const mgr = new OfflineDownloadManager(() => store);
+        await mgr.enqueue({ entityId: 'a1', entityType: 'album', name: 'A', serverId: 's' });
+        await mgr.enqueue({ entityId: 'a2', entityType: 'album', name: 'B', serverId: 's' });
+        await mgr.whenIdle();
+        expect((await store.getTarget('s:album:a1'))?.Status).toBe('complete');
+        expect((await store.getTarget('s:album:a2'))?.LastError).toBe('Storage cap reached');
+        expect(await store.totalBytes()).toBe(10);
+    });
+
+    it('keeps a stale copy when its replacement would not fit the cap', async () => {
+        settings.maxBytes = 15;
+        await store.save({
+            blob: new Blob([new Uint8Array(10)]),
+            container: 'flac',
+            entityKey: 's:album:a1',
+            serverId: 's',
+            songId: 's1',
+            sourceTag: { size: 10, updatedAt: '2020-01-01' },
+        });
+        getAlbumDetail.mockResolvedValue({ songs: [song('s1', { size: 20 })] });
+        const mgr = new OfflineDownloadManager(() => store);
+        await mgr.enqueue({ entityId: 'a1', entityType: 'album', name: 'A', serverId: 's' });
+        await mgr.whenIdle();
+        expect(await store.has('s', 's1')).toBe(true);
+        expect((await store.getTarget('s:album:a1'))?.LastError).toBe('Storage cap reached');
+    });
+
+    it('finishes a running target into its own DB after a server switch', async () => {
+        const dbA = (await openCacheDb('switch-a', 'u'))!;
+        let release = () => {};
+        getAlbumDetail.mockReset();
+        getAlbumDetail.mockImplementation(
+            () => new Promise((resolve) => (release = () => resolve({ songs: [song('s1')] }))),
+        );
+        const mgr = new OfflineDownloadManager();
+        await mgr.enqueue({ entityId: 'a1', entityType: 'album', name: 'A', serverId: 's' });
+        await vi.waitFor(() => expect(getAlbumDetail).toHaveBeenCalled());
+        const dbB = (await openCacheDb('switch-b', 'u'))!;
+        release();
+        await mgr.whenIdle();
+        expect(await dbA.mediaBlobs.count()).toBe(1);
+        expect((await dbA.offlineTargets.get('s:album:a1'))?.Status).toBe('complete');
+        expect(await dbB.mediaBlobs.count()).toBe(0);
+    });
+
+    it.each(['pauseAll', 'pauseActive'] as const)(
+        '%s stops a running download left behind by a server switch',
+        async (control) => {
+            const dbA = (await openCacheDb(`${control}-a`, 'u'))!;
+            let release = () => {};
+            getAlbumDetail.mockReset();
+            getAlbumDetail.mockImplementation(
+                () => new Promise((resolve) => (release = () => resolve({ songs: [song('s1')] }))),
+            );
+            const mgr = new OfflineDownloadManager();
+            await mgr.enqueue({ entityId: 'a1', entityType: 'album', name: 'A', serverId: 's' });
+            await vi.waitFor(() => expect(getAlbumDetail).toHaveBeenCalled());
+            await openCacheDb(`${control}-b`, 'u');
+            await mgr[control]();
+            release();
+            await mgr.whenIdle();
+            expect(fetch).not.toHaveBeenCalled();
+            expect((await dbA.offlineTargets.get('s:album:a1'))?.Status).toBe('paused');
+        },
+    );
+
+    it('drops a running target whose DB is closed and carries on with the queue', async () => {
+        await openCacheDb('closed-a', 'u');
+        getAlbumDetail.mockImplementation(async ({ query }: { query: { id: string } }) => ({
+            songs: (query.id === 'a1' ? [1, 2, 3, 4, 5] : [1]).map((n) => song(`${query.id}-${n}`)),
+        }));
+        let respond = () => {};
+        const gate = new Promise<void>((resolve) => (respond = resolve));
+        const fetchSpy = vi.fn(async () => {
+            await gate;
+            return { blob: async () => new Blob([new Uint8Array(10)]), ok: true };
+        });
+        vi.stubGlobal('fetch', fetchSpy);
+        const mgr = new OfflineDownloadManager();
+        await mgr.enqueue({ entityId: 'a1', entityType: 'album', name: 'A', serverId: 's' });
+        await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3));
+        const dbB = (await openCacheDb('closed-b', 'u'))!;
+        await mgr.enqueue({ entityId: 'b1', entityType: 'album', name: 'B', serverId: 's' });
+        await closeCacheDb('closed-a', 'u');
+        respond();
+        await mgr.whenIdle();
+        expect((await dbB.offlineTargets.get('s:album:b1'))?.Status).toBe('complete');
+        // The three already in flight plus B's one; the rest of A is not fetched.
+        expect(fetchSpy).toHaveBeenCalledTimes(4);
+    });
+
+    it('counts space freed by removing another target while it runs', async () => {
+        settings.maxBytes = 30;
+        await store.save({
+            blob: new Blob([new Uint8Array(20)]),
+            container: 'flac',
+            entityKey: 's:album:old',
+            serverId: 's',
+            songId: 'old',
+        });
+        let release = () => {};
+        getAlbumDetail.mockReset();
+        getAlbumDetail.mockImplementation(
+            () =>
+                new Promise(
+                    (resolve) =>
+                        (release = () => resolve({ songs: [song('s1'), song('s2'), song('s3')] })),
+                ),
+        );
+        const mgr = new OfflineDownloadManager(() => store);
+        await mgr.enqueue({ entityId: 'a1', entityType: 'album', name: 'A', serverId: 's' });
+        await vi.waitFor(() => expect(getAlbumDetail).toHaveBeenCalled());
+        await mgr.remove('s:album:old');
+        release();
+        await mgr.whenIdle();
+        expect((await store.getTarget('s:album:a1'))?.Status).toBe('complete');
     });
 
     it('concurrent target patches never drop each other (pause vs progress)', async () => {

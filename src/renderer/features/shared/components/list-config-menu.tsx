@@ -1,5 +1,6 @@
 import { openContextModal } from '@mantine/modals';
 import { ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import styles from './list-config-menu.module.css';
 
@@ -20,32 +21,35 @@ export const SONG_DISPLAY_TYPES: ListConfigMenuDisplayTypeConfig[] = [
     { hidden: true, value: ListDisplayType.DETAIL },
 ];
 
+// Translated at render: this module loads before the user's language does.
+const DisplayTypeLabel = ({
+    icon,
+    labelKey,
+}: {
+    icon: 'layoutDetail' | 'layoutGrid' | 'layoutTable';
+    labelKey: string;
+}) => {
+    const { t } = useTranslation();
+
+    return (
+        <Group align="center" gap="sm" justify="center" p="sm" wrap="nowrap">
+            <Icon icon={icon} size="lg" />
+            {t(labelKey) as string}
+        </Group>
+    );
+};
+
 export const DISPLAY_TYPES = [
     {
-        label: (
-            <Group align="center" gap="sm" justify="center" p="sm" wrap="nowrap">
-                <Icon icon="layoutTable" size="lg" />
-                {i18n.t('table.config.view.table') as string}
-            </Group>
-        ),
+        label: <DisplayTypeLabel icon="layoutTable" labelKey="table.config.view.table" />,
         value: ListDisplayType.TABLE,
     },
     {
-        label: (
-            <Group align="center" gap="sm" justify="center" p="sm" wrap="nowrap">
-                <Icon icon="layoutGrid" size="lg" />
-                {i18n.t('table.config.view.grid') as string}
-            </Group>
-        ),
+        label: <DisplayTypeLabel icon="layoutGrid" labelKey="table.config.view.grid" />,
         value: ListDisplayType.GRID,
     },
     {
-        label: (
-            <Group align="center" gap="sm" justify="center" p="sm" wrap="nowrap">
-                <Icon icon="layoutDetail" size="lg" />
-                {i18n.t('table.config.view.detail') as string}
-            </Group>
-        ),
+        label: <DisplayTypeLabel icon="layoutDetail" labelKey="table.config.view.detail" />,
         value: ListDisplayType.DETAIL,
     },
     // {

@@ -22,6 +22,13 @@ import {
 import { countMigratable, migrateBlobs, startFresh } from './backends/migrate';
 import { formatBytes, formatCount } from './format';
 import { refreshOfflineAvailability, refreshOfflineStats } from './offline-media';
+import { offlineManager } from './offline/manager';
+import { hydrate } from './sync';
+
+import { useAuthStore, useSettingsStore } from '/@/renderer/store';
+import { logger } from '/@/renderer/utils/logger';
+import { toast } from '/@/shared/components/toast/toast';
+import { ServerType } from '/@/shared/types/domain-types';
 
 export type StorageMigrationMode = 'first-start' | 'switch';
 
@@ -77,30 +84,60 @@ export const StorageMigrationModal = ({
         await reconcileVolumeHealth();
         await refreshOfflineStats();
         await refreshOfflineAvailability();
-        setBusy(null);
-        setProgress(null);
         onClose();
     }, [onClose]);
 
-    const handleMove = useCallback(async () => {
-        setBusy('move');
-        // Activate the destination FIRST so the backend writes land on the
-        // chosen volume; sources are read via each row's own ref.
-        await setActiveVolume(targetVolumeId);
-        await migrateBlobs({
-            onProgress: (p) => setProgress({ items: p.items, total: p.totalItems }),
-            to: getActiveBackend(),
-            toVolumeId: targetVolumeId,
-        });
-        await finalize();
-    }, [finalize, targetVolumeId]);
+    // The first-start dialog cannot be dismissed, so its buttons must become
+    // usable again after a failure.
+    const run = useCallback(
+        async (kind: 'fresh' | 'move', action: () => Promise<void>) => {
+            setBusy(kind);
+            try {
+                await action();
+                await finalize();
+                return true;
+            } catch (error) {
+                logger.warn('Changing the storage location failed', { error, kind });
+                toast.error({ message: t('error.genericError') });
+                return false;
+            } finally {
+                setBusy(null);
+                setProgress(null);
+            }
+        },
+        [finalize, t],
+    );
+
+    const handleMove = useCallback(
+        () =>
+            run('move', async () => {
+                // Activate the destination FIRST so the backend writes land on the
+                // chosen volume; sources are read via each row's own ref.
+                await setActiveVolume(targetVolumeId);
+                await migrateBlobs({
+                    onProgress: (p) => setProgress({ items: p.items, total: p.totalItems }),
+                    to: getActiveBackend(),
+                    toVolumeId: targetVolumeId,
+                });
+            }),
+        [run, targetVolumeId],
+    );
 
     const handleStartFresh = useCallback(async () => {
-        setBusy('fresh');
-        await setActiveVolume(targetVolumeId);
-        await startFresh();
-        await finalize();
-    }, [finalize, targetVolumeId]);
+        const done = await run('fresh', async () => {
+            await setActiveVolume(targetVolumeId);
+            await startFresh();
+        });
+        if (!done) return;
+        // Everything was wiped: fetch the downloads and covers again. During
+        // onboarding the first-sync gate does the covers itself.
+        void offlineManager.resumePersisted();
+        const server = useAuthStore.getState().currentServer;
+        const synced = useSettingsStore.getState().localCache?.firstSyncComplete;
+        if (server?.type === ServerType.JELLYFIN && synced?.[server.id]) {
+            void hydrate(server, 'full');
+        }
+    }, [run, targetVolumeId]);
 
     // First-start is a one-time BLOCKING upgrade (like the first-sync gate):
     // there's no "stay as you are" — the cover-art bytes must come off

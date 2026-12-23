@@ -104,7 +104,10 @@ export const StylesSettings = memo(() => {
                     />
                     <Textarea
                         autosize
-                        defaultValue={css}
+                        // Remount when the stored CSS changes (file edited externally).
+                        // Not keyed on `css`, which changes on every blur.
+                        defaultValue={content}
+                        key={content}
                         minRows={8}
                         onBlur={(e) => setCss(sanitizeCss(`<style>${e.currentTarget.value}`))}
                     />

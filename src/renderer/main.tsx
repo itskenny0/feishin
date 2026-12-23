@@ -9,9 +9,16 @@ import { del, get, set } from 'idb-keyval';
 import { createRoot } from 'react-dom/client';
 
 import { App } from '/@/renderer/app';
+import { setActiveCacheDb } from '/@/renderer/cache/db';
 import { initRemoteLogShipper } from '/@/renderer/debug/remote-log-shipper';
+import { canStartFromCache } from '/@/renderer/hooks/use-server-authenticated';
+import { preloadLayout } from '/@/renderer/layouts/responsive-layout';
 import { queryClient } from '/@/renderer/lib/react-query';
+import { homeRoute, preloadRoute } from '/@/renderer/router/route-preloaders';
+import { AppRoute } from '/@/renderer/router/routes';
+import { useAuthStore } from '/@/renderer/store';
 import { installConsoleCapture } from '/@/renderer/utils/console-capture';
+import { removeLegacyServiceWorker } from '/@/renderer/utils/remove-legacy-service-worker';
 
 // mqtt.js v5 (and its `mqtt-packet` dep) reach for `globalThis.Buffer` and
 // `Buffer.from` at runtime. The Electron renderer has Node's Buffer
@@ -51,6 +58,11 @@ if (Capacitor.getPlatform() === 'android') {
     // Empty string clears the hash without leaving a stray '#' in the
     // address bar. HashRouter treats no hash as the root route.
     window.location.hash = '';
+
+    // The Android WebView reports env(safe-area-inset-*) as 0 even when it draws
+    // under the system bars. global.css keys fixed fallback insets on this
+    // attribute; set it before the first paint so the layout does not jump.
+    document.documentElement.setAttribute('data-capacitor-android', 'true');
 }
 
 function createIDBPersister(idbValidKey: IDBValidKey = 'reactQuery') {
@@ -123,7 +135,7 @@ function createIDBPersister(idbValidKey: IDBValidKey = 'reactQuery') {
 
 const indexedDbPersister = createIDBPersister('feishin');
 
-createRoot(document.getElementById('root')!).render(
+const app = (
     <PersistQueryClientProvider
         client={queryClient}
         persistOptions={{
@@ -156,5 +168,40 @@ createRoot(document.getElementById('root')!).render(
         }}
     >
         <App />
-    </PersistQueryClientProvider>,
+    </PersistQueryClientProvider>
+);
+
+// Longest the first render waits for the chunks of the first screen.
+const FIRST_SCREEN_TIMEOUT_MS = 1000;
+
+const start = async () => {
+    const { currentServer } = useAuthStore.getState();
+    const startPath = window.location.hash.replace(/^#/, '').split('?')[0] || AppRoute.HOME;
+
+    const layout = preloadLayout();
+    if (currentServer) preloadRoute(startPath);
+
+    if (currentServer?.userId && canStartFromCache(currentServer)) {
+        // The cached library is about to be on screen: open its database now
+        // rather than after the first render, and render the home page together
+        // with its layout instead of in a second, low-priority pass.
+        void setActiveCacheDb(currentServer.id, currentServer.userId);
+
+        await Promise.race([
+            Promise.allSettled([
+                layout,
+                startPath === AppRoute.HOME ? homeRoute.preload() : undefined,
+            ]),
+            new Promise((resolve) => setTimeout(resolve, FIRST_SCREEN_TIMEOUT_MS)),
+        ]);
+    }
+
+    // A chunk that failed to load is reported when it renders
+    layout.catch(() => undefined);
+    createRoot(document.getElementById('root')!).render(app);
+};
+
+void start();
+void removeLegacyServiceWorker().catch((error) =>
+    console.warn('[boot] could not remove the legacy service worker', error),
 );

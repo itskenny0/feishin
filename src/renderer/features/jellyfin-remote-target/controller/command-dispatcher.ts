@@ -335,10 +335,12 @@ export const commandDispatcher = {
     // such case), so a queue-row click did nothing while the controller's
     // optimistic mirror lied. jellyfin-web's "jump to track" re-issues the full
     // queue with PlayNow + StartIndex; do the same here, sourcing itemIds from
-    // the mirrored queue (default order — same index space the caller uses).
+    // the mirror. `index` counts the hydrated rows, which are a subsequence of
+    // the target's full id list, so the same track sits at or after `index`
+    // there. Re-issuing only the hydrated rows would cut the target's queue.
     skipToIndex: wrap('PlaylistIndex', async (ctx: DispatcherCtx, index: number): Promise<void> => {
         log('PlaylistIndex(reissue)', { index, sessionId: ctx.sessionId });
-        const queue = useRemoteTargetStore.getState().mirrored.queue;
+        const { queue, queueIds } = useRemoteTargetStore.getState().mirrored;
         const itemIds = queue.map((s) => s.id).filter((id): id is string => Boolean(id));
         if (itemIds.length === 0 || index < 0 || index >= itemIds.length) {
             // No hydrated queue to re-issue against (or an out-of-range index).
@@ -353,12 +355,13 @@ export const commandDispatcher = {
             });
             return;
         }
+        const fullIndex = queueIds?.indexOf(itemIds[index], index) ?? -1;
         await remoteTargetApi.play({
-            itemIds,
+            itemIds: queueIds && fullIndex >= 0 ? queueIds : itemIds,
             playCommand: 'PlayNow',
             server: ctx.server,
             sessionId: ctx.sessionId,
-            startIndex: index,
+            startIndex: fullIndex >= 0 ? fullIndex : index,
         });
     }),
 

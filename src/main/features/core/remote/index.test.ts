@@ -42,4 +42,26 @@ describe('remote control server', () => {
             await new Promise((resolve) => blocker.close(resolve));
         }
     });
+
+    it('accepts a password that contains a colon', async () => {
+        const blocker = createServer();
+        await new Promise<void>((resolve) => blocker.listen(0, resolve));
+        const { port } = blocker.address() as AddressInfo;
+        await new Promise((resolve) => blocker.close(resolve));
+
+        const status = async (credentials: string) => {
+            const response = await fetch(`http://127.0.0.1:${port}/manifest.json`, {
+                headers: { authorization: `Basic ${Buffer.from(credentials).toString('base64')}` },
+            });
+            return response.status;
+        };
+
+        await handlers.get('remote-settings')?.({}, true, port, 'user', 'ab:cd');
+        try {
+            expect(await status('user:ab:cd')).toBe(200);
+            expect(await status('user:ab')).toBe(401);
+        } finally {
+            await handlers.get('remote-enable')?.({}, false);
+        }
+    });
 });

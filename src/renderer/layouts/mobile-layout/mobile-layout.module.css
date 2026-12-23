@@ -111,6 +111,11 @@
         calc(var(--mobile-tab-bar-height) + var(--safe-bottom));
 }
 
+/* Signed-out screens have no tabs, so the tab-bar track keeps only the safe area. */
+.layout.shell {
+    --mobile-tab-bar-height: 0px;
+}
+
 .windows,
 .macos {
     /* On desktop platforms a 30px native title row sits at the top. */

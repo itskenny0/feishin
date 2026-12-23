@@ -14,6 +14,7 @@ import type {
     Song,
 } from '/@/shared/types/domain-types';
 
+import type { LibraryCacheDb } from './db';
 import type { CachedAlbum, CachedArtist, CachedGenre, CachedPlaylist, CachedSong } from './types';
 
 import { songCoverId } from '/@/shared/utils/song-cover-id';
@@ -44,6 +45,32 @@ export const toCachedArtistRow = (
     SortName: (artist.name ?? '').toLowerCase(),
 });
 
+/**
+ * Write artist rows without losing a kind the row already has. Every list page
+ * only knows its own kind, and a plain put would drop the artist from the other
+ * kind's list. Set `keepKind` for detail pages, which say nothing about the
+ * kind: a cached row then keeps exactly the kinds it had.
+ */
+export const putArtistRows = (
+    db: LibraryCacheDb,
+    rows: CachedArtist[],
+    keepKind = false,
+): Promise<void> =>
+    db.transaction('rw', db.artists, async () => {
+        const kinds = new Map<string, CachedArtist['Kind']>();
+        for (const row of await db.artists.bulkGet(rows.map((r) => r.Id))) {
+            if (row) kinds.set(row.Id, row.Kind);
+        }
+        // One page can hold the same id twice (the sweep pads its last
+        // album-artist page with song artists), so merge within the page too.
+        for (const row of rows) {
+            const known = kinds.get(row.Id);
+            if (known && keepKind) continue;
+            kinds.set(row.Id, [...new Set([known ?? [], row.Kind].flat())]);
+        }
+        await db.artists.bulkPut(rows.map((row) => ({ ...row, Kind: kinds.get(row.Id)! })));
+    });
+
 // Sparse-indexed: set only for songs whose own art is distinct from the album
 // cover, so the thumbnail sweep can enumerate them key-only.
 export const songOwnCoverId = (song: Song): string | undefined =>
@@ -63,11 +90,7 @@ export const toCachedSongRow = (song: Song): CachedSong => ({
 
 export const toCachedPlaylistRow = (playlist: Playlist): CachedPlaylist => ({
     __cachedAt: nowMs(),
-    // Navidrome/Subsonic surface an `updatedAt` field on Playlist that
-    // isn't in the canonical type; pull it through anyway so the cache
-    // can answer sort-by-updatedAt queries without having to fall back
-    // to the network.
-    DateLastSaved: (playlist as { updatedAt?: string }).updatedAt ?? '',
+    DateLastSaved: playlist.updatedAt ?? '',
     Id: playlist.id,
     Payload: playlist,
     SortName: (playlist.name ?? '').toLowerCase(),

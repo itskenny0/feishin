@@ -3,6 +3,7 @@
 // hardened Android WebViews. We probe once at startup and stash the result.
 
 let cached: boolean | undefined;
+let probing: Promise<boolean> | undefined;
 
 const probeIdb = async (): Promise<boolean> => {
     if (typeof indexedDB === 'undefined') return false;
@@ -11,12 +12,9 @@ const probeIdb = async (): Promise<boolean> => {
         return await new Promise<boolean>((resolve) => {
             probe.onerror = () => resolve(false);
             probe.onsuccess = () => {
-                try {
-                    probe.result.close();
-                    indexedDB.deleteDatabase('feishin-cache-probe');
-                } catch {
-                    // best effort — even if delete fails, open worked
-                }
+                // Kept, not deleted: re-creating it on every launch costs a
+                // disk write before the real cache may open.
+                probe.result.close();
                 resolve(true);
             };
             // Some Android WebViews resolve onsuccess but throw on the next
@@ -37,7 +35,9 @@ const probeIdb = async (): Promise<boolean> => {
 
 export const isCacheAvailable = async (): Promise<boolean> => {
     if (cached !== undefined) return cached;
-    cached = await probeIdb();
+    // Two callers race at boot (the lifecycle's probe and its DB open).
+    probing ??= probeIdb();
+    cached = await probing;
     return cached;
 };
 

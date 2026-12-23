@@ -1,0 +1,19 @@
+/* The notes are plain HTML from GitHub, so the elements have no classes. */
+.body {
+    overflow-wrap: break-word;
+
+    table {
+        width: 100%;
+        margin-block: var(--theme-spacing-md);
+        font-size: var(--theme-font-size-sm);
+        border-collapse: collapse;
+    }
+
+    th,
+    td {
+        padding: var(--theme-spacing-xs);
+        vertical-align: top;
+        text-align: left;
+        border-bottom: 1px solid var(--theme-colors-border);
+    }
+}

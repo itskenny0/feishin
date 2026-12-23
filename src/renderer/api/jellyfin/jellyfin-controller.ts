@@ -6,6 +6,8 @@ import orderBy from 'lodash/orderBy';
 import { z } from 'zod';
 
 import { createAuthHeader, jfApiClient } from '/@/renderer/api/jellyfin/jellyfin-api';
+import { collectAdaptivePaged } from '/@/renderer/api/paged-fetch';
+import { QUEUE_REPORT_WINDOW } from '/@/renderer/features/jellyfin-remote-control/types';
 import { useRadioStore } from '/@/renderer/features/radio/store/radio-store';
 import { isShuffleEnabled, usePlayerStoreBase } from '/@/renderer/store/player.store';
 import { getServerUrl, normalizeServerUrl } from '/@/renderer/utils/normalize-server-url';
@@ -47,8 +49,6 @@ import { ServerFeature } from '/@/shared/types/features-types';
 // server-side consumers (session UI, prefetch plugins) see the upcoming tracks.
 // Only a window from the current track onward is reported - full queues degrade
 // the /Sessions endpoint (jellyfin/jellyfin#13377).
-const QUEUE_REPORT_WINDOW = 20;
-
 const getNowPlayingQueueWindow = (): undefined | { Id: string; PlaylistItemId: string }[] => {
     try {
         const state = usePlayerStoreBase.getState();
@@ -72,6 +72,28 @@ const getNowPlayingQueueWindow = (): undefined | { Id: string; PlaylistItemId: s
     } catch {
         return undefined;
     }
+};
+
+// The status is missing when a request ended without a response.
+type JfResult = { status?: number };
+
+const isOk = ({ status }: JfResult): boolean => !!status && status >= 200 && status <= 299;
+
+// jfApiClient returns HTTP errors as a result and only throws on transport
+// failures. The mutation queue needs the status to tell a retry from a rollback.
+const assertOk = (res: JfResult, message: string): void => {
+    if (!isOk(res)) {
+        throw Object.assign(new Error(message), { status: res.status });
+    }
+};
+
+// For one request per item. An item that no longer exists must not undo the
+// change for the others.
+const assertAllOk = (results: JfResult[], message: string): void => {
+    const failed = results.filter((res) => !isOk(res));
+    const failure =
+        failed.length === results.length ? failed[0] : failed.find((res) => res.status !== 404);
+    if (failure) assertOk(failure, message);
 };
 
 const getJellyfinImageRequest = ({
@@ -263,6 +285,9 @@ export const JF_FIELDS = {
         'SortName',
         'ProviderIds',
         'ChildCount',
+        // List pages are written back to the cache, which sorts "recently
+        // added" by it.
+        'DateCreated',
         'Path',
         'Genres',
         'GenreItems',
@@ -417,15 +442,19 @@ export const JellyfinController: InternalControllerEndpoint = {
             throw new Error('No userId found');
         }
 
+        const results: JfResult[] = [];
         for (const id of query.id) {
-            await jfApiClient(apiClientProps).createFavorite({
-                body: {},
-                params: {
-                    id,
-                    userId: apiClientProps.server?.userId,
-                },
-            });
+            results.push(
+                await jfApiClient(apiClientProps).createFavorite({
+                    body: {},
+                    params: {
+                        id,
+                        userId: apiClientProps.server?.userId,
+                    },
+                }),
+            );
         }
+        assertAllOk(results, 'Failed to create favorite');
 
         return null;
     },
@@ -485,15 +514,19 @@ export const JellyfinController: InternalControllerEndpoint = {
             throw new Error('No userId found');
         }
 
+        const results: JfResult[] = [];
         for (const id of query.id) {
-            await jfApiClient(apiClientProps).removeFavorite({
-                body: {},
-                params: {
-                    id,
-                    userId: apiClientProps.server?.userId,
-                },
-            });
+            results.push(
+                await jfApiClient(apiClientProps).removeFavorite({
+                    body: {},
+                    params: {
+                        id,
+                        userId: apiClientProps.server?.userId,
+                    },
+                }),
+            );
         }
+        assertAllOk(results, 'Failed to delete favorite');
 
         return null;
     },
@@ -677,21 +710,17 @@ export const JellyfinController: InternalControllerEndpoint = {
             }),
         ]);
 
-        // Only the album document is load-bearing — if it failed, the page has
-        // nothing to show, so throw. But if just the track-listing sub-call
-        // hiccuped (transient 5xx/timeout), degrade gracefully to an empty
-        // tracklist instead of hard-erroring the whole detail page: the cached
-        // metadata + a background revalidate will fill the songs in.
-        if (res.status !== 200) {
+        // A failed track listing must throw too: callers page through this and
+        // read an empty page as the end of the album.
+        if (res.status !== 200 || songsRes.status !== 200) {
             throw new Error('Failed to get album detail');
         }
-        const songItems = songsRes.status === 200 ? songsRes.body.Items : [];
 
         // Defensive de-dup by song id for any edge case where a song surfaces
         // twice in the same listing. No AlbumId filter: ParentId already scopes
         // the listing, and filtering on AlbumId dropped songs of single albums.
         const seenSongIds = new Set<string>();
-        const songs = songItems.filter((item) => {
+        const songs = songsRes.body.Items.filter((item) => {
             if (seenSongIds.has(item.Id)) return false;
             seenSongIds.add(item.Id);
             return true;
@@ -979,39 +1008,6 @@ export const JellyfinController: InternalControllerEndpoint = {
             throw new Error('Failed to get folder');
         }
 
-        // Get parent folder info - we'll use the first child's ParentId to infer the folder's parentId
-        // The folder name will be inferred from the query.id or we can try to get it from a parent query
-        let parentId: string | undefined;
-        let folderName = 'Unknown folder';
-
-        if (folderDetailRes.body.Items?.length > 0) {
-            const firstItem = folderDetailRes.body.Items[0];
-            parentId = firstItem.ParentId;
-
-            // Try to get the folder name by querying its parent's children
-            if (parentId) {
-                const parentFolderRes = await jfApiClient(apiClientProps).getFolder({
-                    params: {
-                        userId,
-                    },
-                    query: {
-                        Fields: JF_FIELDS.FOLDER,
-                        ParentId: parentId,
-                    },
-                });
-
-                if (parentFolderRes.status === 200) {
-                    const parentFolderItem = parentFolderRes.body.Items?.find(
-                        (item) => item.Id === query.id,
-                    );
-                    if (parentFolderItem) {
-                        folderName = parentFolderItem.Name || 'Unknown folder';
-                        parentId = parentFolderItem.ParentId;
-                    }
-                }
-            }
-        }
-
         const items = folderDetailRes.body.Items || [];
 
         let filteredFolders = items
@@ -1066,8 +1062,8 @@ export const JellyfinController: InternalControllerEndpoint = {
                 songs: filteredSongs,
             },
             id: query.id,
-            name: folderName,
-            parentId,
+            name: 'Unknown folder',
+            parentId: undefined,
         };
 
         return folder;
@@ -1171,6 +1167,9 @@ export const JellyfinController: InternalControllerEndpoint = {
                 id: query.songId,
             },
         });
+
+        // The song has no lyrics. Any other status is a failure worth retrying.
+        if (res.status === 404) return '';
 
         if (res.status !== 200) {
             throw new Error('Failed to get lyrics');
@@ -1328,32 +1327,47 @@ export const JellyfinController: InternalControllerEndpoint = {
             throw new Error('No userId found');
         }
 
-        // Pass an explicit large Limit so we always get the whole playlist
-        // back. Jellyfin's documented default is "no limit" for this endpoint,
-        // but some server configurations cap responses to a small page size,
-        // which would leave the queue with only the first few tracks of the
-        // playlist after a user clicks "play" on it.
-        const res = await jfApiClient(apiClientProps).getPlaylistSongList({
-            params: {
-                id: query.id,
-            },
-            query: {
-                Fields: JF_FIELDS.PLAYLIST_DETAIL,
-                IncludeItemTypes: getSongItemTypes(apiClientProps.server),
-                Limit: query.limit ?? 5000,
-                StartIndex: query.startIndex ?? 0,
-                UserId: apiClientProps.server?.userId,
-            },
-        });
+        const { userId } = apiClientProps.server;
+        let totalRecordCount = 0;
 
-        if (res.status !== 200) {
-            throw new Error('Failed to get playlist song list');
-        }
+        const fetchPage = async (startIndex: number, limit: number): Promise<Song[]> => {
+            const res = await jfApiClient(apiClientProps).getPlaylistSongList({
+                params: {
+                    id: query.id,
+                },
+                query: {
+                    Fields: JF_FIELDS.PLAYLIST_DETAIL,
+                    IncludeItemTypes: getSongItemTypes(apiClientProps.server),
+                    Limit: limit,
+                    StartIndex: startIndex,
+                    UserId: userId,
+                },
+            });
+
+            if (res.status !== 200) {
+                throw new Error('Failed to get playlist song list');
+            }
+
+            totalRecordCount = res.body.TotalRecordCount;
+            return res.body.Items.map((item) => jfNormalize.song(item, apiClientProps.server));
+        };
+
+        // Without a limit the caller wants the whole playlist, and both the cache
+        // and "Save and replace" treat the result as complete. A partial list
+        // would delete the missing tracks from the server, so any failure throws.
+        const items =
+            query.limit === undefined
+                ? await collectAdaptivePaged(fetchPage, {
+                      label: `playlist:${query.id}`,
+                      signal: apiClientProps.signal,
+                      strictTotal: () => totalRecordCount,
+                  })
+                : await fetchPage(query.startIndex ?? 0, query.limit);
 
         return {
-            items: res.body.Items.map((item) => jfNormalize.song(item, apiClientProps.server)),
+            items,
             startIndex: 0,
-            totalRecordCount: res.body.TotalRecordCount,
+            totalRecordCount,
         };
     },
     getPlayQueue: async () => {
@@ -1793,12 +1807,10 @@ export const JellyfinController: InternalControllerEndpoint = {
                 ArtistIds: query.artistId,
                 Fields: JF_FIELDS.SONG,
                 IncludeItemTypes: getSongItemTypes(apiClientProps.server),
-                Limit: query.limit,
+                // The artist page passes no limit and shows a short list.
+                Limit: query.limit ?? 20,
                 Recursive: true,
-                SortBy:
-                    type === 'personal'
-                        ? JFSongListSort.PLAY_COUNT
-                        : JFSongListSort.COMMUNITY_RATING,
+                SortBy: type === 'personal' ? JFSongListSort.PLAY_COUNT : JFSongListSort.TOP_RATED,
                 SortOrder: 'Descending',
                 UserId: apiClientProps.server?.userId,
             },
@@ -1840,7 +1852,7 @@ export const JellyfinController: InternalControllerEndpoint = {
         });
 
         if (res.status !== 200) {
-            throw new Error('Failed to get user info');
+            throw Object.assign(new Error('Failed to get user info'), { status: res.status });
         }
 
         return {
@@ -2029,8 +2041,8 @@ export const JellyfinController: InternalControllerEndpoint = {
             VolumeLevel: playerState.player.volume,
         };
 
-        // Fire-and-forget scrobble calls intentionally aren't awaited (we
-        // don't want them blocking playback), but ts-rest's client returns
+        // Except for submissions and starts, scrobble calls intentionally aren't
+        // awaited (we don't want them blocking playback), but ts-rest's client returns
         // a promise that rejects on network failure. Without a catch
         // those rejections bubble up as unhandled-rejection events, which
         // the renderer's boot-error overlay (and any production telemetry)
@@ -2052,10 +2064,36 @@ export const JellyfinController: InternalControllerEndpoint = {
 
         if (query.submission) {
             // Checked by jellyfin-plugin-lastfm for whether or not to send the "finished" scrobble (uses PositionTicks)
-            request = client.scrobbleStopped({ body: { IsPaused: true, ...body } });
-        } else if (query.event === 'start') {
-            request = client.scrobblePlaying({ body });
-        } else if (query.event === 'stop') {
+            // Awaited, unlike the events below: the mutation queue keeps the play
+            // until the server has it.
+            const res = await client.scrobbleStopped({ body: { IsPaused: true, ...body } });
+            assertOk(res, 'Failed to scrobble');
+
+            // Jellyfin counts a play on the start report. If that one was never
+            // delivered, record the play explicitly.
+            if (query.offlinePlayedAt && apiClientProps.server?.userId) {
+                const playedRes = await client.markPlayed({
+                    body: {},
+                    params: { id: query.id, userId: apiClientProps.server.userId },
+                    query: { datePlayed: query.offlinePlayedAt },
+                });
+                assertOk(playedRes, 'Failed to scrobble');
+            }
+
+            return null;
+        }
+
+        if (query.event === 'start') {
+            try {
+                assertOk(await client.scrobblePlaying({ body }), 'Failed to scrobble');
+                return null;
+            } catch (err) {
+                swallowScrobbleError(err);
+                return false;
+            }
+        }
+
+        if (query.event === 'stop') {
             request = client.scrobbleStopped({ body });
         } else {
             request = client.scrobbleProgress({

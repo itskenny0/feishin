@@ -60,7 +60,8 @@ const deepMergeIntoState = <T extends Record<string, any>>(
     updates: DeepPartial<T>,
 ): void => {
     // Walk only the keys present in `updates`. Arrays in source replace the
-    // target entirely; plain objects recurse; everything else assigns. This
+    // target entirely; plain objects recurse; everything else assigns, so an
+    // explicit `undefined` clears an optional setting. This
     // mirrors the previous lodash mergeWith customizer but avoids walking the
     // unrelated parts of the state tree on each settings write.
     for (const key in updates) {
@@ -74,7 +75,7 @@ const deepMergeIntoState = <T extends Record<string, any>>(
             (state as any)[key] = srcValue;
         } else if (isPlainObject(srcValue) && isPlainObject(targetValue)) {
             deepMergeIntoState(targetValue, srcValue);
-        } else if (srcValue !== undefined) {
+        } else {
             (state as any)[key] = srcValue;
         }
     }
@@ -2200,7 +2201,7 @@ const initialState: SettingsState = {
                 enableHorizontalBorders: false,
                 enableRowHoverHighlight: true,
                 enableVerticalBorders: false,
-                size: 'compact',
+                size: 'default',
             },
         },
         fullScreen: {
@@ -3025,10 +3026,12 @@ const initialState: SettingsState = {
     },
 };
 
-const initialStateWithEnv = mergeWith(
-    cloneDeep(initialState),
-    getEnvSettingsOverrides(),
-) as SettingsState;
+const envOverrides = getEnvSettingsOverrides();
+const initialStateWithEnv = mergeWith(cloneDeep(initialState), envOverrides) as SettingsState;
+// The sidebar renders from the enum; the env variable still sets the legacy boolean.
+if (envOverrides.general?.sidebarPlaylistList === false) {
+    initialStateWithEnv.general.sidebarBottomSection = 'none';
+}
 
 export const useSettingsStore = createWithEqualityFn<SettingsSlice>()(
     persist(
@@ -4341,6 +4344,27 @@ export const useSettingsStore = createWithEqualityFn<SettingsSlice>()(
                     seedGeneralDefaults(['upNextQueue']);
                 }
 
+                // Add the columns that saved tables miss. Upstream's `version < 29` step
+                // never ran for fork installs, whose version was already higher, and the
+                // fork's folderName step does not run for files exported by upstream.
+                if (version < 82) {
+                    for (const [listKey, defaults] of Object.entries(initialState.lists)) {
+                        for (const kind of ['detail', 'table'] as const) {
+                            const columns = state.lists?.[listKey as ItemListKey]?.[kind]?.columns;
+                            if (!Array.isArray(columns)) continue;
+                            for (const column of defaults?.[kind]?.columns ?? []) {
+                                if (columns.some((saved) => saved?.id === column.id)) continue;
+                                columns.push({ ...column, isEnabled: false });
+                            }
+                        }
+                    }
+
+                    // The album page drew 56px rows whatever was stored here, so
+                    // the shipped 'compact' was never a choice anyone could see.
+                    const albumTable = state.lists?.['albumDetail']?.table;
+                    if (albumTable?.size === 'compact') albumTable.size = 'default';
+                }
+
                 if (version < 32) {
                     const tagConfigs = state.tagEditor?.tagConfigs;
                     if (tagConfigs) {
@@ -4366,7 +4390,7 @@ export const useSettingsStore = createWithEqualityFn<SettingsSlice>()(
                 return persistedState;
             },
             name: 'store_settings',
-            version: 81,
+            version: 82,
         },
     ),
 );
@@ -4450,8 +4474,13 @@ export const useSettingsForExport = (): SettingsState & { version: number } =>
         };
     });
 
+// Migrates an imported settings file. Like on startup, defaults fill the keys it does not have
+// (e.g. fork-only settings in a file exported by upstream).
 export const migrateSettings = (settings: SettingsState, settingsVersion: number): SettingsState =>
-    useSettingsStore.persist.getOptions().migrate!(settings, settingsVersion) as SettingsState;
+    mergeOverridingColumns(
+        useSettingsStore.persist.getOptions().migrate!(settings, settingsVersion),
+        cloneDeep(initialState),
+    );
 
 export const useListSettings = (type: ItemListKey) =>
     useSettingsStore(
@@ -4698,11 +4727,6 @@ export const useGridMetadataRows = () =>
 
 export const useShowRatingBadge = () =>
     useSettingsStore((state) => state.general.showRatingBadge, shallow);
-
-export const useHomeFeature = () => useSettingsStore((state) => state.general.homeFeature, shallow);
-
-export const useHomeFeatureStyle = () =>
-    useSettingsStore((state) => state.general.homeFeatureStyle);
 
 export const useSleepTimerFadeSeconds = () =>
     useSettingsStore((state) => state.playback.sleepTimerFadeSeconds ?? 0);

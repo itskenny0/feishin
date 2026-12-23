@@ -105,8 +105,8 @@ const PinnedTile = memo(({ pin }: { pin: Pin }) => {
 
     // Tap keeps the existing onClick path (a plain div's click fires reliably
     // on touch — unlike the React Router <Link> tap the carousels needed
-    // patched). Only long-press is added here; onClickCapture swallows the
-    // synthesised click that follows a long-press so the menu doesn't also
+    // patched). Only long-press is added here; the hook swallows the
+    // synthesised click that follows it, so the menu doesn't also
     // navigate/play.
     const longPressHandlers = useLongPress({
         onLongPress: (event) => openContextMenu(event as React.MouseEvent<HTMLElement>),
@@ -129,7 +129,6 @@ const PinnedTile = memo(({ pin }: { pin: Pin }) => {
             aria-label={pin.name}
             className={qpStyles.tile}
             onClick={handleOpen}
-            onClickCapture={longPressHandlers.onClickCapture}
             onContextMenu={openContextMenu}
             onContextMenuCapture={longPressHandlers.onContextMenuCapture}
             onKeyDown={handleKeyDown}

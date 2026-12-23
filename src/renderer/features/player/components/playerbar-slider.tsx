@@ -89,7 +89,7 @@ export const PlayerbarSlider = () => {
 
     return (
         <div className={styles.sliderContainer}>
-            <div className={styles.sliderValueWrapperElapsed}>
+            <div className={styles.sliderValueWrapper}>
                 <ScrobbleStatus />
             </div>
             <div className={styles.sliderWrapper}>

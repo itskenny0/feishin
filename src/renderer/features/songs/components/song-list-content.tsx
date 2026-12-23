@@ -4,13 +4,18 @@ import { useTranslation } from 'react-i18next';
 
 import { useListContext } from '/@/renderer/context/list-context';
 import { EmptyState, EmptyStateProps } from '/@/renderer/features/shared/components/empty-state';
-import { ListFilters, ListFiltersTitle } from '/@/renderer/features/shared/components/list-filters';
+import {
+    isFilterValueSet,
+    ListFilters,
+    ListFiltersTitle,
+} from '/@/renderer/features/shared/components/list-filters';
 import {
     ListGridSkeleton,
     ListTableSkeleton,
 } from '/@/renderer/features/shared/components/list-skeleton';
 import { ListWithSidebarContainer } from '/@/renderer/features/shared/components/list-with-sidebar-container';
 import { SaveAsCollectionButton } from '/@/renderer/features/shared/components/save-as-collection-button';
+import { FILTER_KEYS } from '/@/renderer/features/shared/utils';
 import { songsQueries } from '/@/renderer/features/songs/api/songs-api';
 import { useSongListFilters } from '/@/renderer/features/songs/hooks/use-song-list-filters';
 import { ItemListSettings, useCurrentServer, useListSettings } from '/@/renderer/store';
@@ -141,6 +146,28 @@ export const SongListView = ({
     }, [countQuery.data, setItemCount]);
 
     if (countQuery.data === 0) {
+        const isFiltered = Boolean(
+            isFilterValueSet(query[FILTER_KEYS.SONG._CUSTOM]) ||
+            isFilterValueSet(query[FILTER_KEYS.SONG.ARTIST_IDS]) ||
+            // A favorite filter the caller fixes (Favorites page) is not the user's.
+            (query[FILTER_KEYS.SONG.FAVORITE] !== undefined &&
+                overrideQuery?.favorite === undefined) ||
+            isFilterValueSet(query[FILTER_KEYS.SONG.GENRE_ID]) ||
+            query[FILTER_KEYS.SONG.HAS_RATING] !== undefined ||
+            isFilterValueSet(query[FILTER_KEYS.SONG.MAX_YEAR]) ||
+            isFilterValueSet(query[FILTER_KEYS.SONG.MIN_YEAR]) ||
+            isFilterValueSet(query[FILTER_KEYS.SHARED.SEARCH_TERM]),
+        );
+        // A search or filter that matches nothing is not an empty library.
+        if (isFiltered) {
+            return (
+                <EmptyState
+                    description={t('emptyState.searchDescription')}
+                    icon="search"
+                    title={t('emptyState.searchTitle')}
+                />
+            );
+        }
         const fallback: EmptyStateProps = {
             description: t('emptyState.songsDescription', {
                 defaultValue: 'Try a broader filter or scan your music library.',

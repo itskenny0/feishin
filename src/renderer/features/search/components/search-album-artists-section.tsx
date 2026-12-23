@@ -38,7 +38,7 @@ export function SearchAlbumArtistsSection({
     const server = useCurrentServer();
     const { t } = useTranslation();
 
-    const { data, fetchNextPage, hasNextPage, isFetched, isFetchingNextPage, isLoading } =
+    const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage, isLoading } =
         useInfiniteQuery(
             searchQueries.searchAlbumArtistsInfinite({
                 enabled: isHome && debouncedQuery !== '' && query !== '',
@@ -74,7 +74,7 @@ export function SearchAlbumArtistsSection({
             heading={t('entity.albumArtist', { count: 2 })}
             onToggle={onToggle}
             subtitle={
-                isFetched ? (
+                data ? (
                     <>
                         {query ? (
                             <Button
@@ -83,15 +83,14 @@ export function SearchAlbumArtistsSection({
                                     e.stopPropagation();
                                     handleGoToPage();
                                 }}
-                                onKeyDown={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                }}
                                 size="compact-xs"
                                 variant="filled"
                                 w="8rem"
                             >
-                                {t('common.numberOfResults', { numberOfResults })}
+                                {t('common.numberOfResults', {
+                                    count: artists.length,
+                                    numberOfResults,
+                                })}
                             </Button>
                         ) : null}
                     </>
@@ -141,7 +140,7 @@ export function SearchAlbumArtistsSection({
                     ))}
                     {hasNextPage && (
                         <CommandItemSelectable
-                            disabled={isFetchingNextPage}
+                            disabled={isFetching}
                             onSelect={() => fetchNextPage()}
                             value="search-artists-load-more"
                         >

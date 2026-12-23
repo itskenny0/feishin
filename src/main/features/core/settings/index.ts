@@ -17,20 +17,9 @@ import path from 'path';
 import log from '/@/main/logger';
 import { Platform, type TitleTheme } from '/@/shared/types/types';
 
-const getFrame = () => {
-    const isWindows = process.platform === 'win32';
-    const isMacOS = process.platform === 'darwin';
-
-    if (isWindows) {
-        return Platform.WINDOWS;
-    }
-
-    if (isMacOS) {
-        return Platform.MACOS;
-    }
-
-    return Platform.LINUX;
-};
+// Must match getPlatformDefaultWindowBarStyle in the renderer's settings store, or a fresh
+// install starts with two title bars and a restart prompt.
+const getFrame = () => (process.platform === 'darwin' ? Platform.MACOS : Platform.WINDOWS);
 
 const isDevelopment = process.env.NODE_ENV === 'development';
 
@@ -114,6 +103,7 @@ export const store = new Store<any>({
         playbackType: 'web',
         should_prompt_accessibility: true,
         shown_accessibility_warning: false,
+        skipNeteasePlaceholders: true,
         visualizer_system_audio_consent_granted: false,
         window_enable_tray: true,
         window_exit_to_tray: false,
@@ -152,22 +142,17 @@ ipcMain.handle('settings-set-sync', (__event, data: { property: string; value: a
 });
 
 ipcMain.handle('password-get', (_event, server: string): null | string => {
-    if (safeStorage.isEncryptionAvailable()) {
-        const servers = store.get('server') as Record<string, string> | undefined;
+    const encrypted = (store.get('server') as Record<string, string> | undefined)?.[server];
+    if (!encrypted) return null;
 
-        if (!servers) {
-            return null;
-        }
-
-        const encrypted = servers[server];
-        if (!encrypted) return null;
-
-        const decrypted = safeStorage.decryptString(Buffer.from(encrypted, 'hex'));
-        return decrypted;
+    // E.g. a locked keyring. Not null: the renderer reads that as "nothing saved" and
+    // signs out, which removes the entry.
+    if (!safeStorage.isEncryptionAvailable()) {
+        log.warn('Password encryption unavailable', { serverId: server });
+        throw new Error('Password encryption unavailable');
     }
 
-    log.warn('Password encryption unavailable', { serverId: server });
-    return null;
+    return safeStorage.decryptString(Buffer.from(encrypted, 'hex'));
 });
 
 ipcMain.on('password-remove', (_event, server: string) => {

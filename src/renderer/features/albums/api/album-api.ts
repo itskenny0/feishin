@@ -9,12 +9,20 @@ import {
     cachedSwr,
     filterAlbumsLocal,
     getOrComputeSorted,
+    LibraryCacheDb,
     loadAlbumsRows,
     readEntityCountFallback,
     readSnapshot,
+    storeSorted,
     toCachedAlbumRow,
-    toCachedSongRow,
 } from '/@/renderer/cache';
+import {
+    applyAlbumDetail,
+    isFullyUnfilteredCountQuery,
+    readAlbumCountFromCache,
+    readAlbumDetailFromCache,
+} from '/@/renderer/features/albums/queries/albums-queries';
+import { orCacheWhenUnreachable } from '/@/renderer/features/shared/api/or-cache-when-unreachable';
 import { QueryHookArgs } from '/@/renderer/lib/react-query';
 import {
     AlbumDetailQuery,
@@ -36,69 +44,38 @@ import {
 export const albumQueries = {
     detail: (args: QueryHookArgs<AlbumDetailQuery>) => {
         const key = queryKeys.albums.detail(args.serverId, args.query);
+        const readCached = async (db: LibraryCacheDb) => {
+            const { id, limit, startIndex = 0 } = args.query ?? {};
+            if (!id) return undefined;
+            // The un-paged key, so the snapshot fallback inside is never a
+            // single page.
+            const album = await readAlbumDetailFromCache(
+                db,
+                id,
+                queryKeys.albums.detail(args.serverId, { id }),
+            );
+            if (!album || limit === undefined) return album;
+            return { ...album, songs: album.songs?.slice(startIndex, startIndex + limit) };
+        };
         return queryOptions({
             initialData: (() => readSnapshot(key)) as never,
             initialDataUpdatedAt: 0,
             queryFn: (ctx) =>
                 cachedSwr<AlbumDetailResponse>({
-                    apply: async (db, fresh) => {
-                        if (!fresh) return;
-                        await db.albums.put(toCachedAlbumRow(fresh));
-                        const songs = fresh.songs ?? [];
-                        if (songs.length > 0) {
-                            await db.songs.bulkPut(songs.map(toCachedSongRow));
-                        }
-                    },
+                    apply: (db, fresh) =>
+                        applyAlbumDetail(db, fresh, args.query?.limit !== undefined),
                     ctx,
-                    fromCache: async (db) => {
-                        if (!args.query?.id) return undefined;
-                        const row = await db.albums.get(args.query.id);
-                        const payload = row?.Payload as AlbumDetailResponse | undefined;
-                        if (!payload) return undefined;
-                        // If the row came from the list endpoint it lacks a
-                        // nested `songs` array. Previously we returned
-                        // undefined here so the queryFn fell through to the
-                        // network — but on a cold-offline session that
-                        // produced a `null` from `cachedSwr` and the UI
-                        // erased its already-rendered tracklist a split-
-                        // second after first paint. Assemble the tracklist
-                        // from `db.songs.where('AlbumId')` instead, so the
-                        // cached path always returns something usable.
-                        let songs = payload.songs ?? [];
-                        if (songs.length === 0) {
-                            try {
-                                const rows = await db.songs
-                                    .where('AlbumId')
-                                    .equals(args.query.id)
-                                    .toArray();
-                                rows.sort((a, b) => {
-                                    const aDisc = a.ParentIndexNumber ?? 1;
-                                    const bDisc = b.ParentIndexNumber ?? 1;
-                                    if (aDisc !== bDisc) return aDisc - bDisc;
-                                    return (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0);
-                                });
-                                songs = rows.map((r) => r.Payload);
-                            } catch {
-                                /* fall through with empty songs */
-                            }
-                        }
-                        console.info('[cache] albums: detail cache hit', {
-                            id: args.query.id,
-                            songs: songs.length,
-                            songsSource: payload.songs?.length
-                                ? 'detail-payload'
-                                : songs.length > 0
-                                  ? 'db.songs'
-                                  : 'empty',
-                        });
-                        return { ...payload, songs } as AlbumDetailResponse;
-                    },
+                    fromCache: readCached,
                     queryKey: key,
                     remote: ({ signal }) =>
-                        api.controller.getAlbumDetail({
-                            apiClientProps: { serverId: args.serverId, signal },
-                            query: args.query,
-                        }) as Promise<AlbumDetailResponse>,
+                        orCacheWhenUnreachable(
+                            args.serverId,
+                            api.controller.getAlbumDetail({
+                                apiClientProps: { serverId: args.serverId, signal },
+                                query: args.query,
+                            }) as Promise<AlbumDetailResponse>,
+                            readCached,
+                        ),
                 }),
             queryKey: key,
             ...args.options,
@@ -123,81 +100,72 @@ export const albumQueries = {
                     },
                     ctx,
                     fromCache: async (db) => {
-                        // Read the filtered album subset from Dexie so the
-                        // artist-detail "albums by this artist" surface, the
-                        // sidebar favourites, and every other list consumer
-                        // serves from local storage instead of awaiting the
-                        // network. Picks the cheapest available Dexie index,
-                        // then asks the renderer-side memo for a previously
-                        // computed sorted result before doing the work.
-                        const singleArtist =
-                            args.query?.artistIds && args.query.artistIds.length === 1
-                                ? args.query.artistIds[0]
-                                : undefined;
-
-                        // Signature includes "scope" so a single-artist
-                        // list doesn't collide with the full-library list.
+                        // Serve every list consumer (the artist page, sidebar
+                        // favourites, ...) from the shared row cache, through
+                        // the memo of previously sorted results.
                         const sig = buildListSignature(
-                            `albums:list:${singleArtist ?? 'all'}`,
+                            `${db.name}:albums:list`,
                             (args.query ?? {}) as unknown as Record<string, unknown>,
                         );
 
-                        const sorted = await getOrComputeSorted<unknown>(
-                            'albums',
-                            sig,
-                            async () => {
-                                const rows = singleArtist
-                                    ? await db.albums
-                                          .where('AlbumArtistId')
-                                          .equals(singleArtist)
-                                          .toArray()
-                                    : await loadAlbumsRows(db);
-                                if (rows.length === 0) return undefined;
-                                let favoriteAlbumIds: Set<string> | undefined;
-                                const needsFavorites =
-                                    args.query?.favorite !== undefined ||
-                                    args.query?.sortBy === AlbumListSort.FAVORITED;
-                                if (needsFavorites) {
-                                    const favs = await db.favorites
-                                        .where('ItemType')
-                                        .equals('Album')
-                                        .toArray();
-                                    favoriteAlbumIds = new Set(
-                                        favs.filter((f) => f.IsFavorite).map((f) => f.ItemId),
-                                    );
-                                    // Favourites are swept AFTER the albums table
-                                    // (see sync/hydrate.ts ordering), and on a
-                                    // cold start `db.favorites` is briefly empty.
-                                    // A `favorite:true` filter against an empty
-                                    // favourites set yields zero rows — but
-                                    // `filterAlbumsLocal` returns an empty
-                                    // *response* (not undefined), so without this
-                                    // guard `getOrComputeSorted` would memoise the
-                                    // empty list under the favourite-filter
-                                    // signature and `cachedSwr` would serve it as a
-                                    // cache hit, suppressing the remote fallback.
-                                    // Nothing invalidates that poisoned entry when
-                                    // the favourites sweep later lands, so the
-                                    // sidebar "Favourite albums" section stayed
-                                    // permanently empty. Treat "favourites needed
-                                    // but none cached yet" as a cache MISS so we
-                                    // fall through to the network (which returns the
-                                    // real favourites) instead of caching nothing.
-                                    if (
-                                        args.query?.favorite === true &&
-                                        favoriteAlbumIds.size === 0
-                                    ) {
-                                        return undefined;
-                                    }
+                        const compute = async () => {
+                            const rows = await loadAlbumsRows(db);
+                            if (rows.length === 0) return undefined;
+                            let favoriteAlbumIds: Set<string> | undefined;
+                            const needsFavorites =
+                                args.query?.favorite !== undefined ||
+                                args.query?.sortBy === AlbumListSort.FAVORITED;
+                            if (needsFavorites) {
+                                const favs = await db.favorites
+                                    .where('ItemType')
+                                    .equals('Album')
+                                    .toArray();
+                                favoriteAlbumIds = new Set(
+                                    favs.filter((f) => f.IsFavorite).map((f) => f.ItemId),
+                                );
+                                // Favourites are swept AFTER the albums table
+                                // (see sync/hydrate.ts ordering), and on a
+                                // cold start `db.favorites` is briefly empty.
+                                // A `favorite:true` filter against an empty
+                                // favourites set yields zero rows - but
+                                // `filterAlbumsLocal` returns an empty
+                                // *response* (not undefined), so without this
+                                // guard the empty list would be memoised under
+                                // the favourite-filter signature and served as
+                                // a cache hit, suppressing the remote fallback.
+                                // Nothing invalidates that poisoned entry when
+                                // the favourites sweep later lands, so the
+                                // sidebar "Favourite albums" section stayed
+                                // permanently empty. Treat "favourites needed
+                                // but none cached yet" as a cache MISS so we
+                                // fall through to the network (which returns the
+                                // real favourites) instead of caching nothing.
+                                if (args.query?.favorite === true && favoriteAlbumIds.size === 0) {
+                                    return undefined;
                                 }
-                                const result = filterAlbumsLocal({
-                                    favoriteAlbumIds,
-                                    query: { ...args.query, limit: undefined, startIndex: 0 },
-                                    rows,
-                                });
-                                return result?.items;
-                            },
-                        );
+                            }
+                            const result = filterAlbumsLocal({
+                                favoriteAlbumIds,
+                                query: { ...args.query, limit: undefined, startIndex: 0 },
+                                rows,
+                            });
+                            // An artist without a cached album may just not be
+                            // synced yet.
+                            if (args.query?.artistIds?.length && result?.items.length === 0) {
+                                return undefined;
+                            }
+                            return result?.items;
+                        };
+
+                        // A new RANDOM read starts a new shuffle; without this
+                        // Auto DJ gets the same "random" albums until a sync.
+                        // Later pages slice the shuffle the first page stored.
+                        const isNewShuffle =
+                            args.query?.sortBy === AlbumListSort.RANDOM && !args.query.startIndex;
+                        const sorted = isNewShuffle
+                            ? await compute()
+                            : await getOrComputeSorted<unknown>('albums', sig, compute);
+                        if (isNewShuffle && sorted) storeSorted('albums', sig, sorted);
                         if (sorted === undefined) return undefined;
                         const startIndex = args.query?.startIndex ?? 0;
                         const limit = args.query?.limit;
@@ -233,9 +201,7 @@ export const albumQueries = {
         // An unfiltered album count equals the exact, sweep-maintained store
         // count, so seed it synchronously and skip the cold COUNT suspend
         // (perf fix #3). Filtered counts seed from the snapshot only.
-        const q = args.query;
-        const isUnfilteredAlbumCount =
-            !q.searchTerm && !q.genreIds?.length && q.favorite === undefined && !q.artistIds;
+        const isUnfilteredAlbumCount = isFullyUnfilteredCountQuery(args.query);
         return queryOptions({
             gcTime: 1000 * 60 * 60,
             initialData: (() =>
@@ -246,44 +212,7 @@ export const albumQueries = {
             queryFn: (ctx) =>
                 cachedSwr<number>({
                     ctx,
-                    fromCache: async (db) => {
-                        if (args.query.searchTerm || args.query.genreIds?.length) {
-                            const rows = await db.albums.toArray();
-                            const result = filterAlbumsLocal({
-                                query: { ...args.query, startIndex: 0 },
-                                rows,
-                            });
-                            if (result !== undefined) return result.totalRecordCount ?? 0;
-                        }
-                        // Serve favorite-only count from Dexie so the favorites albums
-                        // list shows items offline (list query already has the rows;
-                        // without a count the virtual scroll renders 0 rows).
-                        if (args.query.favorite !== undefined && !args.query.artistIds) {
-                            const favRows = await db.favorites
-                                .where('ItemType')
-                                .equals('Album')
-                                .toArray();
-                            if (args.query.favorite === true) {
-                                return favRows.filter((f) => f.IsFavorite).length;
-                            }
-                            const favCount = favRows.filter((f) => f.IsFavorite).length;
-                            const total = await db.albums.count();
-                            return total > 0 ? total - favCount : 0;
-                        }
-                        // Single-artist album count is cheap via Dexie index.
-                        if (args.query.artistIds?.length === 1) {
-                            const count = await db.albums
-                                .where('AlbumArtistId')
-                                .equals(args.query.artistIds[0])
-                                .count();
-                            return count > 0 ? count : undefined;
-                        }
-                        if (args.query.artistIds) {
-                            return undefined;
-                        }
-                        const cachedCount = await db.albums.count();
-                        return cachedCount > 0 ? cachedCount : undefined;
-                    },
+                    fromCache: (db) => readAlbumCountFromCache(db, args.query),
                     queryKey: key,
                     remote: async ({ signal }) => {
                         const optimizedCount = await getOptimizedListCount<

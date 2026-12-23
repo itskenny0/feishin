@@ -43,6 +43,9 @@ const manualChunks = (id: string): string | undefined => {
     ) {
         return 'vendor-react';
     }
+    // Own chunks so the date pickers load only with the screens that use them.
+    if (id.includes('/dayjs/')) return 'vendor-dayjs';
+    if (id.includes('/@mantine/dates/')) return 'vendor-mantine-dates';
     if (id.includes('/@mantine/')) return 'vendor-mantine';
     if (id.includes('/@tanstack/')) return 'vendor-tanstack';
     if (id.includes('/i18next') || id.includes('/react-i18next/')) return 'vendor-i18n';

@@ -26,6 +26,8 @@ export const useGridCarouselContainerQuery = () => {
     });
 };
 
+const MAX_CARDS_TO_SHOW = 8;
+
 interface Card {
     content: ReactNode;
     id: string;
@@ -322,8 +324,23 @@ function BaseGridCarousel(props: GridCarouselProps) {
         [handleNextPage, handlePrevPage, isNextDisabled, isPrevDisabled],
     );
 
+    const refreshButton =
+        enableRefresh && onRefresh ? (
+            <ActionIcon
+                aria-label={t('common.refresh')}
+                icon="refresh"
+                iconProps={{ size: 'xs' }}
+                onClick={onRefresh}
+                size="xs"
+                tooltip={{ label: t('common.refresh'), openDelay: 400 }}
+                variant="transparent"
+            />
+        ) : null;
+
     return (
-        <div className={styles.gridCarousel} ref={ref}>
+        // A caller that passes its own container query attaches the ref itself;
+        // attaching it here too would move its ResizeObserver to this element.
+        <div className={styles.gridCarousel} ref={providedContainerQuery ? undefined : ref}>
             {cq.isCalculated && (
                 <>
                     <motion.div
@@ -342,16 +359,7 @@ function BaseGridCarousel(props: GridCarouselProps) {
                                     <TextTitle fw={700} isNoSelect order={3}>
                                         {title}
                                     </TextTitle>
-                                    {enableRefresh && onRefresh && (
-                                        <ActionIcon
-                                            icon="refresh"
-                                            iconProps={{ size: 'xs' }}
-                                            onClick={onRefresh}
-                                            size="xs"
-                                            tooltip={{ label: t('common.refresh'), openDelay: 400 }}
-                                            variant="transparent"
-                                        />
-                                    )}
+                                    {refreshButton}
                                 </Group>
                                 <Group className={styles.navButtons} gap="xs" justify="end">
                                     <ActionIcon
@@ -377,6 +385,7 @@ function BaseGridCarousel(props: GridCarouselProps) {
                         ) : (
                             <div className={styles.customTitleContainer}>
                                 <div className={styles.customTitleContent}>{title}</div>
+                                {refreshButton}
                                 <Group className={styles.navButtons} gap="xs" justify="end">
                                     <ActionIcon
                                         aria-label={t('common.previous')}
@@ -453,24 +462,9 @@ const GridCarouselSkeleton = (props: GridCarouselSkeletonProps) => {
         title,
     } = props;
 
-    const defaultContainerQuery = useGridCarouselContainerQuery();
-    const containerQuery = providedContainerQuery ?? defaultContainerQuery;
-    const { ...cq } = containerQuery;
-
-    const cardsToShow = cq.isCalculated
-        ? getCardsToShow({
-              isLargerThan2xl: cq.is2xl,
-              isLargerThan3xl: cq.is3xl,
-              isLargerThanLg: cq.isLg,
-              isLargerThanMd: cq.isMd,
-              isLargerThanSm: cq.isSm,
-              isLargerThanXl: cq.isXl,
-          })
-        : 6;
-
+    // Enough for the widest layout; the carousel slices to its measured columns.
     const placeholderCards = useMemo(() => {
-        const cardCount = cardsToShow * rowCount;
-        return Array.from({ length: cardCount }, (_, index) => ({
+        return Array.from({ length: MAX_CARDS_TO_SHOW * rowCount }, (_, index) => ({
             content: (
                 <MemoizedItemCard
                     data={undefined}
@@ -482,12 +476,12 @@ const GridCarouselSkeleton = (props: GridCarouselSkeletonProps) => {
             ),
             id: `skeleton-${index}`,
         }));
-    }, [cardsToShow, placeholderRound, rowCount, placeholderItemType, placeholderRows]);
+    }, [placeholderRound, rowCount, placeholderItemType, placeholderRows]);
 
     return (
         <GridCarousel
             cards={placeholderCards}
-            containerQuery={containerQuery}
+            containerQuery={providedContainerQuery}
             enableRefresh={enableRefresh}
             hasNextPage={false}
             isFetchingNextPage={false}
@@ -514,7 +508,7 @@ function getCardsToShow(breakpoints: {
     isLargerThanXl: boolean;
 }) {
     if (breakpoints.isLargerThan3xl) {
-        return 8;
+        return MAX_CARDS_TO_SHOW;
     }
 
     if (breakpoints.isLargerThan2xl) {

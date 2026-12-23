@@ -2,9 +2,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 
 import { api } from '/@/renderer/api';
-import { queryKeys } from '/@/renderer/api/query-keys';
 import { useRecentPlaylists } from '/@/renderer/features/playlists/hooks/use-recent-playlists';
-import { dropCachedPlaylistSongs } from '/@/renderer/features/playlists/queries/playlists-queries';
+import { refreshPlaylistAfterEdit } from '/@/renderer/features/playlists/mutations/refresh-playlists';
 import { MutationHookArgs } from '/@/renderer/lib/react-query';
 import { useCurrentServerId } from '/@/renderer/store';
 import { AddToPlaylistArgs, AddToPlaylistResponse } from '/@/shared/types/domain-types';
@@ -29,22 +28,7 @@ export const useAddToPlaylist = (args: MutationHookArgs) => {
 
             if (!serverId) return;
 
-            await dropCachedPlaylistSongs(variables.query.id);
-            queryClient.invalidateQueries({
-                exact: false,
-                queryKey: queryKeys.playlists.list(serverId),
-            });
-            queryClient.invalidateQueries({
-                queryKey: queryKeys.playlists.detail(serverId, variables.query.id),
-            });
-            queryClient.invalidateQueries({
-                queryKey: queryKeys.playlists.songList(serverId, variables.query.id),
-            });
-            // The skip-duplicates check reads this via fetchQuery; a stale
-            // pre-add id list would let the same songs be added twice.
-            queryClient.invalidateQueries({
-                queryKey: queryKeys.playlists.songListIds(serverId, variables.query.id),
-            });
+            await refreshPlaylistAfterEdit(queryClient, serverId, variables.query.id);
 
             addRecentPlaylist(variables.query.id);
 

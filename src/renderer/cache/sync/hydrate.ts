@@ -2,7 +2,7 @@ import type { ServerListItem } from '/@/shared/types/domain-types';
 
 import type { EntityType } from '../types';
 
-import { getActiveCacheDb } from '../db';
+import { getActiveCacheDbFor } from '../db';
 import { useCacheStore } from '../store';
 import { applyThumbnailPreset, autoSelectPreset, detectThumbnailPreset } from '../variant-config';
 import { runAlbumsSweep } from './albums';
@@ -30,6 +30,11 @@ const entityEnabled = (kind: EntityKey): boolean => {
 // previous in-flight run before starting fresh.
 let currentController: AbortController | undefined;
 
+// Set by an explicit pause (settings, sync notification), cleared by the next
+// hydrate(). Automatic retries must not undo it.
+let pausedByUser = false;
+export const isHydrationPausedByUser = (): boolean => pausedByUser;
+
 const LAZY_ENTITIES: EntityType[] = [
     'artists',
     'genres',
@@ -40,15 +45,9 @@ const LAZY_ENTITIES: EntityType[] = [
 ];
 
 export const hydrate = async (server: ServerListItem, kind: 'full' | 'lazy'): Promise<void> => {
-    // Re-entrancy: abort any prior run before starting a new one.
-    if (currentController) {
-        currentController.abort();
-    }
-    const controller = new AbortController();
-    currentController = controller;
-    const { signal } = controller;
-
-    const db = getActiveCacheDb();
+    // The DB must be this server's own. Sweeping into another server's DB would
+    // mix the libraries, and prune the other one's rows.
+    const db = getActiveCacheDbFor(server.id);
     if (!db) {
         console.info('[cache] hydrate skipped: no active db', { kind, serverId: server.id });
         return;
@@ -70,6 +69,15 @@ export const hydrate = async (server: ServerListItem, kind: 'full' | 'lazy'): Pr
         });
         return;
     }
+
+    // Re-entrancy: abort any prior run before starting a new one.
+    if (currentController) {
+        currentController.abort();
+    }
+    const controller = new AbortController();
+    currentController = controller;
+    pausedByUser = false;
+    const { signal } = controller;
 
     const actions = useCacheStore.getState().actions;
 
@@ -176,6 +184,24 @@ export const hydrate = async (server: ServerListItem, kind: 'full' | 'lazy'): Pr
             console.info('[cache] hydrate: skipping songs (disabled in settings)');
         }
 
+        // While the first-sync gate still blocks the app, a sweep that gave up on
+        // a failing server is retried by the gate's runner - but only once this
+        // run returns. Don't make it wait out the cover download, which can take
+        // hours. After the gate has been released carry on: covers only render
+        // from the cache, so one entity that keeps failing must not block them.
+        if (!useSettingsStore.getState().localCache?.firstSyncComplete?.[server.id]) {
+            const { hydrationStates } = useCacheStore.getState();
+            const unfinished = LAZY_ENTITIES.filter(
+                (e) => entityEnabled(e as EntityKey) && hydrationStates[e] !== 'full',
+            );
+            if (unfinished.length > 0) {
+                console.warn('[cache] hydrate: first sync incomplete, returning for a retry', {
+                    unfinished,
+                });
+                return;
+            }
+        }
+
         // Lyrics sweep runs AFTER songs — it walks the cached song rows to
         // fetch server/local lyrics into db.lyrics for offline use.
         if (entityEnabled('lyrics')) {
@@ -250,6 +276,7 @@ export const hydrate = async (server: ServerListItem, kind: 'full' | 'lazy'): Pr
             pausedUntil: undefined,
             totalCount: undefined,
         });
+        if (signal.aborted) return;
         actions.setHydrationState('thumbnails', 'full');
     } catch (err) {
         if ((err as Error).name === 'AbortError') {
@@ -264,6 +291,11 @@ export const hydrate = async (server: ServerListItem, kind: 'full' | 'lazy'): Pr
         console.warn('[cache] hydrate: failed', { error: err, serverId: server.id });
     } finally {
         stopSyncHeartbeat(`full/${server.id}`);
+        // A sweep that stopped early (write error, failed page, cancel) can leave
+        // its progress published. Clear it unless a newer run owns it by now.
+        if (currentController === controller || currentController === undefined) {
+            actions.setSweep(undefined);
+        }
     }
 
     console.info('[cache] hydrate: full hydration complete', {
@@ -274,6 +306,7 @@ export const hydrate = async (server: ServerListItem, kind: 'full' | 'lazy'): Pr
 };
 
 export const cancelHydration = (reason: string = 'user'): void => {
+    pausedByUser = reason === 'user' || reason.startsWith('sync-notification');
     // Only worth logging when a hydration was actually aborted — the cache
     // lifecycle calls this defensively from its effect cleanup on every
     // boot / server swap, and the unconditional "cancelled by user" warn

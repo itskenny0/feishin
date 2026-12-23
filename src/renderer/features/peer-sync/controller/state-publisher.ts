@@ -344,6 +344,17 @@ export const startStatePublisher = (): void => {
     publishNow();
 };
 
+/**
+ * Publish the current state even though nothing changed. For a fresh broker
+ * connection: a paused player would otherwise stay silent and controllers would
+ * see no track or queue.
+ */
+export const republishState = (): void => {
+    if (!unsubPlayer) return;
+    lastEdge = null;
+    schedulePublish();
+};
+
 /** Stop mirroring. Idempotent. */
 export const stopStatePublisher = (): void => {
     if (!unsubPlayer && !unsubTimestamp && !throttleTimer && !inboundRetryTimer) return;

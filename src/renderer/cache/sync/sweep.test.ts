@@ -176,7 +176,7 @@ describe('runSweep transient-failure retry', () => {
                 pageSize: 500,
                 writePage,
             }),
-        ).resolves.toBeUndefined();
+        ).resolves.toBe(false);
         expect(calls).toBe(3); // 3 bounded attempts
         // Never marked the entity fully hydrated → the runner resumes from 500.
         expect(syncMeta.put).not.toHaveBeenCalled();

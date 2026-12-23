@@ -24,12 +24,14 @@
 
 .bar {
     width: 3px;
+    height: 100%;
 
     /* Picks up the playerbar's album-art accent when set, otherwise the
        theme primary. Lets the EQ pulse subtly match the cover of the
        currently-playing track without standing out as a separate motif. */
     background-color: var(--playerbar-art-accent, var(--theme-colors-primary-filled));
     border-radius: 1px;
+    transform-origin: bottom;
     animation-name: bar-pulse;
     animation-duration: 450ms;
     animation-timing-function: ease-in-out;
@@ -59,20 +61,21 @@
     animation-play-state: paused;
 }
 
+/* scaleY rather than height: animating height relays out the page every frame. */
 @keyframes bar-pulse {
     0%,
     100% {
-        height: 30%;
+        transform: scaleY(0.3);
     }
 
     50% {
-        height: 100%;
+        transform: scaleY(1);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
     .bar {
-        height: 60%;
+        transform: scaleY(0.6);
         animation: none !important;
     }
 }

@@ -1,6 +1,7 @@
 .container {
     position: relative;
     z-index: 190;
+    visibility: hidden;
     width: 100%;
     height: 65px;
     overflow: hidden;
@@ -12,13 +13,18 @@
        accent color over 0.25s as you scroll, rather than a binary opacity
        flip. The accent is supplied via --page-header-bg (falls back to the
        theme background when no accent is passed). The slid-in title child
-       still fades via the motion variants in page-header.tsx. */
+       still fades via the motion variants in page-header.tsx.
+
+       visibility (which takes the hidden header out of the tab order and the
+       accessibility tree) flips only after the fade-out has finished. */
     transition:
         background-color 0.25s ease-out,
-        opacity 0.25s ease-out;
+        opacity 0.25s ease-out,
+        visibility 0s linear 0.25s;
 }
 
 .container[data-visible='true'] {
+    visibility: visible;
     pointer-events: auto;
     background-color: color-mix(
         in srgb,
@@ -26,9 +32,11 @@
         var(--theme-colors-background)
     );
     opacity: 1;
+    transition-delay: 0s;
 }
 
 .container.visible {
+    visibility: visible;
     pointer-events: auto;
     background-color: color-mix(
         in srgb,
@@ -36,6 +44,7 @@
         var(--theme-colors-background)
     );
     opacity: 1;
+    transition-delay: 0s;
 }
 
 .container[data-visible='true'] .header,

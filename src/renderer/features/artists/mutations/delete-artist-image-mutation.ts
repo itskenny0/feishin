@@ -3,6 +3,7 @@ import { AxiosError } from 'axios';
 
 import { api } from '/@/renderer/api';
 import { queryKeys } from '/@/renderer/api/query-keys';
+import { refreshArtistImage } from '/@/renderer/features/artists/mutations/refresh-artist-image';
 import { MutationHookArgs } from '/@/renderer/lib/react-query';
 import { DeleteArtistImageArgs, DeleteArtistImageResponse } from '/@/shared/types/domain-types';
 
@@ -23,6 +24,7 @@ export const useDeleteArtistImage = (args: MutationHookArgs) => {
 
             if (!serverId) return;
 
+            refreshArtistImage(serverId, query?.id);
             queryClient.invalidateQueries({
                 queryKey: queryKeys.albumArtists.list(serverId),
             });

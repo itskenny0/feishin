@@ -5,7 +5,9 @@ import { markServerReachable, markServerUnreachable } from './network-status';
 // Importing './react-query' registers the onlineManager event listener as a
 // module side-effect, so the act of importing wires the manager to
 // navigator.onLine.
-import './react-query';
+import { queryClient } from './react-query';
+
+import { queryKeys } from '/@/renderer/api/query-keys';
 
 const setNavigatorOnline = (value: boolean) => {
     Object.defineProperty(navigator, 'onLine', {
@@ -57,5 +59,16 @@ describe('onlineManager is not paused by a transient server-unreachable blip', (
         setNavigatorOnline(true);
         window.dispatchEvent(new Event('online'));
         expect(onlineManager.isOnline()).toBe(true);
+    });
+
+    it('fails a play request made offline instead of holding it until reconnect', async () => {
+        setNavigatorOnline(false);
+        window.dispatchEvent(new Event('offline'));
+        await expect(
+            queryClient.fetchQuery({
+                queryFn: () => Promise.reject(new Error('Network Error')),
+                queryKey: queryKeys.player.fetch({ fetchId: 'offline' }),
+            }),
+        ).rejects.toThrow('Network Error');
     });
 });

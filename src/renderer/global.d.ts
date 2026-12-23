@@ -32,8 +32,6 @@ declare global {
         FS_GENERAL_EXTERNAL_LINKS?: string;
         FS_GENERAL_FOLLOW_CURRENT_SONG?: string;
         FS_GENERAL_FOLLOW_SYSTEM_THEME?: string;
-        FS_GENERAL_HOME_FEATURE?: string;
-        FS_GENERAL_HOME_FEATURE_STYLE?: string;
         FS_GENERAL_IMAGE_PLACEHOLDER_PRIORITY?: string;
         FS_GENERAL_LANGUAGE?: string;
         FS_GENERAL_LAST_FM?: string;

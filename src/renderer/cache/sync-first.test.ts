@@ -26,7 +26,10 @@ vi.mock('/@/renderer/store/settings.store', () => ({
 
 const FAKE_DB = { table: () => ({}) } as unknown as LibraryCacheDb;
 vi.mock('/@/renderer/cache/db', () => ({
-    getActiveCacheDb: () => FAKE_DB,
+    getActiveCacheDbFor: () => FAKE_DB,
+}));
+vi.mock('/@/renderer/store/auth.store', () => ({
+    useAuthStore: { getState: () => ({ currentServer: { id: 'srv' } }) },
 }));
 
 import { cachedSwr } from '/@/renderer/cache/hooks';

@@ -9,8 +9,20 @@ import {
     ItemTableListInnerColumn,
     TableColumnContainer,
 } from '/@/renderer/components/item-list/item-table-list/item-table-list-column';
-import { Song } from '/@/shared/types/domain-types';
+import { LibraryItem, Song } from '/@/shared/types/domain-types';
 import { Play } from '/@/shared/types/types';
+
+// Bounded by getRowItem: `data` is only the header slot in accessor mode.
+const getGroupSongs = (firstSong: Song, { getRowItem, rowIndex }: ItemTableListInnerColumn) => {
+    const songs = [firstSong];
+    for (let idx = rowIndex + 1; ; idx++) {
+        const nextSong = getRowItem?.(idx) as null | Song | undefined;
+        if (!nextSong || nextSong.album !== firstSong.album) return songs;
+        songs.push(nextSong);
+    }
+};
+
+const QUEUE_ADD_TYPES = new Set([Play.LAST, Play.LAST_SHUFFLE, Play.NEXT, Play.NEXT_SHUFFLE]);
 
 export const AlbumGroupColumn = (props: ItemTableListInnerColumn) => {
     const { t } = useTranslation();
@@ -19,6 +31,17 @@ export const AlbumGroupColumn = (props: ItemTableListInnerColumn) => {
 
     const handlePlay = useCallback(
         (playType: Play) => {
+            // The cover stands for the whole album, so adding to the queue adds the
+            // group. In the queue itself, playing jumps to the song instead.
+            if (
+                item &&
+                QUEUE_ADD_TYPES.has(playType) &&
+                props.itemType !== LibraryItem.QUEUE_SONG
+            ) {
+                props.playerContext.addToQueueByData(getGroupSongs(item, props), playType);
+                return;
+            }
+
             if (!item || !props.controls?.onDoubleClick) return;
 
             // Resolve the data index through the row id like the other cells,
@@ -77,13 +100,7 @@ export const AlbumGroupColumn = (props: ItemTableListInnerColumn) => {
         );
     }
 
-    // Bounded by getRowItem: `data` is only the header slot in accessor mode.
-    const groupSongs: Song[] = [item];
-    for (let idx = props.rowIndex + 1; ; idx++) {
-        const nextItem = props.getRowItem?.(idx) as null | Song | undefined;
-        if (!nextItem || nextItem.album !== item.album) break;
-        groupSongs.push(nextItem);
-    }
+    const groupSongs = getGroupSongs(item, props);
     const groupRowCount = groupSongs.length;
 
     const metadata = computeAlbumGroupMetadata(groupSongs, groupRowCount, t);

@@ -14,19 +14,21 @@ import type {
     CachedArtist,
     CachedFavorite,
     CachedFavoriteKind,
+    CachedPlaylistSong,
     CachedSong,
     MutationOp,
     MutationRow,
 } from './types';
 
-import { getActiveCacheDb } from './db';
-import { markRowCacheDirty } from './local-cache';
-import { songOwnCoverId } from './row-mappers';
+import { getActiveCacheDb, getActiveCacheDbFor } from './db';
+import { markSortedDirty, patchCachedRow } from './local-cache';
+import { songOwnCoverId, toCachedPlaylistRow } from './row-mappers';
 import { useCacheStore } from './store';
 
 import { controller } from '/@/renderer/api/controller';
 import { queryKeys } from '/@/renderer/api/query-keys';
-import { CONNECTIVITY_EVENT } from '/@/renderer/lib/network-status';
+import { eventEmitter } from '/@/renderer/events/event-emitter';
+import { CONNECTIVITY_EVENT, getIsOnline, probeReachability } from '/@/renderer/lib/network-status';
 import { queryClient } from '/@/renderer/lib/react-query';
 import { useAuthStore } from '/@/renderer/store';
 import { toast } from '/@/shared/components/toast/toast';
@@ -34,6 +36,7 @@ import {
     FavoriteArgs,
     LibraryItem,
     ScrobbleArgs,
+    ServerType,
     SetRatingArgs,
 } from '/@/shared/types/domain-types';
 
@@ -86,10 +89,14 @@ export const backoffMs = (attempts: number): number => Math.min(30_000, 1_000 * 
 
 // Cap retries for a single mutation. The backoff sequence (1s, 2s, 4s, ..., capped
 // at 30s) means MAX_ATTEMPTS=8 spans roughly ~2 minutes of total wait before we
-// give up and surface a single toast. Without this cap, a permanently-down server
-// stalls the FIFO queue forever because every new mutation queues behind a sleep
-// that never resolves.
+// give up and surface a single toast. Without this cap, a change the server keeps
+// answering with an error stalls the FIFO queue forever. Failures while the server
+// is unreachable don't count: the queue waits for the reconnect instead.
 const MAX_ATTEMPTS = 8;
+
+// A play that got no answer from a reachable server (a slow scrobble plugin, for
+// example) was probably recorded, and every resend can record it again.
+const MAX_UNANSWERED_PLAY_ATTEMPTS = 3;
 
 // Apply ±25% jitter to the backoff so a burst of failing rows doesn't
 // synchronise their retry storms across worker iterations.
@@ -179,6 +186,7 @@ const cachedKindFromLibraryItem = (
 type EntityPayloadSnapshot =
     | { row: CachedAlbum; table: 'albums' }
     | { row: CachedArtist; table: 'artists' }
+    | { row: CachedPlaylistSong; table: 'playlistSongs' }
     | { row: CachedSong; table: 'songs' };
 
 type FavoriteRowSnapshot =
@@ -191,9 +199,32 @@ interface FavoriteSnapshot {
     rows: FavoriteRowSnapshot[];
 }
 
-// Patch the cached entity row's Payload (db.albums/artists/songs) so a favorite
-// or rating change reflects on cache-served LIST rows — those render straight
-// from db.<entity>.Payload, while applyFavorite/setRating otherwise only touch
+// Write one entity row and hand it to the in-memory row cache, so the lists show
+// it without re-reading the whole table.
+const putEntityRow = async (db: LibraryCacheDb, entity: EntityPayloadSnapshot): Promise<void> => {
+    if (entity.table === 'albums') {
+        await db.albums.put(entity.row);
+        patchCachedRow('albums', entity.row);
+    } else if (entity.table === 'artists') {
+        await db.artists.put(entity.row);
+        // Which list(s) hold the artist depends on its kind; the patch skips a
+        // list without it.
+        patchCachedRow('albumArtists', entity.row);
+        patchCachedRow('artists', entity.row);
+    } else if (entity.table === 'playlistSongs') {
+        // The playlist may have been edited or synced since the row was read.
+        const { ListOrder, PlaylistId, SongId } = entity.row;
+        const current = await db.playlistSongs.get([PlaylistId, ListOrder]);
+        if (current?.SongId === SongId) await db.playlistSongs.put(entity.row);
+    } else {
+        await db.songs.put(entity.row);
+        patchCachedRow('songs', entity.row);
+    }
+};
+
+// Patch the cached entity row's Payload (db.albums/artists/songs/playlistSongs) so
+// a favorite or rating change reflects on cache-served LIST rows - those render
+// straight from db.<entity>.Payload, while applyFavorite/setRating otherwise only touch
 // the db.favorites table (used for filters/sorts, not row glyphs). Records the
 // prior row in `out` for rollback. Only patches rows already present in cache;
 // a missing entity will be materialised correctly by the next sweep/refetch, so
@@ -210,32 +241,32 @@ const patchCachedEntityPayload = async (
         const cached = await db.albums.get(id);
         if (cached) {
             out.push({ row: cached, table: 'albums' });
-            await db.albums.put({
-                ...cached,
-                __cachedAt: now,
-                Payload: { ...cached.Payload, ...patch },
-            });
+            const row = { ...cached, __cachedAt: now, Payload: { ...cached.Payload, ...patch } };
+            await putEntityRow(db, { row, table: 'albums' });
         }
     } else if (kind === 'AlbumArtist') {
         const cached = await db.artists.get(id);
         if (cached) {
             out.push({ row: cached, table: 'artists' });
-            await db.artists.put({
-                ...cached,
-                __cachedAt: now,
-                Payload: { ...cached.Payload, ...patch },
-            });
+            const row = { ...cached, __cachedAt: now, Payload: { ...cached.Payload, ...patch } };
+            await putEntityRow(db, { row, table: 'artists' });
         }
     } else if (kind === 'Song') {
         const cached = await db.songs.get(id);
         if (cached) {
             out.push({ row: cached, table: 'songs' });
-            await db.songs.put({
-                ...cached,
-                __cachedAt: now,
-                Payload: { ...cached.Payload, ...patch },
-            });
+            const row = { ...cached, __cachedAt: now, Payload: { ...cached.Payload, ...patch } };
+            await putEntityRow(db, { row, table: 'songs' });
         }
+        // Playlist pages and playlist queues render their own copy of the song.
+        const playlistRows = await db.playlistSongs.where('SongId').equals(id).toArray();
+        for (const row of playlistRows) out.push({ row, table: 'playlistSongs' });
+        await db.playlistSongs.bulkPut(
+            playlistRows.map((row) => ({
+                ...row,
+                SongPayload: { ...row.SongPayload, ...patch },
+            })),
+        );
     }
 };
 
@@ -308,13 +339,49 @@ const rollbackFavorite = async (db: LibraryCacheDb, snapshot: FavoriteSnapshot):
     // Restore any entity Payloads we patched (favorite/rating), so a failed
     // remote leaves the cached list rows exactly as they were.
     for (const entity of snapshot.entities ?? []) {
-        if (entity.table === 'albums') {
-            await db.albums.put(entity.row);
-        } else if (entity.table === 'artists') {
-            await db.artists.put(entity.row);
-        } else {
-            await db.songs.put(entity.row);
-        }
+        await putEntityRow(db, entity);
+    }
+};
+
+// The rows of infinite lists and the queue only change through this event, and
+// the mutation's own onError is long past when the worker rolls back.
+const announceRestoredFavorite = async (
+    db: LibraryCacheDb,
+    { args, op, snapshot }: MutationRow,
+): Promise<void> => {
+    if (op !== 'createFavorite' && op !== 'deleteFavorite') return;
+    const { apiClientProps, query } = args as FavoriteArgs;
+
+    // A later change to the same item is still queued: that one is on screen.
+    const queued = await db.mutationQueue.where('status').equals('pending').toArray();
+    const changedAgain = new Set(
+        queued
+            .filter(
+                (row) =>
+                    (row.op === 'createFavorite' || row.op === 'deleteFavorite') &&
+                    cachedKindFromLibraryItem((row.args as FavoriteArgs).query.type) ===
+                        cachedKindFromLibraryItem(query.type),
+            )
+            .flatMap((row) => favoriteIds(row.args as FavoriteArgs)),
+    );
+
+    // Some of the items may have had the requested value before the change.
+    const items = (snapshot as FavoriteSnapshot).rows.map((entry) =>
+        entry.kind === 'restore'
+            ? { favorite: entry.row.IsFavorite, id: entry.row.ItemId }
+            : { favorite: op === 'deleteFavorite', id: entry.key[0] },
+    );
+    for (const favorite of [true, false]) {
+        const ids = items
+            .filter((item) => item.favorite === favorite && !changedAgain.has(item.id))
+            .map((item) => item.id);
+        if (ids.length === 0) continue;
+        eventEmitter.emit('USER_FAVORITE', {
+            favorite,
+            id: ids,
+            itemType: query.type,
+            serverId: apiClientProps.serverId,
+        });
     }
 };
 
@@ -332,7 +399,8 @@ const invalidateFavoriteScopes = (args: FavoriteArgs): void => {
             // react-query invalidate alone re-enters the grid resolver, which
             // would otherwise serve the previously-computed (stale-order) list
             // since a user-data toggle doesn't advance the row change-stamp.
-            markRowCacheDirty('albums');
+            // The rows themselves are current: putEntityRow patched them.
+            markSortedDirty('albums');
             break;
         }
         case LibraryItem.ALBUM_ARTIST:
@@ -345,8 +413,8 @@ const invalidateFavoriteScopes = (args: FavoriteArgs): void => {
                 exact: false,
                 queryKey: queryKeys.artists.root(serverId),
             });
-            markRowCacheDirty('artists');
-            markRowCacheDirty('albumArtists');
+            markSortedDirty('artists');
+            markSortedDirty('albumArtists');
             break;
         }
         case LibraryItem.PLAYLIST: {
@@ -367,7 +435,7 @@ const invalidateFavoriteScopes = (args: FavoriteArgs): void => {
                 exact: false,
                 queryKey: queryKeys.albumArtists.favoriteSongs(serverId),
             });
-            markRowCacheDirty('songs');
+            markSortedDirty('songs');
             break;
         }
         default:
@@ -583,7 +651,10 @@ const refetchFavoriteEntity = async (
                     });
                     const cached = await db.albums.get(id);
                     if (cached) {
-                        await db.albums.put({ ...cached, __cachedAt: now, Payload: album });
+                        await putEntityRow(db, {
+                            row: { ...cached, __cachedAt: now, Payload: album },
+                            table: 'albums',
+                        });
                     }
                 }
             } else if (kind === 'AlbumArtist') {
@@ -603,7 +674,10 @@ const refetchFavoriteEntity = async (
                     });
                     const cached = await db.artists.get(id);
                     if (cached) {
-                        await db.artists.put({ ...cached, __cachedAt: now, Payload: artist });
+                        await putEntityRow(db, {
+                            row: { ...cached, __cachedAt: now, Payload: artist },
+                            table: 'artists',
+                        });
                     }
                 }
             } else if (kind === 'Song') {
@@ -623,11 +697,14 @@ const refetchFavoriteEntity = async (
                     });
                     const cached = await db.songs.get(id);
                     if (cached) {
-                        await db.songs.put({
-                            ...cached,
-                            __cachedAt: now,
-                            OwnCoverId: songOwnCoverId(song),
-                            Payload: song,
+                        await putEntityRow(db, {
+                            row: {
+                                ...cached,
+                                __cachedAt: now,
+                                OwnCoverId: songOwnCoverId(song),
+                                Payload: song,
+                            },
+                            table: 'songs',
                         });
                     }
                 }
@@ -637,13 +714,7 @@ const refetchFavoriteEntity = async (
                     query: { id },
                 });
                 if (playlist) {
-                    await db.playlists.put({
-                        __cachedAt: now,
-                        DateLastSaved: '',
-                        Id: id,
-                        Payload: playlist,
-                        SortName: playlist.name,
-                    });
+                    await db.playlists.put(toCachedPlaylistRow(playlist));
                 }
             }
         } catch (refetchErr) {
@@ -685,6 +756,17 @@ const handleConflict = async (db: LibraryCacheDb, op: MutationOp, args: unknown)
 // Public API
 // ---------------------------------------------------------------------------
 
+/**
+ * React Query network mode for mutations that go through enqueueMutation. The
+ * queue (Jellyfin only) must receive the change while offline, or it lives in
+ * memory and dies with the app. Other servers are called directly, so their
+ * mutations keep waiting for the connection.
+ */
+export const useQueuedMutationNetworkMode = (): 'always' | 'online' =>
+    useAuthStore((state) => state.currentServer?.type === ServerType.JELLYFIN)
+        ? 'always'
+        : 'online';
+
 export const enqueueMutation = async (op: MutationOp, args: unknown): Promise<void> => {
     const db = getActiveCacheDb();
     if (!db) {
@@ -706,7 +788,10 @@ export const enqueueMutation = async (op: MutationOp, args: unknown): Promise<vo
     }
 
     const userId = useAuthStore.getState().currentServer?.userId ?? '';
-    const snapshot = await handlers[op].apply(db, args);
+    // The queue can hold songs of another server. Their change is delivered from
+    // here too, but this database has no rows for them.
+    const isOwn = getActiveCacheDbFor((args as FavoriteArgs).apiClientProps.serverId) === db;
+    const snapshot = isOwn ? await handlers[op].apply(db, args) : { rows: [] };
 
     const row: MutationRow = {
         args,
@@ -774,6 +859,13 @@ export const startWorker = async (): Promise<void> => {
                 break;
             }
 
+            // Wait for the reconnect listener below. Keep the check and the break
+            // synchronous, so a reconnect can't fall between them.
+            if (!getIsOnline()) {
+                console.info('[mutations] worker parked - offline');
+                break;
+            }
+
             // FIFO over pending rows.
             const next = await db.mutationQueue
                 .where('status')
@@ -794,6 +886,10 @@ export const startWorker = async (): Promise<void> => {
                 await db.mutationQueue.delete(next.id);
                 console.info('[mutations] success', { id: next.id, op: next.op });
             } catch (err) {
+                // A timeout marks the server unreachable. If it does answer, this
+                // request is the problem, so its attempts must count.
+                if (isRetryable(err) && !getIsOnline()) await probeReachability();
+
                 if (isConflict(err)) {
                     console.warn('[mutations] conflict — refetching and dropping queue row', {
                         error: String(err),
@@ -802,9 +898,31 @@ export const startWorker = async (): Promise<void> => {
                     });
                     await db.mutationQueue.delete(next.id);
                     await handleConflict(db, next.op, next.args);
+                } else if (httpStatusOf(err) === 401) {
+                    // The session expired. Keep the change for the next sign-in.
+                    console.warn('[mutations] not signed in - keeping queued changes', {
+                        id: next.id,
+                        op: next.op,
+                    });
+                    await db.mutationQueue.update(next.id, {
+                        lastError: String(err),
+                        status: 'pending',
+                    });
+                    break;
+                } else if (isRetryable(err) && !getIsOnline()) {
+                    // No attempt used up: the loop parks until the reconnect.
+                    await db.mutationQueue.update(next.id, {
+                        lastError: String(err),
+                        status: 'pending',
+                    });
                 } else if (isRetryable(err)) {
                     const attempts = next.attempts + 1;
-                    if (attempts >= MAX_ATTEMPTS) {
+                    const isPlay = next.op === 'incrementPlayCount';
+                    const maxAttempts =
+                        isPlay && httpStatusOf(err) === undefined
+                            ? MAX_UNANSWERED_PLAY_ATTEMPTS
+                            : MAX_ATTEMPTS;
+                    if (attempts >= maxAttempts) {
                         // Exhausted retries against a (likely) dead server. Treat
                         // this exactly like the hard-failure path below — roll
                         // back the optimistic patch, mark the row `failed` so
@@ -818,6 +936,7 @@ export const startWorker = async (): Promise<void> => {
                         });
                         try {
                             await handlers[next.op].rollback(db, next.snapshot);
+                            await announceRestoredFavorite(db, next);
                         } catch (rbErr) {
                             console.error('[mutations] rollback failed', {
                                 error: String(rbErr),
@@ -839,7 +958,8 @@ export const startWorker = async (): Promise<void> => {
                                 op: next.op,
                             });
                         }
-                        maybeNotifyGaveUp();
+                        // A play is reported in the background, not a change the user made.
+                        if (!isPlay) maybeNotifyGaveUp();
                     } else {
                         console.warn('[mutations] retryable error', {
                             attempts,
@@ -863,6 +983,7 @@ export const startWorker = async (): Promise<void> => {
                     });
                     try {
                         await handlers[next.op].rollback(db, next.snapshot);
+                        await announceRestoredFavorite(db, next);
                     } catch (rbErr) {
                         console.error('[mutations] rollback failed', {
                             error: String(rbErr),
@@ -883,9 +1004,11 @@ export const startWorker = async (): Promise<void> => {
                             op: next.op,
                         });
                     }
-                    toast.error({
-                        message: `Couldn't save your change (${next.op}). It has been rolled back.`,
-                    });
+                    if (next.op !== 'incrementPlayCount') {
+                        toast.error({
+                            message: `Couldn't save your change (${next.op}). It has been rolled back.`,
+                        });
+                    }
                 }
             }
 

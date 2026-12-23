@@ -147,6 +147,10 @@ export const startConnectLifecycle = ({
     const peerId = mqttLane ? (d.getPeerIdForJellyfinDeviceId(deviceId) ?? '') : '';
 
     let settled = false;
+    // The first /Sessions snapshot flips the store to 'connected' within one
+    // round trip, whether or not the transfer POST got through. Success has to
+    // wait for the POST too, otherwise its retries and fallbacks never run.
+    let transferPending = transfer !== null;
     let unsubscribe: (() => void) | null = null;
     let timeoutHandle: null | ReturnType<typeof setTimeout> = null;
     let retryHandle: null | ReturnType<typeof setTimeout> = null;
@@ -185,6 +189,13 @@ export const startConnectLifecycle = ({
             title: t('common.success', { defaultValue: 'Success' }),
             withCloseButton: true,
         });
+    };
+
+    const finishIfReady = () => {
+        const { status, targetDeviceId } = useRemoteTargetStore.getState();
+        if (!transferPending && targetDeviceId === deviceId && status === 'connected') {
+            finishSuccess();
+        }
     };
 
     const finishFailure = () => {
@@ -258,7 +269,7 @@ export const startConnectLifecycle = ({
         // connect genuinely failed.
         if (mqttLane) {
             console.info('[remote-target] jellyfin transfer failed; connected via MQTT lane');
-            finishViaMqtt(false);
+            finishViaMqtt(transferPending);
             return;
         }
         finishFailure();
@@ -293,8 +304,12 @@ export const startConnectLifecycle = ({
                     startIndex: transfer.startIndex,
                     startPositionTicks: transfer.startPositionTicks,
                 })
-                // Jellyfin POST landed — wait for the /Sessions mirror to flip
-                // 'connected' (Stage C), unchanged from before.
+                // Jellyfin POST landed: done as soon as the /Sessions mirror has
+                // flipped the store to 'connected' (Stage C).
+                .then(() => {
+                    transferPending = false;
+                    finishIfReady();
+                })
                 .catch((err) => {
                     if (settled) return;
                     if (attemptsLeft > 0) {
@@ -350,15 +365,13 @@ export const startConnectLifecycle = ({
             return;
         }
         if (prev.status !== 'connected' && state.status === 'connected') {
-            finishSuccess();
+            finishIfReady();
         }
     });
 
     // Edge case: the store may already be 'connected' if a push frame landed
     // between setTarget and our subscription. Snapshot once to catch that.
-    if (store.getState().status === 'connected') {
-        finishSuccess();
-    }
+    finishIfReady();
 
     return cleanup;
 };

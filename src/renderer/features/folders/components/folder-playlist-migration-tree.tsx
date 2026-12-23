@@ -57,7 +57,7 @@ export const FolderPlaylistMigrationTree = (props: FolderPlaylistMigrationTreePr
             <Group gap="xs" style={{ paddingLeft: `${depth * 20}px` }} wrap="nowrap">
                 {showChevron ? (
                     <button
-                        aria-label={isExpanded ? 'Collapse' : 'Expand'}
+                        aria-label={t(isExpanded ? 'common.collapse' : 'common.expand')}
                         onClick={() => onToggleExpand(node.id)}
                         style={{
                             background: 'none',

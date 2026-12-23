@@ -87,6 +87,27 @@ describe('mergeOverridingColumns', () => {
         expect(result.columns).toEqual(['user-x']);
     });
 
+    it('keeps lists and records the user shortened', () => {
+        const current = {
+            lyrics: { sources: ['NetEase', 'lrclib.net'] },
+            presets: [1, 2, 3],
+            sidebarItems: ['a', 'new'],
+            tagConfigs: { genre: {}, mood: {} },
+        };
+        const persisted = {
+            lyrics: { sources: [] },
+            presets: [1, 3],
+            sidebarItems: ['a'],
+            tagConfigs: { mood: {} },
+        };
+
+        expect(mergeOverridingColumns(persisted, current)).toEqual({
+            ...persisted,
+            // Other lists still get entries that were added to the defaults
+            sidebarItems: ['a', 'new'],
+        });
+    });
+
     it('deep-merges non-columns keys', () => {
         const current = { nested: { keep: 1 }, theme: 'dark' };
         const persisted = { nested: { add: 2 } };

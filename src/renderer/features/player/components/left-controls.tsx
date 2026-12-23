@@ -21,6 +21,7 @@ import {
     useRadioPlayer,
 } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { useTruncationDetection } from '/@/renderer/features/shared/components/truncated-text';
+import { useIsTabletShell } from '/@/renderer/hooks/use-breakpoint';
 import { useHotkeys } from '/@/renderer/hooks/use-hotkeys';
 import { prefetchAlbumDetail, preloadRoute } from '/@/renderer/router/route-preloaders';
 import { AppRoute } from '/@/renderer/router/routes';
@@ -60,13 +61,16 @@ export const LeftControls = () => {
     const isFullScreenVisualizerExpanded = useFullScreenPlayerVisualizerExpanded();
     const setFullScreenPlayerStore = useSetFullScreenPlayerStore();
 
-    const { collapsed: sidebarCollapsed, image: sidebarImageShown } = useAppStore(
+    const { collapsed: storedCollapsed, image: sidebarImageShown } = useAppStore(
         (state) => ({
             collapsed: state.sidebar.collapsed,
             image: state.sidebar.image,
         }),
         shallow,
     );
+    // The tablet rail never shows the sidebar image, so the cover stays here.
+    const isTabletShell = useIsTabletShell();
+    const sidebarCollapsed = isTabletShell || storedCollapsed;
 
     const currentSong = useActiveNowPlayingItem();
     const isRadioActive = useIsRadioActive();
@@ -282,6 +286,7 @@ export const LeftControls = () => {
                                     {isSongDefined && (
                                         <ActionIcon
                                             aria-label={t('common.more')}
+                                            className={styles.moreButton}
                                             icon="ellipsisVertical"
                                             onClick={(e) => {
                                                 e.preventDefault();
@@ -383,10 +388,16 @@ const PlayerbarTitle = ({ currentSong, onContextMenu, title }: PlayerbarTitlePro
         </Text>
     );
 
-    if (!isTruncated) return titleNode;
-
+    // Always wrapped: adding the Tooltip only when truncated would remount the
+    // measured element and lose the truncation state.
     return (
-        <Tooltip label={fullLabel} openDelay={500} position="top" withinPortal>
+        <Tooltip
+            disabled={!isTruncated}
+            label={fullLabel}
+            openDelay={500}
+            position="top"
+            withinPortal
+        >
             {titleNode}
         </Tooltip>
     );
@@ -431,10 +442,14 @@ const PlayerbarArtistLine = ({
         </div>
     );
 
-    if (!isTruncated || !artistName) return node;
-
     return (
-        <Tooltip label={artistName} openDelay={500} position="top" withinPortal>
+        <Tooltip
+            disabled={!isTruncated || !artistName}
+            label={artistName}
+            openDelay={500}
+            position="top"
+            withinPortal
+        >
             {node}
         </Tooltip>
     );
@@ -487,10 +502,14 @@ const PlayerbarAlbumLine = ({
         </div>
     );
 
-    if (!isTruncated || !albumDisplayName || albumDisplayName === '—') return node;
-
     return (
-        <Tooltip label={albumDisplayName} openDelay={500} position="top" withinPortal>
+        <Tooltip
+            disabled={!isTruncated || !albumDisplayName || albumDisplayName === '\u2014'}
+            label={albumDisplayName}
+            openDelay={500}
+            position="top"
+            withinPortal
+        >
             {node}
         </Tooltip>
     );

@@ -13,7 +13,7 @@
      * grid — we apply the insets directly here.
      *
      * Capacitor Android reports env(safe-area-inset-*) as 0 inside its
-     * WebView, so fall back to --android-safe-* (set by useAndroidBodyFlag
+     * WebView, so fall back to --android-safe-* (set by global.css
      * to 28px on Android). On iOS / web env() is authoritative and the
      * Android fallback resolves to 0.
      */

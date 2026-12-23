@@ -3,8 +3,6 @@ import type { LibraryItem } from '/@/shared/types/domain-types';
 
 import merge from 'lodash/merge';
 import omit from 'lodash/omit';
-import semverGt from 'semver/functions/gt';
-import semverValid from 'semver/functions/valid';
 import { devtools, persist } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import { shallow } from 'zustand/shallow';
@@ -12,6 +10,7 @@ import { createWithEqualityFn } from 'zustand/traditional';
 
 import packageJson from '../../../package.json';
 
+import { isNewerVersion } from '/@/renderer/utils/is-newer-version';
 import { AlbumListSort, SongListSort, SortOrder } from '/@/shared/types/domain-types';
 import { Platform } from '/@/shared/types/types';
 
@@ -353,11 +352,7 @@ export const useSetGlobalExpanded = () => useAppStore((state) => state.actions.s
 export const useLatestVersion = () => {
     const latestVersion = useAppStore((state) => state.latestVersion);
     const currentVersion = packageJson.version;
-    const isUpdateAvailable =
-        !!latestVersion &&
-        !!semverValid(latestVersion) &&
-        !!semverValid(currentVersion) &&
-        semverGt(latestVersion, currentVersion);
+    const isUpdateAvailable = !!latestVersion && isNewerVersion(latestVersion, currentVersion);
 
     return { currentVersion, isUpdateAvailable, latestVersion };
 };

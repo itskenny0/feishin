@@ -78,9 +78,9 @@ export const ShareItemContextModal = ({
             expires: defaultDate,
         },
         validate: {
-            // An empty value is intentional: it means "never expires" (the
-            // picker is clearable and its description advertises this). Only
-            // reject a value that is present *and* not in the future.
+            // An empty value is intentional: it means "use the server default"
+            // (the picker is clearable and its description advertises this).
+            // Only reject a value that is present *and* not in the future.
             expires: (value) =>
                 isShareExpiryValid(value) ? null : t('form.shareItem.expireInvalid'),
         },
@@ -261,14 +261,9 @@ export const ShareItemContextModal = ({
                 delivered ? 'form.shareItem.success' : 'form.shareItem.successMustClick',
                 {},
             ),
-            onClick: (a) => {
-                if (!(a.target instanceof HTMLElement)) return;
-
-                // Make sure we weren't clicking close (otherwise clicking close /also/ opens the url)
-                if (a.target.nodeName !== 'svg') {
-                    window.open(shareUrl);
-                    toast.hide('share-item-toast');
-                }
+            onClick: () => {
+                window.open(shareUrl);
+                toast.hide('share-item-toast');
             },
         });
 
@@ -290,10 +285,9 @@ export const ShareItemContextModal = ({
                         description={t('form.shareItem.setExpiration', { context: 'description' })}
                         label={t('form.shareItem.setExpiration')}
                         minDate={new Date()}
-                        placeholder={
-                            defaultDate ??
-                            t('form.shareItem.setExpiration', { context: 'serverDefault' })
-                        }
+                        placeholder={t('form.shareItem.setExpiration', {
+                            context: 'serverDefault',
+                        })}
                         popoverProps={{ withinPortal: true }}
                         valueFormat="MM/DD/YYYY HH:mm"
                         {...form.getInputProps('expires')}

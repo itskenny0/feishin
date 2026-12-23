@@ -17,12 +17,18 @@
 //     shuffle) reorders the SHUFFLED order — you reorder what you see.
 //   - after every mutation the current song stays current.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { usePlayerStoreBase } from '/@/renderer/store/player.store';
+import { eventEmitter } from '/@/renderer/events/event-emitter';
+import {
+    incrementQueuePlayCount,
+    isUpNextQueueBoundaryDrop,
+    updateQueueFavorites,
+    usePlayerStoreBase,
+} from '/@/renderer/store/player.store';
 import { useSettingsStore } from '/@/renderer/store/settings.store';
 import { QueueSong } from '/@/shared/types/domain-types';
-import { PlayerShuffle } from '/@/shared/types/types';
+import { Play, PlayerShuffle, PlayerStatus } from '/@/shared/types/types';
 
 const song = (id: string) =>
     ({
@@ -206,5 +212,203 @@ describe('reorder without shuffle (regression guard)', () => {
 
         expect(state().queue.default).toEqual(['s4', 's0', 's1', 's2', 's3']);
         expect(state().getCurrentSong()?.id).toBe('s2');
+    });
+});
+
+// The queue table renders the play order (the default settings), so every edit has to land where
+// it shows, and Up Next membership follows that order.
+describe('edits in the playback-order view', () => {
+    const ids = ['s0', 's1', 's2', 's3', 'u1', 'u2', 'u3'];
+
+    // visible order: s2* u1 u2 u3 s0 s3 s1, Up Next: u1 u2 u3
+    beforeEach(() => {
+        setQueueInPlaybackOrder(true);
+        usePlayerStoreBase.setState((s) => ({
+            ...s,
+            player: { ...s.player, index: 0, shuffle: PlayerShuffle.TRACK },
+            queue: {
+                default: [...ids],
+                priority: ['u1', 'u2', 'u3'],
+                shuffled: [2, 4, 5, 6, 0, 3, 1],
+                songs: Object.fromEntries(ids.map((id) => [id, song(id)])),
+            },
+        }));
+    });
+
+    const order = () => playbackOrderIds().join(' ');
+    const upNext = () => state().queue.priority.join(' ');
+
+    it.each([
+        ['u3', 'u1', 'top', 's2 u3 u1 u2 s0 s3 s1', 'u3 u1 u2'],
+        ['u1', 's3', 'bottom', 's2 u2 u3 s0 s3 u1 s1', 'u2 u3'],
+        ['s1', 'u1', 'bottom', 's2 u1 s1 u2 u3 s0 s3', 'u1 s1 u2 u3'],
+    ] as const)('drags %s to the %s row (%s edge)', (moved, target, edge, visible, priority) => {
+        state().moveSelectedTo([song(moved)], target, edge);
+
+        expect(order()).toBe(visible);
+        expect(upNext()).toBe(priority);
+        expect(state().getCurrentSong()?.id).toBe('s2');
+    });
+
+    it('keeps a selection in place when it is dropped on one of its own rows', () => {
+        state().moveSelectedTo([song('s0'), song('s3')], 's3', 'bottom');
+        expect(order()).toBe('s2 u1 u2 u3 s0 s3 s1');
+    });
+
+    it('moves songs to the visible top and bottom', () => {
+        state().moveSelectedToTop([song('s3')]);
+        expect(order()).toBe('s3 s2 u1 u2 u3 s0 s1');
+
+        state().moveSelectedToBottom([song('u1')]);
+        expect(order()).toBe('s3 s2 u2 u3 s0 s1 u1');
+        expect(upNext()).toBe('u2 u3');
+        expect(state().getCurrentSong()?.id).toBe('s2');
+    });
+
+    it('inserts dropped songs at the target row without reshuffling the rest', () => {
+        state().addToQueueByUniqueId([song('n'), song('m')], 's3', 'top');
+
+        const { queue } = state();
+        const names = queue.shuffled.map((i) => queue.songs[queue.default[i]].id);
+        expect(names.join(' ')).toBe('s2 u1 u2 u3 s0 n m s3 s1');
+        expect(upNext()).toBe('u1 u2 u3');
+        expect(state().getCurrentSong()?.id).toBe('s2');
+    });
+
+    it('moves to the bottom of the default order for a peer command', () => {
+        state().moveSelectedToBottom([song('s0')], 'default');
+
+        expect(state().queue.default.at(-1)).toBe('s0');
+        expect(order()).toBe('s2 u1 u2 u3 s0 s3 s1');
+    });
+
+    it('finds the Up Next boundary in the order of the given space', () => {
+        expect(isUpNextQueueBoundaryDrop('s2', 'bottom')).toBe(true);
+        // Below Up Next on screen, but above it in the default order
+        expect(isUpNextQueueBoundaryDrop('s3', 'bottom')).toBe(false);
+        expect(isUpNextQueueBoundaryDrop('s3', 'bottom', 'default')).toBe(true);
+    });
+});
+
+describe('removing the current song', () => {
+    const setStatus = (status: PlayerStatus) =>
+        usePlayerStoreBase.setState((s) => ({ ...s, player: { ...s.player, status } }));
+    const onPlay = vi.fn();
+
+    beforeEach(() => {
+        onPlay.mockClear();
+        eventEmitter.on('PLAYER_PLAY', onPlay);
+    });
+    afterEach(() => {
+        eventEmitter.off('PLAYER_PLAY', onPlay);
+    });
+
+    it('continues with the next song', () => {
+        seedDefaultQueue(2);
+        setStatus(PlayerStatus.PLAYING);
+
+        state().clearSelected([song('s0'), song('s2')]);
+
+        expect(state().getCurrentSong()?.id).toBe('s3');
+        expect(onPlay).toHaveBeenCalledWith({ id: 's3', index: 1 });
+    });
+
+    it('continues with the next song of the play order under shuffle', () => {
+        seedShuffledQueue();
+
+        state().clearSelected([song('s0')]);
+
+        expect(state().getCurrentSong()?.id).toBe('s4');
+    });
+
+    it('goes to the new last song when it was the last one', () => {
+        seedDefaultQueue(4);
+        state().clearSelected([song('s4')]);
+        expect(state().getCurrentSong()?.id).toBe('s3');
+    });
+
+    it('does not start playing when paused, and play then loads the new song', () => {
+        seedDefaultQueue(2);
+        setStatus(PlayerStatus.PAUSED);
+
+        state().clearSelected([song('s2')]);
+        expect(onPlay).not.toHaveBeenCalled();
+
+        state().mediaTogglePlayPause();
+        expect(onPlay).toHaveBeenCalledWith({ id: 's3', index: 2 });
+    });
+
+    it('leaves no current song when the queue becomes empty', () => {
+        seedDefaultQueue(1);
+        state().clearSelected(SONG_IDS.map(song));
+        expect(state().player.index).toBe(-1);
+    });
+});
+
+describe('queue without a current song', () => {
+    beforeEach(() => {
+        state().clearQueue();
+        usePlayerStoreBase.setState((s) => ({
+            ...s,
+            player: { ...s.player, status: PlayerStatus.PAUSED },
+        }));
+    });
+
+    it.each([Play.LAST, Play.NEXT])('makes the first added song current (%s)', (type) => {
+        state().addToQueueByType([song('a'), song('b')], type);
+
+        expect(state().getCurrentSong()?.id).toBe('a');
+        expect(state().player.status).not.toBe(PlayerStatus.PLAYING);
+    });
+
+    it.each<[string, () => unknown]>([
+        ['next', () => state().mediaNext(false)],
+        ['previous', () => state().mediaPrevious(false)],
+        ['previous album', () => state().mediaPrevious(true)],
+        // The queue was cleared while its song was ending
+        ['song end', () => state().mediaAutoNext()],
+    ])('has no position after %s, so songs added later still play', (_name, skip) => {
+        usePlayerStoreBase.setState((s) => ({
+            ...s,
+            player: { ...s.player, shuffle: PlayerShuffle.TRACK },
+        }));
+        skip();
+        skip();
+
+        expect(state().player.index).toBe(-1);
+        expect(state().player.status).not.toBe(PlayerStatus.PLAYING);
+
+        state().addToQueueByType([song('a'), song('b'), song('c')], Play.NEXT);
+        expect(state().getCurrentSong()).toBeDefined();
+        expect(state().player.status).toBe(PlayerStatus.STOPPED);
+        const { default: ids, songs } = state().queue;
+        expect(ids.map((id) => songs[id].id)).toEqual(['a', 'b', 'c']);
+        expect(playbackOrderIds().sort()).toEqual([...ids].sort());
+    });
+});
+
+describe('queue songs', () => {
+    it('drops the songs of a replaced queue but keeps Up Next', () => {
+        seedDefaultQueue(0);
+        state().addToQueueByType([song('up')], Play.NEXT);
+
+        state().addToQueueByType([song('a'), song('b')], Play.NOW);
+
+        const names = Object.values(state().queue.songs).map((s) => s.id);
+        expect(names.sort()).toEqual(['a', 'b', 'up']);
+    });
+
+    it('only replaces the songs that change', () => {
+        seedDefaultQueue(0);
+        const before = state().queue;
+
+        updateQueueFavorites(['s1'], true);
+        incrementQueuePlayCount(['s1']);
+        const after = state().queue;
+        expect(after.songs.s1).toMatchObject({ playCount: 1, userFavorite: true });
+        expect(after.songs.s2).toBe(before.songs.s2);
+
+        updateQueueFavorites(['s1', 'unknown'], true);
+        expect(state().queue).toBe(after);
     });
 });

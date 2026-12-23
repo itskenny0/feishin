@@ -54,7 +54,7 @@ vi.mock('/@/renderer/api', () => ({
 
 vi.mock('/@/renderer/cache/images', () => ({
     MAX_CACHE_SIZE: 1024,
-    persistThumbnailFields: vi.fn(async () => ({})),
+    putThumbnail: vi.fn(async () => undefined),
     resolveThumbnailWithBytes: vi.fn(async () => ({ bytes: 2048, noArtwork: undefined, url: 'x' })),
     rewriteUrlToVariantSize: (url: string) => url,
 }));
@@ -141,5 +141,34 @@ describe('thumbnail sweep: distinct song covers', () => {
         expect((songCall?.[2] as { url: string }).url).toContain(
             '/Items/song-distinct/Images/Primary',
         );
+    });
+});
+
+describe('thumbnail sweep: item without artwork', () => {
+    it('asks once per item, not once per variant', async () => {
+        LIVE_VARIANTS.variants.header.enabled = true;
+        LIVE_VARIANTS.variants.sidebar.enabled = true;
+        resolverMock.mockImplementation(async (id) =>
+            id === 'album-1'
+                ? { bytes: 0, noArtwork: true, url: '' }
+                : { bytes: 2048, noArtwork: undefined, url: 'x' },
+        );
+
+        await runThumbnailsSweep({ signal: new AbortController().signal }, {
+            id: 'srv1',
+            url: 'https://server.example',
+        } as never);
+        LIVE_VARIANTS.variants.header.enabled = false;
+        LIVE_VARIANTS.variants.sidebar.enabled = false;
+        resolverMock.mockResolvedValue({ bytes: 2048, noArtwork: undefined, url: 'x' });
+
+        const requests = resolverMock.mock.calls.filter(([id]) => id === 'album-1');
+        expect(requests).toHaveLength(1);
+        // The resolver marks the requested variant, the sweep the other two.
+        const markers = await db.thumbnails.where('ItemId').equals('album-1').toArray();
+        expect(markers.map((m) => [m.Variant, m.MissCount])).toEqual([
+            ['header', 1],
+            ['sidebar', 1],
+        ]);
     });
 });

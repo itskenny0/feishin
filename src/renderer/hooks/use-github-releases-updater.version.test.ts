@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { isNewerVersion } from '/@/renderer/hooks/use-github-releases-updater';
+import { isNewerVersion } from '/@/renderer/utils/is-newer-version';
 
 const tag = (v: string) => `v${v}-itskenny0-2026.06.09-0026`;
 
@@ -39,6 +39,13 @@ describe('isNewerVersion', () => {
         expect(
             isNewerVersion('v1.13.0-itskenny0-2026.06.09-0026', '1.13.0-itskenny0-2026-06-09-0026'),
         ).toBe(false);
+    });
+
+    it('detects a new build of the same base version from the dotted release tag', () => {
+        const current = '1.17.0-itskenny0-2026-12-18-1905';
+        expect(isNewerVersion('1.17.0-itskenny0-2026.12.19-0312', current)).toBe(true);
+        // Leading zeros in the month made the old semver check reject the tag.
+        expect(isNewerVersion('1.18.0-itskenny0-2027.01.05-1000', current)).toBe(true);
     });
 
     it('returns false for identical versions', () => {

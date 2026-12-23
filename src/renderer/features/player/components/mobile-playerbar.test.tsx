@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { MobilePlayerbar } from '/@/renderer/features/player/components/mobile-playerbar';
+import { PlayerContext } from '/@/renderer/features/player/context/player-context';
+import { useRadioStore } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { useFullScreenPlayerStore } from '/@/renderer/store';
 
 // Probe the ItemImage so we can assert which entity id the mini-player cover
@@ -136,6 +138,61 @@ describe('MobilePlayerbar cover cache key', () => {
         renderBar();
 
         expect(screen.getByTestId('mini-cover').getAttribute('data-id')).toBe('song-1');
+    });
+});
+
+describe('MobilePlayerbar radio with an empty queue', () => {
+    afterEach(() => useRadioStore.getState().actions.clear());
+
+    it('shows the station and a working pause button', () => {
+        useRadioStore.getState().actions.play('https://radio.test/stream', 'Test FM', null);
+        renderBar();
+
+        expect(screen.queryByText('Test FM')).not.toBeNull();
+        const button = document.querySelector('.media-player [class*="main"]') as HTMLButtonElement;
+        expect(button.disabled).toBe(false);
+
+        fireEvent.click(button);
+        expect(useRadioStore.getState().isPlaying).toBe(false);
+        fireEvent.click(button);
+        expect(useRadioStore.getState().isPlaying).toBe(true);
+    });
+
+    it('gives way to a Connect target picked while the stream stays loaded', async () => {
+        // Imported late: as the first import it breaks the store's import cycle.
+        const { MobileFullscreenPlayerControls } =
+            await import('/@/renderer/features/player/components/mobile-fullscreen-player-controls');
+        useRadioStore.getState().actions.play('https://radio.test/stream', 'Test FM', null);
+        setRemoteMirroredSong({ albumId: 'album-1' });
+        const player = { mediaNext: vi.fn(), mediaTogglePlayPause: vi.fn() };
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <MantineProvider>
+                    <MemoryRouter>
+                        <PlayerContext.Provider value={player as never}>
+                            <MobilePlayerbar />
+                            <div data-testid="fullscreen">
+                                <MobileFullscreenPlayerControls
+                                    currentSong={{ id: 'song-1' } as never}
+                                />
+                            </div>
+                        </PlayerContext.Provider>
+                    </MemoryRouter>
+                </MantineProvider>
+            </QueryClientProvider>,
+        );
+
+        expect(screen.queryByText('Test FM')).toBeNull();
+        expect(screen.queryByText('Song')).not.toBeNull();
+
+        fireEvent.click(document.querySelector('.media-player [class*="main"]') as Element);
+        const [, , play, next] = screen.getByTestId('fullscreen').querySelectorAll('button');
+        fireEvent.click(play);
+        fireEvent.click(next);
+
+        expect(player.mediaTogglePlayPause).toHaveBeenCalledTimes(2);
+        expect(player.mediaNext).toHaveBeenCalledOnce();
+        expect(useRadioStore.getState().isPlaying).toBe(true);
     });
 });
 

@@ -155,6 +155,7 @@ export const JukeboxPlayerEngine = (props: JukeboxPlayerEngineProps) => {
     const lastNextTrackIdRef = useRef<null | string>(null);
     const lastServerIndexRef = useRef<number>(-1);
     const isChangingTrackRef = useRef<boolean>(false);
+    const isPollInFlightRef = useRef<boolean>(false);
     const serverPlayingRef = useRef<boolean>(false);
     const queueRefs: JukeboxQueueRefs = {
         lastCurrentTrackIdRef,
@@ -163,8 +164,16 @@ export const JukeboxPlayerEngine = (props: JukeboxPlayerEngineProps) => {
     };
     const [gainValue, setGainValue] = useState(volume / 100);
     const [isSyncedFromServer, setIsSyncedFromServer] = useState(false);
+    // Bumped when a track change has finished, so the sync effects pick up a
+    // skip or pause that arrived while they were locked out.
+    const [trackSetupCount, setTrackSetupCount] = useState(0);
 
     const jukeboxControlMutation = useJukeboxControl();
+
+    const finishTrackChange = () => {
+        isChangingTrackRef.current = false;
+        setTrackSetupCount((count) => count + 1);
+    };
 
     const callApi: JukeboxCallApi = async (action, queryParams = {}) => {
         if (!serverId) return null;
@@ -279,21 +288,23 @@ export const JukeboxPlayerEngine = (props: JukeboxPlayerEngineProps) => {
                         nextTrackId,
                         playerStatus === PlayerStatus.PLAYING,
                     );
-                    serverPlayingRef.current = playerStatus === PlayerStatus.PLAYING;
+                    // Paused: a queue replacement does not stop a playing server, so
+                    // leave the flag for the play/pause effect to reconcile.
+                    if (playerStatus === PlayerStatus.PLAYING) {
+                        serverPlayingRef.current = true;
+                    }
                     lastPositionRef.current = -1;
                 } else if (nextChanged) {
                     await setJukeboxQueueNext(callApi, queueRefs, nextTrackId);
                 }
             } finally {
-                setTimeout(() => {
-                    isChangingTrackRef.current = false;
-                }, TRACK_SETUP_DELAY_MS);
+                setTimeout(finishTrackChange, TRACK_SETUP_DELAY_MS);
             }
         };
 
         syncQueue();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentTrackId, isSyncedFromServer, nextTrackId, playerStatus]);
+    }, [currentTrackId, isSyncedFromServer, nextTrackId, playerStatus, trackSetupCount]);
 
     // 2. Play/Pause Matcher
     useEffect(() => {
@@ -314,7 +325,7 @@ export const JukeboxPlayerEngine = (props: JukeboxPlayerEngineProps) => {
 
         serverPlayingRef.current = shouldPlay;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [playerStatus, isSyncedFromServer]);
+    }, [playerStatus, isSyncedFromServer, trackSetupCount]);
 
     // 3. Audio Level Matcher
     useEffect(() => {
@@ -333,9 +344,13 @@ export const JukeboxPlayerEngine = (props: JukeboxPlayerEngineProps) => {
         if (!isSyncedFromServer || playerStatus !== PlayerStatus.PLAYING) return;
 
         pollRef.current = setInterval(async () => {
-            if (isChangingTrackRef.current) return;
+            if (isChangingTrackRef.current || isPollInFlightRef.current) return;
 
+            isPollInFlightRef.current = true;
             const res = await callApi('get');
+            isPollInFlightRef.current = false;
+            // A track change that started meanwhile makes this answer stale.
+            if (isChangingTrackRef.current) return;
             if (!res?.jukeboxPlaylist) return;
 
             const playlist = res.jukeboxPlaylist;
@@ -361,7 +376,7 @@ export const JukeboxPlayerEngine = (props: JukeboxPlayerEngineProps) => {
                         onTick(position);
                     }
                 } finally {
-                    isChangingTrackRef.current = false;
+                    finishTrackChange();
                 }
 
                 lastServerIndexRef.current = currentIndex;

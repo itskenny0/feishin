@@ -59,3 +59,6 @@ export interface JellyfinPlaystateMessage {
     MessageId?: string;
     MessageType: 'Playstate';
 }
+
+/** Tracks of the play queue, from the current one on, that playback reports carry. */
+export const QUEUE_REPORT_WINDOW = 20;

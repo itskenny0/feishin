@@ -70,6 +70,13 @@ interface TargetProps {
     children: ReactNode;
 }
 
+// An open dialog or drawer cancels wheel and touch scrolling outside itself from
+// a document listener, and the menu is portalled outside it.
+const KEEP_SCROLL_PROPS = {
+    onTouchMove: (event: React.TouchEvent) => event.stopPropagation(),
+    onWheel: (event: React.WheelEvent) => event.stopPropagation(),
+};
+
 export function ContextMenu(props: ContextMenuProps) {
     const { children, onOpenChange } = props;
 
@@ -77,7 +84,11 @@ export function ContextMenu(props: ContextMenuProps) {
     const context = useMemo(() => ({ open, setOpen }), [open]);
 
     return (
+        // Not modal: modal mode sets pointer-events, aria-hidden and a scroll
+        // lock on the whole page, which restyles all of it on open and close.
+        // Content renders its own backdrop instead.
         <RadixContextMenu.Root
+            modal={false}
             onOpenChange={(next) => {
                 setOpen(next);
                 onOpenChange?.(next);
@@ -93,37 +104,64 @@ function Content(props: ContentProps) {
     const { open } = useContext(ContextMenuContext) as ContextMenuContext;
 
     return (
-        <AnimatePresence>
+        <>
             {open && (
                 <RadixContextMenu.Portal forceMount>
-                    <RadixContextMenu.Content
-                        asChild
-                        // Same collision-padding rule as SubContent — keeps
-                        // the menu's edges inside the viewport on phones
-                        // where the right-click point is close to the edge.
-                        avoidCollisions
-                        className={styles.content}
-                        collisionPadding={12}
-                    >
-                        <motion.div
-                            animate="show"
-                            className={styles.content}
-                            exit="hidden"
-                            initial="hidden"
-                        >
-                            {stickyContent}
-                            <ScrollArea className={styles.maxHeight}>{children}</ScrollArea>
-                            {bottomStickyContent}
-                        </motion.div>
-                    </RadixContextMenu.Content>
+                    {/* Outside AnimatePresence, so it stops blocking the page as
+                        soon as the menu starts closing. */}
+                    <div
+                        aria-hidden
+                        className={styles.backdrop}
+                        onContextMenu={forwardContextMenu}
+                    />
                 </RadixContextMenu.Portal>
             )}
-        </AnimatePresence>
+            <AnimatePresence>
+                {open && (
+                    <RadixContextMenu.Portal forceMount>
+                        <RadixContextMenu.Content
+                            asChild
+                            // Same collision-padding rule as SubContent - keeps
+                            // the menu's edges inside the viewport on phones
+                            // where the right-click point is close to the edge.
+                            avoidCollisions
+                            className={styles.content}
+                            collisionPadding={12}
+                            // A stray focus move must not close the menu.
+                            onFocusOutside={(e) => e.preventDefault()}
+                            {...KEEP_SCROLL_PROPS}
+                        >
+                            <motion.div
+                                animate="show"
+                                className={styles.content}
+                                exit="hidden"
+                                initial="hidden"
+                            >
+                                {stickyContent}
+                                <ScrollArea className={styles.maxHeight}>{children}</ScrollArea>
+                                {bottomStickyContent}
+                            </motion.div>
+                        </RadixContextMenu.Content>
+                    </RadixContextMenu.Portal>
+                )}
+            </AnimatePresence>
+        </>
     );
 }
 
 function Divider(props: DividerProps) {
     return <RadixContextMenu.Separator {...props} className={styles.divider} />;
+}
+
+// A right-click beside an open menu still targets the backdrop. Hand it to what
+// is underneath, so that item's own menu opens.
+function forwardContextMenu(event: React.MouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.style.pointerEvents = 'none';
+    document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.dispatchEvent(new MouseEvent('contextmenu', event.nativeEvent));
 }
 
 function Item(props: ItemProps) {
@@ -351,6 +389,7 @@ function SubmenuContent(props: SubmenuContentProps) {
                 onMouseLeave={handleMouseLeave}
                 ref={subContentRef}
                 sideOffset={4}
+                {...KEEP_SCROLL_PROPS}
             >
                 <motion.div
                     animate="show"

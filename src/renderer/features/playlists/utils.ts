@@ -103,6 +103,28 @@ export function playlistSongsToAlbums(songs: Song[]): PlaylistAlbumRow[] {
 // once, so `id` alone does not identify the row; the backend's entry id does.
 export const playlistEntryId = (item: PlaylistEntry): string => item.playlistItemId || item.id;
 
+// Brings an edit-mode list up to date with the server without losing unsaved
+// reordering: rows keep their local order, removed songs drop out, new ones are
+// appended. Server entries are used so positional entry ids stay correct.
+export function reconcilePlaylistItems<T extends { id: string }>(
+    localItems: T[],
+    serverItems: T[],
+): T[] {
+    const unused = new Map<string, T[]>();
+    for (const item of serverItems) {
+        const entries = unused.get(item.id);
+        if (entries) entries.push(item);
+        else unused.set(item.id, [item]);
+    }
+
+    const kept = localItems
+        .map((item) => unused.get(item.id)?.shift())
+        .filter((item): item is T => item !== undefined);
+    const keptSet = new Set(kept);
+
+    return [...kept, ...serverItems.filter((item) => !keptSet.has(item))];
+}
+
 // Pure reorder helper shared by the playlist edit-mode tracklist. Given the
 // current ordered list of items (matched by `playlistEntryId`), a set of source
 // entry ids being moved, the drop target entry id and the drop edge, returns

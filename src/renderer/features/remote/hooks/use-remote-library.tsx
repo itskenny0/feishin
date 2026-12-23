@@ -7,8 +7,10 @@ import { getItemImageUrl } from '/@/renderer/components/item-image/item-image';
 import { albumQueries } from '/@/renderer/features/albums/api/album-api';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { playlistsQueries } from '/@/renderer/features/playlists/api/playlists-api';
+import { refreshPlaylistAfterEdit } from '/@/renderer/features/playlists/mutations/refresh-playlists';
 import { radioQueries } from '/@/renderer/features/radio/api/radio-api';
 import { useRadioStore } from '/@/renderer/features/radio/hooks/use-radio-player';
+import { getRemoteSongImageUrl } from '/@/renderer/features/remote/utils/remote-song-image-url';
 import { songsQueries } from '/@/renderer/features/songs/api/songs-api';
 import { queryClient } from '/@/renderer/lib/react-query';
 import { useArtistRadioCount } from '/@/renderer/store';
@@ -79,15 +81,7 @@ const toRemoteTrackItem = (song: Song): RemoteTrackItem => ({
     artistName: song.artistName,
     duration: song.duration,
     id: song.id,
-    imageUrl:
-        getItemImageUrl({
-            id: song.id,
-            imageUrl: song.imageUrl,
-            itemType: LibraryItem.SONG,
-            serverId: song._serverId,
-            type: 'itemCard',
-            useRemoteUrl: true,
-        }) ?? null,
+    imageUrl: getRemoteSongImageUrl(song),
     name: song.name,
 });
 
@@ -139,14 +133,8 @@ const toRemotePlaylistItem = (playlist: Playlist): RemotePlaylistItem => ({
  */
 export const useRemoteLibrary = () => {
     const isRemoteEnabled = useRemoteSettings().enabled;
-    const {
-        addToQueueByData,
-        addToQueueByFetch,
-        clearQueue,
-        clearSelected,
-        getQueue,
-        moveSelectedTo,
-    } = usePlayer();
+    const { addToQueueByData, addToQueueByFetch, clearQueue, clearSelected, getQueue } =
+        usePlayer();
     const radioCount = useArtistRadioCount();
 
     useEffect(() => {
@@ -430,16 +418,7 @@ export const useRemoteLibrary = () => {
                     query: { id: playlistId },
                 });
 
-                queryClient.invalidateQueries({
-                    exact: false,
-                    queryKey: queryKeys.playlists.list(server.id),
-                });
-                queryClient.invalidateQueries({
-                    queryKey: queryKeys.playlists.detail(server.id, playlistId),
-                });
-                queryClient.invalidateQueries({
-                    queryKey: queryKeys.playlists.songList(server.id, playlistId),
-                });
+                await refreshPlaylistAfterEdit(queryClient, server.id, playlistId);
                 ackOperation(requestId);
             } catch {
                 ackOperation(requestId, 'Failed to add to playlist');
@@ -463,12 +442,16 @@ export const useRemoteLibrary = () => {
         remote.requestReorderQueue(({ edge, targetUniqueId, uniqueId }) => {
             const movedSong = getQueue().find((item) => item._uniqueId === uniqueId);
             if (!movedSong) return;
-            moveSelectedTo(
-                [movedSong],
-                edge,
-                targetUniqueId,
-                isUpNextQueueBoundaryDrop(targetUniqueId, edge),
-            );
+            // 'default' space: the phone shows the default order (see use-remote-queue-push.tsx)
+            usePlayerStoreBase
+                .getState()
+                .moveSelectedTo(
+                    [movedSong],
+                    targetUniqueId,
+                    edge,
+                    isUpNextQueueBoundaryDrop(targetUniqueId, edge, 'default'),
+                    'default',
+                );
         });
 
         remote.requestPlayRadio(async ({ id }) => {
@@ -520,7 +503,6 @@ export const useRemoteLibrary = () => {
         clearQueue,
         clearSelected,
         getQueue,
-        moveSelectedTo,
         radioCount,
     ]);
 };

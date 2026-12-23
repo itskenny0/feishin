@@ -32,3 +32,20 @@ describe('useSongListFilters year range', () => {
         expect(result.current.query.maxYear).toBeUndefined();
     });
 });
+
+describe('useSongListFilters setCustom', () => {
+    it('keeps the other tag filters and removes a cleared one', async () => {
+        const { result } = renderHook(() => useSongListFilters(), { wrapper });
+        const custom = () => result.current.query._custom;
+
+        await act(async () => result.current.setCustom({ mood: ['calm'] }));
+        await act(async () => result.current.setCustom({ language: ['de'] }));
+        expect(custom()).toEqual({ language: ['de'], mood: ['calm'] });
+
+        await act(async () => result.current.setCustom({ mood: undefined }));
+        expect(custom()).toEqual({ language: ['de'] });
+
+        await act(async () => result.current.setCustom({ language: undefined }));
+        expect(custom()).toBeUndefined();
+    });
+});

@@ -1,4 +1,4 @@
-import axios, { AxiosResponse } from 'axios';
+import type { AxiosResponse } from 'axios';
 
 import {
     InternetProviderLyricResponse,
@@ -7,6 +7,7 @@ import {
     LyricSource,
 } from '.';
 import { store } from '../settings';
+import { lyricsHttp } from './http';
 import { orderSearchResults } from './shared';
 
 import log from '/@/main/logger';
@@ -79,7 +80,7 @@ interface Song {
 export async function getLyricsBySongId(songId: string): Promise<null | string> {
     let result: AxiosResponse<NetEaseLyricResponse>;
     try {
-        result = await axios.get<NetEaseLyricResponse>(LYRICS_URL, {
+        result = await lyricsHttp.get<NetEaseLyricResponse>(LYRICS_URL, {
             params: {
                 id: songId,
                 kv: '-1',
@@ -100,7 +101,7 @@ export async function getLyricsBySongId(songId: string): Promise<null | string> 
     if (skipPlaceholders && !hasUsableLyricContent(originalLrc)) {
         // NetEase returns Chinese placeholders (e.g. "纯音乐，请欣赏") as a single
         // LRC line for songs it has no real lyrics for. Reject responses that are
-        // either single-line or contain any CJK characters.
+        // either single-line or contain any CJK characters outside credit lines.
         return null;
     }
     if (!enableTranslation) {
@@ -122,7 +123,7 @@ export async function getSearchResults(
     }
 
     try {
-        result = await axios.get<NetEaseResponse>(SEARCH_URL, {
+        result = await lyricsHttp.get<NetEaseResponse>(SEARCH_URL, {
             params: {
                 limit: 5,
                 offset: 0,
@@ -241,11 +242,15 @@ function mergeLyrics(original: string | undefined, translated: string | undefine
 
 const CJK_REGEX = /[぀-ヿ一-鿿가-힯]/;
 
-function hasUsableLyricContent(lrc: string): boolean {
+// NetEase puts credits such as "作词 : Adele Adkins" above the lyrics of songs in any language.
+const CREDIT_LINE_REGEX = /^[^:：]*[一-鿿][^:：]*[:：]/;
+
+export function hasUsableLyricContent(lrc: string): boolean {
     let contentLineCount = 0;
     for (const line of lrc.split('\n')) {
         const stripped = line.replace(/\[[^\]]*\]/g, '').trim();
         if (stripped.length === 0) continue;
+        if (CREDIT_LINE_REGEX.test(stripped)) continue;
         if (CJK_REGEX.test(stripped)) return false;
         contentLineCount++;
     }

@@ -182,6 +182,16 @@ describe('filterSongsByPlayerFilters', () => {
         ).toEqual(['Keep']);
     });
 
+    it('keeps every song for an operator it does not support', () => {
+        const songs = [song({ year: 1999 }), song({ year: 2020 })];
+        const isMissing = 'isMissing' as PlayerFilter['operator'];
+        expect(
+            filterSongsByPlayerFilters(songs, [
+                filter({ field: 'year', operator: isMissing, value: 0 }),
+            ]),
+        ).toEqual(songs);
+    });
+
     it('excludes a song that matches ANY of several filters', () => {
         const songs = [song({ name: 'A' }), song({ name: 'B' }), song({ name: 'C' })];
         const result = filterSongsByPlayerFilters(songs, [

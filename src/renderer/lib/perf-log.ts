@@ -64,14 +64,19 @@ export const perfQueryKey = (key: unknown): string => {
     return parts.join('/');
 };
 
-// Navigation timing: the layout marks each route change; route components log
-// their settle time relative to the most recent nav.
+// Navigation timing: ResponsiveLayout marks each route change while rendering;
+// route components log their settle time relative to the most recent nav.
 let lastNavAt = perfNow();
 let lastNavPath = '';
+let lastNavId: string | undefined;
 
-export const perfMarkNav = (path: string): void => {
+// `navigationId` is the one search navigations carry in their location state: a
+// new id opens the page again on the same path.
+export const perfMarkNav = (path: string, navigationId?: string): void => {
+    if (path === lastNavPath && navigationId === lastNavId) return;
     lastNavAt = perfNow();
     lastNavPath = path;
+    lastNavId = navigationId;
     perfLog('nav', { path });
 };
 

@@ -1,16 +1,16 @@
 import type { ComponentProps } from 'react';
 
 import { lazy, Suspense } from 'react';
-import { HashRouter, Navigate, Route, Routes } from 'react-router';
+import { HashRouter, Route, Routes } from 'react-router';
 
 import { FolderPlaylistMigrationModal } from '/@/renderer/features/folders/components/folder-playlist-migration-modal';
 import { ShuffleAllContextModal } from '/@/renderer/features/player/components/shuffle-all-modal';
-import { SettingsContextModal } from '/@/renderer/features/settings/components/settings-modal';
 import { RouterErrorBoundary } from '/@/renderer/features/shared/components/router-error-boundary';
 import { ShortcutsHelpContextModal } from '/@/renderer/features/shortcuts/components/shortcuts-help-modal';
 import { AuthenticationOutlet } from '/@/renderer/layouts/authentication-outlet';
 import { ResponsiveLayout } from '/@/renderer/layouts/responsive-layout';
 import { AppOutlet } from '/@/renderer/router/app-outlet';
+import { homeRoute } from '/@/renderer/router/route-preloaders';
 import { AppRoute } from '/@/renderer/router/routes';
 import { TitlebarOutlet } from '/@/renderer/router/titlebar-outlet';
 import { BaseContextModal, ModalsProvider } from '/@/shared/components/modal/modal';
@@ -50,7 +50,7 @@ const NoNetworkRoute = lazy(
     () => import('/@/renderer/features/action-required/routes/no-network-route'),
 );
 
-const HomeRoute = lazy(() => import('/@/renderer/features/home/routes/home-route'));
+const HomeRoute = homeRoute.Component;
 
 const ArtistListRoute = lazy(() => import('/@/renderer/features/artists/routes/artist-list-route'));
 
@@ -101,6 +101,18 @@ const CommandPaletteRoute = lazy(
 const FavoritesRoute = lazy(() => import('/@/renderer/features/favorites/routes/favorites-route'));
 
 const SettingsRoute = lazy(() => import('/@/renderer/features/settings/routes/settings-route'));
+
+const LazySettingsContextModal = lazy(() =>
+    import('/@/renderer/features/settings/components/settings-modal').then((module) => ({
+        default: module.SettingsContextModal,
+    })),
+);
+
+const SettingsContextModal = () => (
+    <Suspense fallback={<Spinner container />}>
+        <LazySettingsContextModal />
+    </Suspense>
+);
 
 const LazyLyricsSettingsContextModal = lazy(() =>
     import('/@/renderer/features/lyrics/components/lyrics-settings-modal').then((module) => ({
@@ -391,20 +403,6 @@ export const AppRouter = () => {
                                 <Route element={<NoNetworkRoute />} path={AppRoute.NO_NETWORK} />
                             </Route>
                         </Route>
-                        {/*
-                         * Top-level catch-all. The InvalidRoute below sits
-                         * INSIDE the auth gate, so a signed-out user that
-                         * deep-links to a non-existent path would otherwise
-                         * see a blank screen (the no-auth siblings have no
-                         * `*` of their own). Redirecting to ACTION_REQUIRED
-                         * lands them on the recovery flow regardless of
-                         * auth state — once they auth, AppOutlet routes
-                         * them home as normal.
-                         */}
-                        <Route
-                            element={<Navigate replace to={AppRoute.ACTION_REQUIRED} />}
-                            path="*"
-                        />
                     </Routes>
                 </RouterErrorBoundary>
             </ModalsProvider>

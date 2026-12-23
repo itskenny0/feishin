@@ -1,5 +1,6 @@
 import type { MotionValue, Variants } from 'motion/react';
 
+import clsx from 'clsx';
 import { animate, AnimatePresence, motion, useMotionValue } from 'motion/react';
 import {
     CSSProperties,
@@ -19,7 +20,11 @@ import styles from './mobile-fullscreen-player.module.css';
 import { useCachedItemImageUrl } from '/@/renderer/components/item-image/item-image';
 import { ContextMenuController } from '/@/renderer/features/context-menu/context-menu-controller';
 import { useBottomSheetStore } from '/@/renderer/features/jellyfin-remote-target/components/bottom-sheet/bottom-sheet-store';
-import { useActiveNowPlayingItem } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
+import {
+    useActiveNextItem,
+    useActiveNowPlayingItem,
+} from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { useHasLyrics } from '/@/renderer/features/lyrics/api/lyrics-api';
 import { Lyrics } from '/@/renderer/features/lyrics/lyrics';
 import { PlayQueue } from '/@/renderer/features/now-playing/components/play-queue';
@@ -36,7 +41,7 @@ import { MobileFullscreenVisualizerCard } from '/@/renderer/features/player/comp
 import { useCrossfadeImageSlots } from '/@/renderer/features/player/hooks/use-crossfade-image-slots';
 import { coverGestureArbiter } from '/@/renderer/features/player/utils/cover-swipe-signal';
 import {
-    useIsRadioActive,
+    useIsLocalRadioActive,
     useRadioPlayer,
 } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { ComponentErrorBoundary } from '/@/renderer/features/shared/components/component-error-boundary';
@@ -49,12 +54,12 @@ import {
     useFullScreenPlayerDynamicBackground,
     useFullScreenPlayerDynamicImageBlur,
     useFullScreenPlayerDynamicIsImage,
+    useFullScreenPlayerOpacity,
     useFullScreenPlayerStore,
     useFullScreenPlayerStoreActions,
     useFullScreenPlayerVisualizerAsBackground,
     useFullScreenPlayerVisualizerExpanded,
     usePlayerData,
-    usePlayerSong,
     useSetFullScreenPlayerStore,
     useShowFavorites,
     useShowRatings,
@@ -63,7 +68,7 @@ import { usePlaybackSettings, useSettingsStore } from '/@/renderer/store/setting
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Stack } from '/@/shared/components/stack/stack';
 import { Text } from '/@/shared/components/text/text';
-import { LibraryItem, ServerType } from '/@/shared/types/domain-types';
+import { LibraryItem, QueueSong, ServerType } from '/@/shared/types/domain-types';
 import { ItemListKey } from '/@/shared/types/types';
 import { songCoverId } from '/@/shared/utils/song-cover-id';
 
@@ -200,17 +205,24 @@ interface BackgroundImageProps {
 }
 
 const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundImageProps) => {
-    const currentSong = usePlayerSong();
-    const { nextSong } = usePlayerData();
+    // Follow the active source like the cover does, so the backdrop matches the
+    // track on screen while controlling a remote device.
+    const currentSong = useActiveNowPlayingItem() as null | QueueSong;
+    const isRemote = useRemoteTargetStore((s) => s.targetDeviceId !== null);
+    const remoteNextSong = useActiveNextItem() as null | QueueSong;
+    const { nextSong: localNextSong } = usePlayerData();
+    const nextSong = isRemote ? remoteNextSong : localNextSong;
 
     const currentImageUrl = useCachedItemImageUrl({
         id: songCoverId(currentSong),
+        imageUrl: currentSong?.imageUrl,
         itemType: LibraryItem.SONG,
         type: 'itemCard',
     });
 
     const nextImageUrl = useCachedItemImageUrl({
         id: songCoverId(nextSong),
+        imageUrl: nextSong?.imageUrl,
         itemType: LibraryItem.SONG,
         type: 'itemCard',
     });
@@ -218,31 +230,18 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
     const imageState = useCrossfadeImageSlots({
         currentImageUrl,
         nextImageUrl,
-        songKey: currentSong?._uniqueId,
+        // Mirrored remote songs have no _uniqueId.
+        nextSongKey: nextSong?._uniqueId ?? nextSong?.id,
+        songKey: currentSong?._uniqueId ?? currentSong?.id,
     });
 
     if (!dynamicBackground || !dynamicIsImage) {
         return null;
     }
 
-    const getBackgroundImageUrl = (
-        imageUrl: string | undefined,
-        songId: string | undefined,
-        albumId: string | undefined,
-    ) => {
-        if (!imageUrl || !songId || !albumId) {
-            return imageUrl;
-        }
-        return imageUrl.replace(songId, albumId);
-    };
-
-    // The song whose art backs each slot (only for the getBackgroundImageUrl id
-    // remap). The AnimatePresence key below is SLOT-stable, not song-derived, so
-    // a track change on the render before the crossfade flips can't spawn a
-    // spurious backdrop transition (and can't desync from imageState).
-    const topSong = imageState.current === 0 ? currentSong : nextSong;
-    const bottomSong = imageState.current === 0 ? nextSong : currentSong;
-
+    // The AnimatePresence keys are SLOT-stable, not song-derived, so a track
+    // change on the render before the crossfade flips can't spawn a spurious
+    // backdrop transition (and can't desync from imageState).
     return (
         <AnimatePresence initial={false} mode="sync">
             {imageState.current === 0 && imageState.topImage && (
@@ -253,17 +252,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                     exit="closed"
                     initial="open"
                     key="bg-top"
-                    style={
-                        {
-                            backgroundImage: imageState.topImage
-                                ? `url("${getBackgroundImageUrl(
-                                      imageState.topImage,
-                                      topSong?.id,
-                                      topSong?.albumId,
-                                  )}"), url("${imageState.topImage}")`
-                                : undefined,
-                        } as CSSProperties
-                    }
+                    style={{ backgroundImage: `url("${imageState.topImage}")` }}
                     variants={backgroundImageVariants}
                 />
             )}
@@ -276,17 +265,7 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
                     exit="closed"
                     initial="open"
                     key="bg-bottom"
-                    style={
-                        {
-                            backgroundImage: imageState.bottomImage
-                                ? `url("${getBackgroundImageUrl(
-                                      imageState.bottomImage,
-                                      bottomSong?.id,
-                                      bottomSong?.albumId,
-                                  )}"), url("${imageState.bottomImage}")`
-                                : undefined,
-                        } as CSSProperties
-                    }
+                    style={{ backgroundImage: `url("${imageState.bottomImage}")` }}
                     variants={backgroundImageVariants}
                 />
             )}
@@ -296,102 +275,29 @@ const BackgroundImage = memo(({ dynamicBackground, dynamicIsImage }: BackgroundI
 
 BackgroundImage.displayName = 'BackgroundImage';
 
-const overlayVariants: Variants = {
-    closed: {
-        opacity: 0,
-        transition: {
-            duration: 0,
-        },
-    },
-    initial: {
-        opacity: 1,
-    },
-    open: {
-        opacity: 1,
-        transition: {
-            duration: 0,
-        },
-    },
-};
-
 interface BackgroundImageOverlayProps {
     dynamicBackground: boolean | undefined;
     dynamicImageBlur: number | undefined;
+    dynamicIsImage: boolean | undefined;
 }
 
 const BackgroundImageOverlay = memo(
-    ({ dynamicBackground, dynamicImageBlur }: BackgroundImageOverlayProps) => {
-        const currentSong = usePlayerSong();
-        const { nextSong } = usePlayerData();
-
-        const [overlayState, setOverlayState] = useState({
-            bottomSongId: nextSong?._uniqueId,
-            current: 0,
-            topSongId: currentSong?._uniqueId,
-        });
-
-        const previousSongRef = useRef<string | undefined>(currentSong?._uniqueId);
-        const overlayStateRef = useRef(overlayState);
-
-        useEffect(() => {
-            overlayStateRef.current = overlayState;
-        }, [overlayState]);
-
-        // Update overlays when song changes
-        useEffect(() => {
-            if (currentSong?._uniqueId === previousSongRef.current) {
-                return;
-            }
-
-            const isTop = overlayStateRef.current.current === 0;
-
-            setOverlayState({
-                bottomSongId: isTop ? currentSong?._uniqueId : nextSong?._uniqueId,
-                current: isTop ? 1 : 0,
-                topSongId: isTop ? nextSong?._uniqueId : currentSong?._uniqueId,
-            });
-
-            previousSongRef.current = currentSong?._uniqueId;
-        }, [currentSong?._uniqueId, nextSong?._uniqueId]);
-
+    ({ dynamicBackground, dynamicImageBlur, dynamicIsImage }: BackgroundImageOverlayProps) => {
         if (!dynamicBackground) {
             return null;
         }
 
         return (
-            <AnimatePresence initial={false} mode="sync">
-                {overlayState.current === 0 && (
-                    <motion.div
-                        animate="open"
-                        className={styles.backgroundImageOverlay}
-                        exit="closed"
-                        initial="open"
-                        key={`top-${overlayState.topSongId || 'none'}`}
-                        style={
-                            {
-                                '--image-blur': `${dynamicImageBlur ?? 0}rem`,
-                            } as CSSProperties
-                        }
-                        variants={overlayVariants}
-                    />
-                )}
-
-                {overlayState.current === 1 && (
-                    <motion.div
-                        animate="open"
-                        className={styles.backgroundImageOverlay}
-                        exit="closed"
-                        initial="open"
-                        key={`bottom-${overlayState.bottomSongId || 'none'}`}
-                        style={
-                            {
-                                '--image-blur': `${dynamicImageBlur ?? 0}rem`,
-                            } as CSSProperties
-                        }
-                        variants={overlayVariants}
-                    />
-                )}
-            </AnimatePresence>
+            <div
+                className={clsx(styles.backgroundImageOverlay, {
+                    [styles.backgroundImageOverlayBlurred]: dynamicIsImage && dynamicImageBlur,
+                })}
+                style={
+                    {
+                        '--image-blur': `${dynamicImageBlur ?? 0}rem`,
+                    } as CSSProperties
+                }
+            />
         );
     },
 );
@@ -424,8 +330,9 @@ const MobilePlayerContainer = memo(
         dynamicIsImage,
         swipeY,
     }: DismissibleMobilePlayerContainerProps) => {
-        const currentSong = usePlayerSong();
-        const isRadioActive = useIsRadioActive();
+        const currentSong = useActiveNowPlayingItem();
+        const isRadioActive = useIsLocalRadioActive();
+        const opacity = useFullScreenPlayerOpacity();
         const { currentStationArt: currentRadioStationArt } = useRadioPlayer();
 
         // The dynamic background samples whatever art is on screen. On radio
@@ -480,7 +387,11 @@ const MobilePlayerContainer = memo(
         // --mobile-fullscreen-overlay-strength on the container — see
         // .background-image-overlay in mobile-fullscreen-player.module.css.
         const sourceLuminance = rgbLuminance(background);
-        const overlayStrength = sourceLuminance !== null && sourceLuminance > 160 ? '0.72' : '0.42';
+        const autoStrength = sourceLuminance !== null && sourceLuminance > 160 ? 0.72 : 0.42;
+        // The Opacity setting only darkens further: its default (25) keeps the
+        // automatic strength as the legibility floor, and 100 stops short of black.
+        const overlayStrength =
+            autoStrength + (1 - autoStrength) * (Math.max(0, opacity - 25) / 95);
 
         /*
          * Dismiss is fully manual now: parent component drives `swipeY`
@@ -537,13 +448,11 @@ export const MobileFullscreenPlayer = () => {
     const dynamicImageBlur = useFullScreenPlayerDynamicImageBlur();
     const dynamicIsImage = useFullScreenPlayerDynamicIsImage();
     const visualizerAsBackground = useFullScreenPlayerVisualizerAsBackground();
-    const currentSong = usePlayerSong();
     // The song to surface on the player face: the remote device's now-playing
     // when a Jellyfin Connect target is active, else the local song (no-op
-    // locally). `currentSong` is kept for local-only secondary surfaces
-    // (lyrics, related-artist/album cards, context menu).
+    // locally).
     const displaySong = useActiveNowPlayingItem();
-    const isRadioActive = useIsRadioActive();
+    const isRadioActive = useIsLocalRadioActive();
     const { metadata: radioMetadata, stationName } = useRadioPlayer();
     const server = useCurrentServer();
 
@@ -565,7 +474,6 @@ export const MobileFullscreenPlayer = () => {
     const showRatingsSetting = useShowRatings();
     const setRating = useSetRating();
 
-    const [isPageHovered, setIsPageHovered] = useState(false);
     // The below-the-fold scroll cards (artist + lyrics-preview + album +
     // visualizer) are the heaviest part of this mount: the lyrics fetch/parse,
     // two react-query detail fetches, and the visualizer card. They sit
@@ -594,7 +502,7 @@ export const MobileFullscreenPlayer = () => {
      */
     // Lyrics now resolve against the active source (the Lyrics view does too),
     // so the affordance and content stay consistent in remote mode.
-    const hasLyrics = useHasLyrics((displaySong ?? undefined) as typeof currentSong);
+    const hasLyrics = useHasLyrics((displaySong ?? undefined) as QueueSong | undefined);
 
     /*
      * Manual pull-to-dismiss.
@@ -690,6 +598,7 @@ export const MobileFullscreenPlayer = () => {
         let claimed = false;
         let lastY = 0;
         let lastTime = 0;
+        let velocityY = 0;
 
         const findTouch = (e: TouchEvent): null | Touch => {
             if (activeId === null) return null;
@@ -725,6 +634,7 @@ export const MobileFullscreenPlayer = () => {
             startY = touch.clientY;
             lastY = startY;
             lastTime = performance.now();
+            velocityY = 0;
             active = true;
             claimed = false;
         };
@@ -778,8 +688,10 @@ export const MobileFullscreenPlayer = () => {
             e.preventDefault();
             // Mild rubber-band so the drag feels weighty but not 1:1.
             swipeY.set(Math.max(0, dy * 0.75));
+            const now = performance.now();
+            velocityY = ((touch.clientY - lastY) / Math.max(1, now - lastTime)) * 1000;
             lastY = touch.clientY;
-            lastTime = performance.now();
+            lastTime = now;
         };
 
         const finish = (settle: 'dismiss-or-spring' | 'spring') => {
@@ -804,12 +716,10 @@ export const MobileFullscreenPlayer = () => {
             }
 
             const offset = swipeY.get();
-            // Recover finger velocity from the last move snapshot so a
-            // flick dismisses even at small absolute offsets. A held-still
-            // release inflates `elapsed` and decays velocity toward 0.
-            const elapsed = Math.max(16, performance.now() - lastTime);
-            const recentDy = lastY - startY;
-            const velocity = (recentDy / elapsed) * 1000;
+            // A flick dismisses even at small absolute offsets. velocityY is
+            // frozen between moves, so drop it once the finger has held still
+            // (same rule as the cover swipe).
+            const velocity = performance.now() - lastTime > 120 ? 0 : velocityY;
 
             const height = typeof window !== 'undefined' ? window.innerHeight : 800;
             if (offset > 140 || velocity > 500) {
@@ -863,16 +773,16 @@ export const MobileFullscreenPlayer = () => {
             e.preventDefault();
             e.stopPropagation();
 
-            if (!currentSong) {
+            if (!displaySong) {
                 return;
             }
 
             ContextMenuController.call({
-                cmd: { items: [currentSong], type: LibraryItem.SONG },
+                cmd: { items: [displaySong], type: LibraryItem.SONG },
                 event: e as unknown as MouseEvent<HTMLDivElement>,
             });
         },
-        [currentSong],
+        [displaySong],
     );
 
     const handleToggleQueue = useCallback(() => {
@@ -896,11 +806,11 @@ export const MobileFullscreenPlayer = () => {
 
     const handleUpdateRating = useCallback(
         (rating: number) => {
-            if (!currentSong?.id) return;
+            if (!displaySong?.id) return;
 
-            setRating(currentSong._serverId, [currentSong.id], LibraryItem.SONG, rating);
+            setRating(displaySong._serverId, [displaySong.id], LibraryItem.SONG, rating);
         },
-        [currentSong, setRating],
+        [displaySong, setRating],
     );
 
     const isPlayerState = activeTab !== 'queue' && activeTab !== 'lyrics';
@@ -928,6 +838,7 @@ export const MobileFullscreenPlayer = () => {
             <BackgroundImageOverlay
                 dynamicBackground={effectiveDynamicBackground}
                 dynamicImageBlur={dynamicImageBlur}
+                dynamicIsImage={dynamicIsImage}
             />
             <motion.div
                 animate={{
@@ -935,8 +846,6 @@ export const MobileFullscreenPlayer = () => {
                     zIndex: isPlayerState ? 2 : 1,
                 }}
                 className={styles.playerState}
-                onMouseEnter={() => setIsPageHovered(true)}
-                onMouseLeave={() => setIsPageHovered(false)}
                 ref={playerStateRef}
                 transition={{ duration: 0.3, ease: 'easeInOut' }}
             >
@@ -1080,7 +989,7 @@ export const MobileFullscreenPlayer = () => {
                                     </span>
                                 </div>
                                 <div className={styles.lyricsCardBody}>
-                                    <Lyrics fadeOutNoLyricsMessage />
+                                    <Lyrics fadeOutNoLyricsMessage isPreview />
                                 </div>
                             </div>
                         )}
@@ -1112,7 +1021,7 @@ export const MobileFullscreenPlayer = () => {
                                 iconProps={{ size: 'xl' }}
                                 onClick={handleToggleFullScreenPlayer}
                                 size="sm"
-                                variant={isPageHovered ? 'default' : 'subtle'}
+                                variant="subtle"
                             />
                             <Text fw={600} size="lg">
                                 {t('page.fullscreenPlayer.upNext')}
@@ -1123,7 +1032,7 @@ export const MobileFullscreenPlayer = () => {
                                 iconProps={{ size: 'xl' }}
                                 onClick={handleToggleQueue}
                                 size="sm"
-                                variant={isPageHovered ? 'default' : 'subtle'}
+                                variant="subtle"
                             />
                         </div>
                         <Stack gap={0} h="100%" w="100%">
@@ -1150,7 +1059,7 @@ export const MobileFullscreenPlayer = () => {
                                 iconProps={{ size: 'xl' }}
                                 onClick={handleToggleFullScreenPlayer}
                                 size="sm"
-                                variant={isPageHovered ? 'default' : 'subtle'}
+                                variant="subtle"
                             />
                             <Text fw={600} size="lg">
                                 {t('page.fullscreenPlayer.lyrics')}
@@ -1161,7 +1070,7 @@ export const MobileFullscreenPlayer = () => {
                                 iconProps={{ size: 'xl' }}
                                 onClick={handleToggleLyrics}
                                 size="sm"
-                                variant={isPageHovered ? 'default' : 'subtle'}
+                                variant="subtle"
                             />
                         </div>
                         <div className={styles.lyricsContent}>

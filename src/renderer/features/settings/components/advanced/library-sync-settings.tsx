@@ -2,7 +2,7 @@ import type { EntityType } from '/@/renderer/cache/types';
 import type { ServerListItem } from '/@/shared/types/domain-types';
 
 import { Capacitor } from '@capacitor/core';
-import { Alert, Button, Group, Progress, Slider, Stack, Text, Title } from '@mantine/core';
+import { Alert, Group, Progress, Slider, Stack, Text, Title } from '@mantine/core';
 import { openConfirmModal } from '@mantine/modals';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -15,7 +15,6 @@ import {
     formatCount,
     getActiveCacheDb,
     getLastOpenError,
-    hydrate,
     openCacheDb,
     resetCacheDb,
     useCacheStore,
@@ -30,11 +29,13 @@ import {
     getCurrentCapBytes,
     isQuotaCapped,
 } from '/@/renderer/cache/eviction';
-import { cancelHydration } from '/@/renderer/cache/sync';
+import { cancelHydration, hydrate } from '/@/renderer/cache/sync/hydrate';
 import { CacheStatsWidget } from '/@/renderer/features/settings/components/advanced/cache-stats-widget';
 import { ConsoleLogViewer } from '/@/renderer/features/settings/components/advanced/console-log-viewer';
+import { getIsOnline } from '/@/renderer/lib/network-status';
 import { useAuthStore, useSettingsStore } from '/@/renderer/store';
 import { formatDateRelative } from '/@/renderer/utils/format';
+import { Button } from '/@/shared/components/button/button';
 import { Switch } from '/@/shared/components/switch/switch';
 import { toast } from '/@/shared/components/toast/toast';
 
@@ -120,7 +121,12 @@ const SweepProgressBlock = () => {
             : 0;
     const itemsPerSecLabel = entity ? smoothSweep.itemsPerSec.toFixed(1) : '0';
     const sweepProgressLabel = entity
-        ? `${formatCount(smoothSweep.done)}/${smoothSweep.total ? formatCount(smoothSweep.total) : '?'} · ${itemsPerSecLabel} items/sec`
+        ? t('page.setting.librarySyncDashboard.sweepItems', {
+              defaultValue: '{{done}}/{{total}} · {{rate}} items/sec',
+              done: formatCount(smoothSweep.done),
+              rate: itemsPerSecLabel,
+              total: smoothSweep.total ? formatCount(smoothSweep.total) : '?',
+          })
         : '';
     // "downloaded" + "remaining" (not "downloaded / total") — the projected total
     // only counts bytes downloaded THIS run, which read as total cache size.
@@ -134,8 +140,17 @@ const SweepProgressBlock = () => {
                 ? formatBytesSI(smoothSweep.estimatedTotalBytes - smoothSweep.bytesDownloaded)
                 : undefined;
         return remaining
-            ? `${downloaded} downloaded · ~${remaining} remaining · ${rate}`
-            : `${downloaded} downloaded · ${rate}`;
+            ? t('page.setting.librarySyncDashboard.sweepBytesRemaining', {
+                  defaultValue: '{{downloaded}} downloaded · ~{{remaining}} remaining · {{rate}}',
+                  downloaded,
+                  rate,
+                  remaining,
+              })
+            : t('page.setting.librarySyncDashboard.sweepBytes', {
+                  defaultValue: '{{downloaded}} downloaded · {{rate}}',
+                  downloaded,
+                  rate,
+              });
     })();
 
     return (
@@ -147,7 +162,12 @@ const SweepProgressBlock = () => {
                             entity: t(ENTITY_LABEL_KEYS[entity]),
                         })}
                         {smoothSweep.pageIndex !== undefined && smoothSweep.pageTotal !== undefined
-                            ? ` · page ${smoothSweep.pageIndex}/${smoothSweep.pageTotal}`
+                            ? ' · ' +
+                              t('page.setting.librarySyncDashboard.sweepPage', {
+                                  defaultValue: 'page {{index}}/{{total}}',
+                                  index: smoothSweep.pageIndex,
+                                  total: smoothSweep.pageTotal,
+                              })
                             : ''}
                         {smoothSweep.phase === 'fetching'
                             ? ' · ' +
@@ -197,6 +217,9 @@ export const LibrarySyncSettings = () => {
     // transitions — opening it no longer starves the running sync.
     const sweepEntity = useCacheStore((s) => s.sweep?.entity);
     const syncActive = useCacheStore((s) => s.syncActive);
+    // Clearing unlinks cover files for a while; a sync started meanwhile would
+    // write files of the same name and lose them.
+    const [clearing, setClearing] = useState(false);
     const entityCounts = useCacheStore((s) => s.entityCounts);
     const hydrationStates = useCacheStore((s) => s.hydrationStates);
     const pendingMutations = useCacheStore((s) => s.pendingMutations);
@@ -269,12 +292,12 @@ export const LibrarySyncSettings = () => {
                 ]);
                 if (cancelled) return;
                 setThumbnailCount(count);
-                // The byte totals require O(N) thumbnail-ByteSize scans
-                // (cachedBytes + estimateBytes both walk ~50k rows). Running
+                // The byte totals require an O(N) thumbnail-ByteSize scan
+                // (cachedBytes + estimateBytes share one walk). Running
                 // them every 2s DURING a sweep serializes against the sweep's
                 // own IndexedDB writes on the single worker and slows it to a
-                // crawl (the lifecycle tick + eviction listener already gate
-                // this same cost behind an active sweep). So skip them while
+                // crawl (the eviction pass waits out an active sweep for the
+                // same reason). So skip them while
                 // sweeping — Storage used / thumbnail bytes refresh the moment
                 // the sweep ends (this effect re-runs on the sweepEntity→
                 // undefined transition).
@@ -415,12 +438,19 @@ export const LibrarySyncSettings = () => {
                 }),
                 message: t('page.setting.librarySyncDashboard.confirmForceFullResync', {
                     defaultValue:
-                        'Force a full re-sync? This wipes the local cache and re-downloads everything (slow). Use the regular Re-sync button for new items only.',
+                        'Force a full re-sync? This wipes the local cache, discards offline changes not yet sent to the server, and re-downloads everything (slow). Use the regular Re-sync button for new items only.',
                 }),
                 onConfirm: () => {
+                    // Wiping now would leave nothing to refill from
+                    if (!getIsOnline()) {
+                        console.warn('[cache] dashboard: force-full re-sync refused while offline');
+                        toast.error({ message: t('error.noNetwork') });
+                        return;
+                    }
                     void (async () => {
                         try {
                             console.info('[cache] dashboard: force-full re-sync confirmed');
+                            cancelHydration();
                             await clearAllCacheData();
                             resetAfterClear();
                             void hydrate(server, 'full');
@@ -442,6 +472,7 @@ export const LibrarySyncSettings = () => {
     const handleClearThumbnails = useCallback(async () => {
         try {
             console.info('[cache] dashboard: clear thumbnails requested');
+            setClearing(true);
             await clearThumbnails();
             const db = getActiveCacheDb();
             if (db) {
@@ -452,6 +483,8 @@ export const LibrarySyncSettings = () => {
         } catch (err) {
             console.warn('[cache] dashboard: clear thumbnails failed', { err });
             toast.error({ message: (err as Error).message ?? String(err) });
+        } finally {
+            setClearing(false);
         }
     }, [refreshBytesUsed]);
 
@@ -466,16 +499,20 @@ export const LibrarySyncSettings = () => {
                 void (async () => {
                     try {
                         console.info('[cache] dashboard: clear all confirmed');
+                        setClearing(true);
+                        cancelHydration();
                         await clearAllCacheData();
                         resetAfterClear();
                         await refreshBytesUsed();
                     } catch (err) {
                         console.warn('[cache] dashboard: clear all failed', { err });
                         toast.error({ message: (err as Error).message ?? String(err) });
+                    } finally {
+                        setClearing(false);
                     }
                 })();
             },
-            title: t('page.setting.librarySyncDashboard.clearAll', {
+            title: t('page.setting.librarySyncDashboard.clearAllTitle', {
                 defaultValue: 'Clear all cache data',
             }),
         });
@@ -501,7 +538,7 @@ export const LibrarySyncSettings = () => {
                     const serverId = err?.serverId ?? currentServer?.id;
                     const userId = err?.userId ?? currentServer?.userId;
                     if (!serverId || !userId) {
-                        toast.error({ message: 'No server selected.' });
+                        toast.error({ message: t('error.serverNotSelectedError') });
                         return;
                     }
                     try {
@@ -513,14 +550,18 @@ export const LibrarySyncSettings = () => {
                         if (reopened && currentServer) {
                             void hydrate(currentServer, 'full');
                         }
-                        toast.success({ message: 'Cache database reset.' });
+                        toast.success({
+                            message: t('page.setting.librarySyncDashboard.resetDone', {
+                                defaultValue: 'Cache database reset.',
+                            }),
+                        });
                     } catch (e) {
                         console.warn('[cache] dashboard: force-reset failed', { err: e });
                         toast.error({ message: (e as Error).message ?? String(e) });
                     }
                 })();
             },
-            title: t('page.setting.librarySyncDashboard.forceReset', {
+            title: t('page.setting.librarySyncDashboard.forceResetTitle', {
                 defaultValue: 'Reset cache database',
             }),
         });
@@ -563,19 +604,27 @@ export const LibrarySyncSettings = () => {
         return (
             <Stack gap="md">
                 <Title order={3}>{t('page.setting.librarySync')}</Title>
-                <Alert color="red" title="Cache database failed to open">
+                <Alert
+                    color="red"
+                    title={t('page.setting.librarySyncDashboard.openFailedTitle', {
+                        defaultValue: 'Cache database failed to open',
+                    })}
+                >
                     <Stack gap="xs">
                         <Text size="sm">
-                            The local cache database failed to open or upgrade. The sweep, offline
-                            reads, and the in-app reset buttons cannot work until the database is
-                            rebuilt from scratch.
+                            {t('page.setting.librarySyncDashboard.openFailedBody', {
+                                defaultValue:
+                                    'The local cache database failed to open or upgrade. The sweep, offline reads, and the in-app reset buttons cannot work until the database is rebuilt from scratch.',
+                            })}
                         </Text>
                         <Text c="dimmed" size="xs">
                             {openErr.error.name}: {openErr.error.message}
                         </Text>
                         <Group>
-                            <Button color="red" onClick={handleForceReset} variant="filled">
-                                Reset cache database
+                            <Button onClick={handleForceReset} variant="state-error">
+                                {t('page.setting.librarySyncDashboard.forceResetButton', {
+                                    defaultValue: 'Reset cache database',
+                                })}
                             </Button>
                         </Group>
                     </Stack>
@@ -587,7 +636,7 @@ export const LibrarySyncSettings = () => {
     // Disable destructive actions (regenerate / clear cache) while any sync is
     // running. The live per-tick sweep progress is rendered by the isolated
     // <SweepProgressBlock/> so it doesn't re-render this heavy page.
-    const sweeping = syncActive;
+    const sweeping = syncActive || clearing;
 
     return (
         <Stack gap="lg">
@@ -604,7 +653,7 @@ export const LibrarySyncSettings = () => {
             <Alert color="primary" variant="light">
                 {t('page.setting.librarySyncDashboard.cacheRequiredStatus', {
                     defaultValue:
-                        'Local cache is on and required — your library is kept on-device so the app loads instantly and works offline.',
+                        'Local cache is on and required - your library is kept on-device so the app loads instantly and works offline.',
                 })}
             </Alert>
 
@@ -621,7 +670,7 @@ export const LibrarySyncSettings = () => {
                     checked={resyncOnStartup}
                     description={t('page.setting.librarySyncDashboard.resyncHint', {
                         defaultValue:
-                            'Re-check the server for changes when the app starts so the local copy stays fresh. Everything is always synced — this only controls the automatic refresh.',
+                            'Re-check the server for changes when the app starts so the local copy stays fresh. Everything is always synced - this only controls the automatic refresh.',
                     })}
                     label={t('page.setting.librarySyncDashboard.resyncLabel', {
                         defaultValue: 'Re-sync the library on startup',
@@ -637,7 +686,7 @@ export const LibrarySyncSettings = () => {
                 <Text c="dimmed" size="sm">
                     {t('page.setting.librarySyncDashboard.thumbnailsHint', {
                         defaultValue:
-                            'Cover art is pre-cached during sync so grids render instantly. Choose which sizes to store and how fast to fetch them below.',
+                            'Cover art is pre-cached during sync so grids render instantly. Choose how fast to fetch it below.',
                     })}
                 </Text>
 
@@ -656,12 +705,13 @@ export const LibrarySyncSettings = () => {
                         </Text>
                     </Group>
                     <Slider
+                        // Uncontrolled: a `value` without `onChange` pins the thumb
+                        defaultValue={thumbnailConcurrency ?? 24}
                         label={(value) => `${value}`}
                         max={64}
                         min={1}
                         onChangeEnd={(value) => setLocalCache({ thumbnailConcurrency: value })}
                         step={1}
-                        value={thumbnailConcurrency ?? 24}
                     />
                     <Text c="dimmed" size="xs">
                         {t('page.setting.librarySyncDashboard.thumbnailConcurrencyHelp', {
@@ -765,7 +815,9 @@ export const LibrarySyncSettings = () => {
                         })}
                     </Text>
                     <Text c="dimmed" size="sm">
-                        {platformCapable === null ? '—' : platformCapable ? 'yes' : 'no'}
+                        {platformCapable === null
+                            ? '-'
+                            : t(platformCapable ? 'common.yes' : 'common.no')}
                     </Text>
                 </Group>
                 <Group gap="md" justify="space-between">
@@ -828,10 +880,11 @@ export const LibrarySyncSettings = () => {
                 <Button
                     disabled={sweeping || !currentServer}
                     onClick={() => currentServer && handleSyncNow(currentServer)}
+                    variant="filled"
                 >
                     {t('page.setting.librarySyncDashboard.actionSyncNow')}
                 </Button>
-                {sweeping && (
+                {syncActive && (
                     <Button onClick={handlePause} variant="default">
                         {t('page.setting.librarySyncDashboard.actionPause')}
                     </Button>
@@ -860,10 +913,10 @@ export const LibrarySyncSettings = () => {
                     {t('page.setting.librarySyncDashboard.actionClearThumbnails')}
                 </Button>
                 <Button
-                    color="red"
                     disabled={sweeping}
                     onClick={() => void handleClearAll()}
-                    variant="filled"
+                    // A disabled state-error button is unreadable
+                    variant={sweeping ? 'default' : 'state-error'}
                 >
                     {t('page.setting.librarySyncDashboard.actionClearAll')}
                 </Button>

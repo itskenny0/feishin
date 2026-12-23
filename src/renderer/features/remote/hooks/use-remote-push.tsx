@@ -1,10 +1,9 @@
 import isElectron from 'is-electron';
 
-import { getItemImageUrl } from '/@/renderer/components/item-image/item-image';
 import { usePlayerEvents } from '/@/renderer/features/player/audio-player/hooks/use-player-events';
+import { getRemoteSongImageUrl } from '/@/renderer/features/remote/utils/remote-song-image-url';
 import { useRemoteSettings } from '/@/renderer/store';
 import { logger } from '/@/renderer/utils/logger';
-import { LibraryItem } from '/@/shared/types/domain-types';
 import { PlayerShuffle } from '/@/shared/types/types';
 
 const remote = isElectron() ? window.api.remote : null;
@@ -31,18 +30,7 @@ export const useRemotePush = () => {
                     name: properties.song?.name,
                 });
                 if (properties.song) {
-                    const song = properties.song;
-                    const imageUrl =
-                        getItemImageUrl({
-                            id: song.id,
-                            imageUrl: song.imageUrl,
-                            itemType: LibraryItem.SONG,
-                            serverId: song._serverId,
-                            type: 'itemCard',
-                            useRemoteUrl: true,
-                        }) || null;
-
-                    remote.updateSong(song, imageUrl);
+                    remote.updateSong(properties.song, getRemoteSongImageUrl(properties.song));
                 } else {
                     remote.updateSong(undefined);
                 }

@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import packageJson from '../../package.json';
+import styles from './release-notes-modal.module.css';
 
 import {
     GITHUB_RELEASES_URL,
@@ -139,6 +140,12 @@ const ReleaseNotesContent = ({
                 'p',
                 'pre',
                 'strong',
+                'table',
+                'tbody',
+                'td',
+                'th',
+                'thead',
+                'tr',
                 'u',
                 'ul',
             ],
@@ -201,6 +208,7 @@ const ReleaseNotesContent = ({
                 }}
             >
                 <Text
+                    className={styles.body}
                     dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
                     fw={400}
                     lh="1.5"

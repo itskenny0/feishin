@@ -25,6 +25,8 @@ export function useVisualizerSystemAudio(options: {
     const streamRef = useRef<MediaStream | null>(null);
     const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
     const connectInFlightRef = useRef(false);
+    // Whether a capture is still wanted, for connect() to check after its awaits.
+    const wantedRef = useRef(false);
 
     useEffect(() => {
         webAudioRef.current = webAudio;
@@ -68,6 +70,16 @@ export function useVisualizerSystemAudio(options: {
         }
     }, [playbackType, shouldAttemptConnection, disconnect]);
 
+    // Switching to the web player unmounts this hook with the capture running.
+    useEffect(() => () => disconnect(), [disconnect]);
+
+    useEffect(() => {
+        wantedRef.current = playbackType === PlayerType.LOCAL && shouldAttemptConnection;
+        return () => {
+            wantedRef.current = false;
+        };
+    }, [playbackType, shouldAttemptConnection]);
+
     const connect = useCallback(async () => {
         if (!isElectron()) {
             return;
@@ -90,6 +102,11 @@ export function useVisualizerSystemAudio(options: {
                 video: isMacOS, // On macOS, getDisplayMedia requires video to be requested in order to capture system audio
             });
 
+            if (!wantedRef.current) {
+                stream.getTracks().forEach((t) => t.stop());
+                return;
+            }
+
             const audioTracks = stream.getAudioTracks();
             if (audioTracks.length === 0) {
                 stream.getTracks().forEach((t) => t.stop());
@@ -97,10 +114,13 @@ export function useVisualizerSystemAudio(options: {
                 return;
             }
 
+            // Set before the await below, so a disconnect() during it stops the stream.
+            streamRef.current = stream;
+
             let latest = webAudioRef.current;
             if (!latest?.context || latest.context.state === 'closed') {
                 if (!('AudioContext' in window)) {
-                    stream.getTracks().forEach((t) => t.stop());
+                    disconnect();
                     return;
                 }
 
@@ -116,8 +136,9 @@ export function useVisualizerSystemAudio(options: {
                 // ignore
             }
 
+            if (streamRef.current !== stream) return;
+
             const source = latest.context.createMediaStreamSource(stream);
-            streamRef.current = stream;
             sourceRef.current = source;
 
             const next = { ...latest, visualizerInputs: [source] };

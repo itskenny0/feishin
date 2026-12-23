@@ -45,18 +45,10 @@ const QueryValueInput = ({
 }: any) => {
     const [numberRange, setNumberRange] = useState<number[]>([0, 0]);
 
-    // Parse date value helper - converts date string (YYYY-MM-DD) to Date for display
-    const parseDateValue = (val: any): Date | null => {
-        if (!val) return null;
-        if (val instanceof Date) return val;
-        if (typeof val === 'string') {
-            // Handle YYYY-MM-DD format strings
-            const parsed = new Date(val);
-            if (isNaN(parsed.getTime())) return null;
-            return parsed;
-        }
-        return null;
-    };
+    // DateInput takes the stored YYYY-MM-DD string as is. A Date would be read as
+    // UTC midnight and shown one day early west of UTC.
+    const parseDateValue = (val: any): null | string =>
+        typeof val === 'string' && /^\d{4}-\d{2}-\d{2}/.test(val) ? val : null;
 
     const value = valueProp !== undefined ? valueProp : defaultValue;
 

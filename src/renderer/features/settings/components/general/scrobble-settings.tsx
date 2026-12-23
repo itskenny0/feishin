@@ -109,6 +109,8 @@ export const ScrobbleSettings = memo(() => {
             description: t('setting.minimumScrobblePercentage', {
                 context: 'description',
             }),
+            // The title shows the live value; without a stable key the slider remounts
+            id: 'scrobbleAtPercentage',
             isHidden: scrobbleMinimumMode === ScrobbleMinimumMode.SECONDS,
             title: `${t('setting.minimumScrobblePercentage')}: ${settings.scrobble.scrobbleAtPercentage}%`,
         },

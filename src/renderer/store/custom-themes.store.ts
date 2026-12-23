@@ -28,19 +28,23 @@ interface CustomThemesState {
 
 const customThemesApi = isElectron() ? window.api.customThemes : null;
 
-type RawCustomTheme = CustomThemeMeta & {
+type RawCustomTheme = Omit<CustomThemeMeta, 'mode'> & {
     app?: Record<string, unknown>;
     colors?: Record<string, unknown>;
     extends?: string;
     mantineOverride?: Record<string, unknown>;
+    mode?: 'dark' | 'light';
     stylesheetContents?: string[];
 };
+
+const resolveMode = (raw: RawCustomTheme): 'dark' | 'light' =>
+    raw.mode ?? appTheme[raw.extends as AppTheme]?.mode ?? 'dark';
 
 const toMeta = (raw: RawCustomTheme): CustomThemeMeta => ({
     error: raw.error,
     id: raw.id,
     label: raw.label,
-    mode: raw.mode,
+    mode: resolveMode(raw),
     warnings: raw.warnings,
 });
 
@@ -61,7 +65,7 @@ const toRegistry = (rawThemes: RawCustomTheme[]): Record<string, AppThemeConfigu
             app: merge({}, base.app, raw.app),
             colors: merge({}, base.colors, raw.colors),
             mantineOverride: merge({}, base.mantineOverride, raw.mantineOverride),
-            mode: raw.mode,
+            mode: resolveMode(raw),
             stylesheets: stylesheets.length > 0 ? stylesheets : undefined,
         };
     }

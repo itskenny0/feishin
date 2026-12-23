@@ -622,7 +622,9 @@ export const ssApiClient = (args: {
                         // Transport failure (connection refused / timeout) — the
                         // server is unreachable, not merely returning an error.
                         markServerUnreachable();
-                        throw new Error(i18n.t('error.networkError') as string);
+                        throw Object.assign(new Error(i18n.t('error.networkError') as string), {
+                            code: e.code,
+                        });
                     }
 
                     const error = e as AxiosError;

@@ -17,10 +17,13 @@ import { LibraryItem } from '/@/shared/types/domain-types';
 import { TableColumn } from '/@/shared/types/types';
 
 vi.mock('/@/renderer/components/item-list/item-table-list/item-table-list-column', () => ({
-    isSameCellStyle: (a: unknown, b: unknown) => a === b,
     ItemTableListColumn: (props: any) => (
-        <div data-testid="cell">{String(props.getRowItem(props.rowIndex)?.name)}</div>
+        <div data-padding={props.cellPadding} data-testid="cell">
+            {String(props.getRowItem(props.rowIndex)?.name)}
+        </div>
     ),
+    itemTableListColumnPropsEqual: (a: any, b: any) =>
+        Object.keys(b).every((key) => a[key] === b[key]),
 }));
 
 const makeProps = (overrides: Record<string, unknown> = {}) => {
@@ -83,5 +86,18 @@ describe('table cell memo dataVersion', () => {
         rerender(<MemoizedCellRouter {...props} dataVersion={1} />);
 
         expect(getByTestId('cell').textContent).toBe('new');
+    });
+
+    it('repaints a routed cell when only a display setting changed', () => {
+        const Cell = createColumnCellComponent(TableColumn.TITLE, LibraryItem.SONG);
+        const { props } = makeProps({
+            cellPadding: 'sm',
+            columnCellComponents: new Map([[TableColumn.TITLE, Cell]]),
+        });
+
+        const { getByTestId, rerender } = render(<MemoizedCellRouter {...props} />);
+        rerender(<MemoizedCellRouter {...props} cellPadding="xl" />);
+
+        expect(getByTestId('cell').dataset.padding).toBe('xl');
     });
 });

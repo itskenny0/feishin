@@ -5,19 +5,22 @@
 // least-recently-used order whenever the cap is exceeded. Electron
 // desktop has effectively unlimited disk and is intentionally uncapped.
 //
-// Eviction is triggered opportunistically after every thumbnail write
-// via the `feishin:thumbnail-written` window event. The pass is cheap
-// when usage is under the cap (early-return), so wiring it to every
-// write is a reasonable trade.
+// Measuring usage walks one index entry per cached cover, so it runs rarely:
+// once a while after activation, after a thumbnail sweep, and when the running
+// total kept from `feishin:thumbnail-written` events says the cap is exceeded.
 
 import isElectron from 'is-electron';
 
 import type { BlobRef } from './backends/types';
 import type { LibraryCacheDb } from './db';
+import type { CachedMediaBlob, CachedThumbnail } from './types';
 
 import { backendForRef } from './backends/active-backend';
 import { refForRow } from './backends/types';
+import { isAndroidNative } from './backends/volumes';
 import { getActiveCacheDb } from './db';
+import { clearThumbnailFileUrls, reclaimableCoverFile } from './images';
+import { runWhenIdle } from './run-when-idle';
 import { useCacheStore } from './store';
 import { clearTrackmaps, sumTrackmapBytes } from './trackmap-cache';
 
@@ -26,21 +29,57 @@ import { useSettingsStore } from '/@/renderer/store';
 const TWO_GB = 2 * 1024 * 1024 * 1024;
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const LARGE_THUMBNAIL_ROW_WARN = 50_000;
+// Free a little more than required, so a cache sitting at its cap doesn't need
+// a new measurement and eviction pass after every few covers.
+const EVICT_TO_RATIO = 0.95;
+const EVICT_DELAY_MS = 30_000;
+const UNLINK_BATCH = 32;
 
 /**
- * Delete the backing files for filesystem-backed thumbnail rows that were just
- * evicted. idb rows produce no refs here (their bytes died with the row), so
- * this is a no-op on every non-Android platform. Best-effort: a failed unlink
- * leaks one file, never blocks eviction.
+ * Delete the backing files for filesystem-backed rows that were just dropped.
+ * idb rows produce no refs here (their bytes died with the row), so this is a
+ * no-op on every non-Android platform. Best-effort: a failed unlink leaks one
+ * file, never blocks eviction.
  */
-const reclaimEvictedFiles = async (refs: BlobRef[]): Promise<void> => {
-    for (const ref of refs) {
-        try {
-            await backendForRef(ref).remove(ref);
-        } catch (err) {
-            console.warn('[cache] eviction: file unlink failed', { err });
-        }
+const reclaimFiles = async (refs: BlobRef[]): Promise<void> => {
+    for (let i = 0; i < refs.length; i += UNLINK_BATCH) {
+        await Promise.all(
+            refs.slice(i, i + UNLINK_BATCH).map((ref) =>
+                backendForRef(ref)
+                    .remove(ref)
+                    .catch((err) => console.warn('[cache] eviction: file unlink failed', { err })),
+            ),
+        );
     }
+};
+
+// Files that go away with the rows of a blob table (Android only; elsewhere the
+// bytes live in the rows, and reading them all here would be a waste). Zero-byte
+// rows are "no artwork" markers without a file.
+const collectFileRefs = async (
+    db: LibraryCacheDb,
+    table: 'mediaBlobs' | 'thumbnails',
+): Promise<BlobRef[]> => {
+    if (!isAndroidNative()) return [];
+    const refs: BlobRef[] = [];
+    await db
+        .table<CachedMediaBlob | CachedThumbnail>(table)
+        .where('ByteSize')
+        .above(0)
+        .each((row) => {
+            const ref = 'Variant' in row ? reclaimableCoverFile(db, row) : refForRow(row);
+            if (ref?.kind === 'fs') refs.push(ref);
+        });
+    return refs;
+};
+
+/** Unlink the cover and offline-audio files only this DB uses, before it is deleted. */
+export const reclaimDbFiles = async (db: LibraryCacheDb): Promise<void> => {
+    if (!isAndroidNative()) return;
+    await reclaimFiles([
+        ...(await collectFileRefs(db, 'thumbnails')),
+        ...(await collectFileRefs(db, 'mediaBlobs')),
+    ]);
 };
 
 let cachedIsQuotaCapped: boolean | undefined;
@@ -57,34 +96,72 @@ export const isQuotaCapped = (): boolean => {
     return cachedIsQuotaCapped;
 };
 
+// Bytes held by the thumbnails table, per open DB. `counted` is the last exact
+// sum; `added` collects writes since then without subtracting the rows they
+// replaced, so the total can only overstate usage, never hide an overrun.
+interface ThumbnailTotal {
+    added: number;
+    counted?: number;
+    scan?: Promise<number>;
+}
+const thumbnailTotals = new WeakMap<LibraryCacheDb, ThumbnailTotal>();
+
+const totalFor = (db: LibraryCacheDb): ThumbnailTotal => {
+    let total = thumbnailTotals.get(db);
+    if (!total) {
+        total = { added: 0 };
+        thumbnailTotals.set(db, total);
+    }
+    return total;
+};
+
+// Exported so tests can cross chunk boundaries with a handful of rows.
+export const evictionInternals = { scanChunk: 2_000 };
+
+/**
+ * Sum the `ByteSize` index on the thumbnails table without ever materialising
+ * blob rows (`toArray()` would pull every Blob into memory). This still costs
+ * one cursor step per cover, so:
+ *  - zero-byte "no artwork" markers are skipped by the index range;
+ *  - it runs in short transactions. One long read makes the next `LastUsed`
+ *    write wait for it, and every cover lookup then queues behind that write;
+ *  - concurrent callers share one walk.
+ */
+const sumThumbnailBytes = (db: LibraryCacheDb): Promise<number> => {
+    const state = totalFor(db);
+    state.scan ??= (async () => {
+        const { scanChunk } = evictionInternals;
+        const addedBefore = state.added;
+        let total = 0;
+        let after = 0;
+        for (;;) {
+            const sizes = (await db.thumbnails
+                .where('ByteSize')
+                .above(after)
+                .limit(scanChunk)
+                .keys()) as number[];
+            const last = sizes[sizes.length - 1];
+            const done = sizes.length < scanChunk;
+            for (const size of sizes) if (done || size < last) total += size;
+            if (done) break;
+            // Rows with exactly the last size may continue past this chunk.
+            total += last * (await db.thumbnails.where('ByteSize').equals(last).count());
+            after = last;
+        }
+        state.counted = total;
+        state.added -= addedBefore;
+        return total;
+    })().finally(() => {
+        state.scan = undefined;
+    });
+    return state.scan;
+};
+
 /**
  * Best-effort estimate of total origin storage bytes used as reported
  * by the StorageManager API. Returns undefined when the API is
  * unavailable or throws.
  */
-/**
- * Sum the `ByteSize` index on the thumbnails table without ever
- * materialising blob rows. CRITICAL: `db.thumbnails.toArray()` pulls
- * every Blob into memory — on a hydrated library that's tens to
- * hundreds of megabytes per call, and `estimateBytes()` /
- * `cachedBytes()` were being invoked on every successful thumbnail
- * write via the `feishin:thumbnail-written` cascade. The resulting
- * read traffic serialised the IndexedDB worker thread against
- * concurrent puts, dropping the sweep's effective throughput to a
- * tiny fraction of network capacity.
- *
- * Reading the `ByteSize` index via `.keys()` skips the row store
- * entirely — IndexedDB hands back just the indexed integers.
- */
-const sumThumbnailBytes = async (db: LibraryCacheDb): Promise<number> => {
-    const keys = await db.thumbnails.orderBy('ByteSize').keys();
-    let total = 0;
-    for (const k of keys) {
-        if (typeof k === 'number') total += k;
-    }
-    return total;
-};
-
 export const estimateBytes = async (): Promise<number | undefined> => {
     // Prefer summing actual Dexie row sizes — `navigator.storage.estimate()`
     // returns the WHOLE origin's quota usage (cookies, localStorage, every
@@ -217,10 +294,9 @@ export const getCurrentCapBytes = async (): Promise<number> => {
 };
 
 /**
- * Run one LRU eviction pass. Cheap when usage is under the cap — the
- * first three lines short-circuit on the common path. Updates the
- * cache store's `bytesUsed` field at the end of any pass that actually
- * dropped rows.
+ * Run one LRU eviction pass. Always measures the thumbnails table exactly, so
+ * call it rarely (see `scheduleEvict` for the write path). Updates the cache
+ * store's `bytesUsed` field at the end of any pass that dropped rows.
  */
 export const evict = async (): Promise<void> => {
     const db = getActiveCacheDb();
@@ -231,7 +307,8 @@ export const evict = async (): Promise<void> => {
     const used = await cachedBytes();
     if (used <= cap) return;
 
-    const mustFree = used - cap;
+    const target = cap * EVICT_TO_RATIO;
+    const mustFree = used - target;
     console.info('[cache] eviction: starting pass', { cap, mustFree, used });
 
     let dropped = 0;
@@ -254,17 +331,15 @@ export const evict = async (): Promise<void> => {
         await db.thumbnails
             .where('LastUsed')
             .below(cutoff)
-            .until(() => used - dropped <= cap)
+            .until(() => used - dropped <= target)
             .each((row) => {
                 const itemId = row.ItemId;
                 const variant = row.Variant;
                 const byteSize = row.ByteSize;
                 // Filesystem-backed rows keep their bytes in a file; queue it
                 // for removal before nulling the (idb-only) Blob ref.
-                if (row.Path) {
-                    const ref = refForRow(row);
-                    if (ref) toRemoveFiles.push(ref);
-                }
+                const file = reclaimableCoverFile(db, row);
+                if (file) toRemoveFiles.push(file);
                 (row as { Blob?: Blob }).Blob = undefined;
                 toDelete.push([itemId, variant]);
                 dropped += byteSize;
@@ -278,7 +353,7 @@ export const evict = async (): Promise<void> => {
                 console.warn('[cache] eviction: phase 1 bulkDelete failed', { err });
             }
         }
-        await reclaimEvictedFiles(toRemoveFiles);
+        await reclaimFiles(toRemoveFiles);
     } catch (err) {
         console.warn('[cache] eviction: phase 1 query failed', { err });
     }
@@ -302,7 +377,7 @@ export const evict = async (): Promise<void> => {
     // an index exists, the row IS read briefly during traversal —
     // but the Blob reference is dropped before the next step, so
     // peak heap occupancy is O(1) row, not O(N).
-    if (used - dropped > cap) {
+    if (used - dropped > target) {
         try {
             const FLUSH_AT = 256;
             // Compound `[ItemId, Variant]` keys — the v12 primary key. A bare
@@ -311,15 +386,13 @@ export const evict = async (): Promise<void> => {
             const toRemoveFiles: BlobRef[] = [];
             await db.thumbnails
                 .orderBy('LastUsed')
-                .until(() => used - dropped <= cap)
+                .until(() => used - dropped <= target)
                 .each((row) => {
                     const itemId = row.ItemId;
                     const variant = row.Variant;
                     const byteSize = row.ByteSize;
-                    if (row.Path) {
-                        const ref = refForRow(row);
-                        if (ref) toRemoveFiles.push(ref);
-                    }
+                    const file = reclaimableCoverFile(db, row);
+                    if (file) toRemoveFiles.push(file);
                     // Drop the Blob ref ASAP — see comment block
                     // above. The row object is about to go out of
                     // scope but the Blob is by far its heaviest
@@ -343,11 +416,13 @@ export const evict = async (): Promise<void> => {
                     });
                 }
             }
-            await reclaimEvictedFiles(toRemoveFiles);
+            await reclaimFiles(toRemoveFiles);
         } catch (err) {
             console.warn('[cache] eviction: phase 2 query failed', { err });
         }
     }
+
+    clearThumbnailFileUrls();
 
     console.info('[cache] eviction: dropped', {
         count: droppedCount,
@@ -385,6 +460,7 @@ export const evict = async (): Promise<void> => {
 export const clearAllCacheData = async (): Promise<void> => {
     const db = getActiveCacheDb();
     if (!db) return;
+    const files = await collectFileRefs(db, 'thumbnails');
     await Promise.all([
         db.albums.clear(),
         db.artists.clear(),
@@ -399,6 +475,10 @@ export const clearAllCacheData = async (): Promise<void> => {
         db.thumbnails.clear(),
         clearTrackmaps(),
     ]);
+    thumbnailTotals.delete(db);
+    clearThumbnailFileUrls();
+    // Awaited: a re-sync started right after this writes the same file names.
+    await reclaimFiles(files);
     console.info('[cache] eviction: cleared all cache tables');
 };
 
@@ -408,31 +488,45 @@ export const clearAllCacheData = async (): Promise<void> => {
 export const clearThumbnails = async (): Promise<void> => {
     const db = getActiveCacheDb();
     if (!db) return;
+    const files = await collectFileRefs(db, 'thumbnails');
     await db.thumbnails.clear();
+    thumbnailTotals.delete(db);
+    clearThumbnailFileUrls();
+    await reclaimFiles(files);
     console.info('[cache] eviction: cleared thumbnails');
 };
 
-// Module-load wiring. Listens for thumbnail-write events emitted by
-// `images.ts` and triggers an eviction pass. Debounced to coalesce
-// burst writes (initial library hydration emits many in quick
-// succession; running eviction once per burst is plenty).
-//
-// CRITICAL: skip eviction while a thumbnails sweep is active. The
-// previous implementation ran a full index scan + count fan-out every
-// 250ms during sync, which serialized against the worker pool's writes
-// and was the dominant cause of the 20-30s synchronized stalls the
-// user surfaced via the watchdog logs. The sweep's own completion path
-// now triggers a single eviction pass at the end (see
-// `runThumbnailsSweep` in `sync/thumbnails.ts`).
+let evictScheduled = false;
+
+/**
+ * Check the cap in a while, when the app is idle. Coalesces bursts, and waits
+ * out a running sweep (its writes would serialize against the measurement; the
+ * thumbnail sweep runs its own pass when it ends). The exact measurement is
+ * skipped as long as the running total is known and fits.
+ */
+export const scheduleEvict = (): void => {
+    if (!isQuotaCapped() || evictScheduled) return;
+    evictScheduled = true;
+    runWhenIdle(() => {
+        evictScheduled = false;
+        if (useCacheStore.getState().sweep) {
+            scheduleEvict();
+            return;
+        }
+        void (async () => {
+            const db = getActiveCacheDb();
+            if (!db) return;
+            const { added, counted } = totalFor(db);
+            if (counted !== undefined && counted + added <= (await getCurrentCapBytes())) return;
+            await evict();
+        })();
+    }, EVICT_DELAY_MS);
+};
+
 if (typeof window !== 'undefined') {
-    let pendingTimer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = (): void => {
-        if (useCacheStore.getState().sweep?.entity === 'thumbnails') return;
-        if (pendingTimer !== undefined) return;
-        pendingTimer = setTimeout(() => {
-            pendingTimer = undefined;
-            void evict();
-        }, 250);
-    };
-    window.addEventListener('feishin:thumbnail-written', schedule);
+    window.addEventListener('feishin:thumbnail-written', (event) => {
+        const db = getActiveCacheDb();
+        if (db) totalFor(db).added += (event as CustomEvent<{ bytes: number }>).detail?.bytes ?? 0;
+        scheduleEvict();
+    });
 }

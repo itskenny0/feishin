@@ -123,18 +123,25 @@ function cacheSet(key: string, url: string): void {
     urlCache.set(key, url);
 }
 
-// Blits RGBA pixels into a throwaway (off-DOM) canvas and returns a PNG data URL.
+// Shared by every decode: creating a canvas and its context costs more than the
+// blit, and grids decode a placeholder per new cover while scrolling.
+let canvasContext: CanvasRenderingContext2D | null = null;
+
+// Blits RGBA pixels into an off-DOM canvas and returns a PNG data URL.
 // Returns null if a 2d context is unavailable (should not happen in a browser).
 function rgbaToCanvasDataUrl(
     width: number,
     height: number,
     rgba: ArrayLike<number>,
 ): null | string {
-    const canvas = document.createElement('canvas');
+    canvasContext ??= document
+        .createElement('canvas')
+        .getContext('2d', { willReadFrequently: true });
+    const ctx = canvasContext;
+    if (!ctx) return null;
+    const { canvas } = ctx;
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
     const imageData = ctx.createImageData(width, height);
     imageData.data.set(rgba);
     ctx.putImageData(imageData, 0, 0);

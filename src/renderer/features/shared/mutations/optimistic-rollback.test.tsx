@@ -10,6 +10,7 @@ import { LibraryItem } from '/@/shared/types/domain-types';
 
 vi.mock('/@/renderer/cache', () => ({
     enqueueMutation: vi.fn(() => Promise.reject(new Error('offline'))),
+    useQueuedMutationNetworkMode: () => 'online',
 }));
 vi.mock('/@/shared/components/toast/toast', () => ({ toast: { show: vi.fn() } }));
 

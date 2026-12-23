@@ -1,6 +1,7 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useListContext } from '/@/renderer/context/list-context';
 import { useGenreListFilters } from '/@/renderer/features/genres/hooks/use-genre-list-filters';
 import { useGenreListQuery } from '/@/renderer/features/genres/queries/genres-queries';
 import { EmptyState, EmptyStateProps } from '/@/renderer/features/shared/components/empty-state';
@@ -100,6 +101,14 @@ export const GenreListView = ({
         query: { ...mergedQuery, limit: 1, startIndex: 0 } as GenreListQuery,
         serverId: server.id,
     });
+
+    // The empty state replaces the loader that reports the count.
+    const { setItemCount } = useListContext();
+    const count = countQuery.data?.totalRecordCount;
+
+    useEffect(() => {
+        if (count != null) setItemCount?.(count);
+    }, [count, setItemCount]);
 
     if (countQuery.data?.totalRecordCount === 0) {
         const isFiltered =

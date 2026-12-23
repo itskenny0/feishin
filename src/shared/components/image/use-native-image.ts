@@ -65,7 +65,8 @@ type ThumbnailUrlReleaser = (itemId: string, variant: string, url?: string) => v
 /**
  * Fired by the cache layer (with `detail: { itemId, variant }`) when the
  * exact bucket for a previously-degraded serve lands in Dexie. Consumers
- * holding a degraded adoption re-resolve to pick up the fresh blob.
+ * holding a degraded adoption re-resolve to pick up the fresh blob. Without a
+ * detail (the cache DB just opened) it addresses every one of them.
  */
 export const THUMBNAIL_UPGRADED_EVENT = 'feishin:thumbnail-upgraded';
 
@@ -238,7 +239,7 @@ export function useNativeImage({
         // player's `AnimatePresence initial={false}`) no fade-in either. The
         // resolve effect below acquires the real refcount; this seed takes
         // none (a shared entry can't be revoked within a single frame).
-        if (enabled && request?.cacheItemId && request?.cacheSize && initProbeThumbnailUrlRef) {
+        if (enabled && request?.cacheItemId && initProbeThumbnailUrlRef) {
             const probed = initProbeThumbnailUrlRef(
                 request.cacheItemId,
                 request.variant ?? DEFAULT_VARIANT,
@@ -356,12 +357,7 @@ export function useNativeImage({
         // (`keepSrcOnNextResolveRef`): there we WANT the async path so the
         // freshly-written exact bucket replaces the sibling — a sync peek
         // would just re-serve the same sibling and never upgrade.
-        if (
-            !keepSrcOnNextResolveRef.current &&
-            request.cacheItemId &&
-            request.cacheSize &&
-            peekThumbnailUrlRef
-        ) {
+        if (!keepSrcOnNextResolveRef.current && request.cacheItemId && peekThumbnailUrlRef) {
             const cacheVariant = request.variant ?? DEFAULT_VARIANT;
             const peeked = peekThumbnailUrlRef(request.cacheItemId, cacheVariant, request);
             if (peeked) {
@@ -411,7 +407,8 @@ export function useNativeImage({
                 // fetches, writes Dexie, and returns the blob URL anyway,
                 // so the subsequent network branch is a fall-back for
                 // bundles where the cache module isn't available.
-                if (request.cacheItemId && request.cacheSize) {
+                // (`cacheSize` doesn't gate this: 0 means "original size".)
+                if (request.cacheItemId) {
                     // Prefer the shared refcounted cache so concurrent
                     // mounts of the same item reuse ONE object URL. Falls
                     // back to the per-call resolver when the shared cache
@@ -680,10 +677,22 @@ export function useNativeImage({
     useEffect(() => {
         if (typeof window === 'undefined') return undefined;
         const onUpgraded = (event: Event): void => {
-            const armed = degradedRef.current;
-            const detail = (event as CustomEvent<{ itemId: string; variant: string }>).detail;
-            if (!armed || !detail) return;
-            if (detail.itemId !== armed.itemId || detail.variant !== armed.variant) return;
+            const detail = (
+                event as CustomEvent<
+                    undefined | { itemId: string; replaced?: boolean; variant: string }
+                >
+            ).detail;
+            // A replaced cover keeps its id, so every holder re-resolves, not
+            // only the ones that were served a substitute.
+            const held = requestRef.current;
+            const armed =
+                detail?.replaced && held?.cacheItemId
+                    ? { itemId: held.cacheItemId, variant: held.variant ?? DEFAULT_VARIANT }
+                    : degradedRef.current;
+            if (!armed) return;
+            if (detail && (detail.itemId !== armed.itemId || detail.variant !== armed.variant)) {
+                return;
+            }
             degradedRef.current = null;
             loadedRequestSignatureRef.current = null;
             keepSrcOnNextResolveRef.current = true;

@@ -5,6 +5,7 @@ import type {
     RemoteTargetStatus,
 } from '/@/renderer/features/jellyfin-remote-target/types';
 
+import isEqual from 'lodash/isEqual';
 import { create } from 'zustand';
 
 /**
@@ -213,6 +214,20 @@ export const useRemoteTargetStore = create<RemoteTargetState>((set) => ({
                 // back to an incomplete shape.
                 const { playState: incomingPlayState, ...incomingTopLevel } = incoming;
                 let mirrored: RemoteMirrored = { ...s.mirrored, ...incomingTopLevel };
+
+                // Both lanes rebuild these from the wire on every frame. Keep
+                // the previous reference while the content is the same, so the
+                // player UI does not re-render on each of them.
+                for (const key of [
+                    'capabilities',
+                    'nowPlayingItem',
+                    'queue',
+                    'upcomingItemIds',
+                ] as const) {
+                    if (key in incoming && isEqual(mirrored[key], s.mirrored[key])) {
+                        mirrored = { ...mirrored, [key]: s.mirrored[key] };
+                    }
+                }
 
                 // Apply the playState merge then revert held fields that
                 // disagree with their optimistic expectation.
@@ -505,15 +520,10 @@ export const useRemoteTargetStore = create<RemoteTargetState>((set) => ({
                           // last-server devices into the picker until the
                           // next tick lands.
                           //
-                          // Finding 3: do NOT clear `holds` here. The poller hook
-                          // tears the poller down on every isPickerOpen flip, so
-                          // opening the device picker while connected used to wipe
-                          // every in-flight optimistic hold (pause/seek/skip) —
-                          // the exact snap-back the hold system prevents. Holds
-                          // are only meaningful with a target, and `clearTarget`
-                          // already resets them, so a genuine target teardown is
-                          // still covered. Picker open/close no longer destroys
-                          // holds.
+                          // Finding 3: do NOT clear `holds` here. A poller
+                          // restart (e.g. a token refresh) must not wipe the
+                          // in-flight optimistic holds; `clearTarget` already
+                          // resets them when the target goes away.
                           deviceList: [],
                           hasPolledOnce: false,
                           pollError: null,

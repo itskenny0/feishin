@@ -2,7 +2,7 @@ import type { LibraryCacheDb } from '../db';
 import type { CachedGenre } from '../types';
 import type { SweepContext } from './sweep';
 
-import { runSweep } from './sweep';
+import { ALL_MUSIC_FOLDERS, runSweep } from './sweep';
 
 import { controller } from '/@/renderer/api/controller';
 import { GenreListSort, ServerListItem, SortOrder } from '/@/shared/types/domain-types';
@@ -18,6 +18,7 @@ const fetchGenresPage =
             apiClientProps: { serverId: server.id, signal },
             query: {
                 limit,
+                musicFolderId: ALL_MUSIC_FOLDERS,
                 sortBy: GenreListSort.NAME,
                 sortOrder: SortOrder.ASC,
                 startIndex,
@@ -43,7 +44,7 @@ const writeGenresPage = async (db: LibraryCacheDb, items: CachedGenre[]): Promis
     await db.genres.bulkPut(items);
 };
 
-export const runGenresSweep = (ctx: SweepContext, server: ServerListItem): Promise<void> => {
+export const runGenresSweep = (ctx: SweepContext, server: ServerListItem): Promise<boolean> => {
     console.info('[cache] sweep:genres dispatching with server', {
         baseUrl: server.url,
         serverId: server.id,
@@ -51,6 +52,7 @@ export const runGenresSweep = (ctx: SweepContext, server: ServerListItem): Promi
     return runSweep<CachedGenre>({
         ctx,
         fetchPage: fetchGenresPage(server),
+        reconcile: { id: (row) => row.Id },
         writePage: writeGenresPage,
     });
 };

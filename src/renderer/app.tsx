@@ -1,11 +1,11 @@
 /* eslint-disable perfectionist/sort-imports */
+import { Capacitor } from '@capacitor/core';
 import { type CSSVariablesResolver, MantineProvider } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
 import 'overlayscrollbars/overlayscrollbars.css';
 import '/styles/overlayscrollbars.css';
 import '/styles/touch-overrides.css';
 import '@mantine/core/styles.css';
-import '@mantine/dates/styles.css';
 import '@mantine/notifications/styles.css';
 import isElectron from 'is-electron';
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,7 +17,6 @@ import { WebAudioContext } from '/@/renderer/features/player/context/webaudio-co
 import { useDocumentTitle } from '/@/renderer/features/shared/hooks/use-document-title';
 import {
     useAndroidBackButton,
-    useAndroidBodyFlag,
     useAndroidForceFullVolume,
     useAndroidKeepAwake,
     useAndroidStatusBar,
@@ -105,11 +104,20 @@ const AppShell = memo(function AppShell() {
     // flip the console-capture out of `[boot]` mode so subsequent log
     // entries are tagged at steady-state. Cheap, idempotent, runs once.
     useEffect(() => {
+        document.getElementById('boot-indicator')?.remove();
         markConsoleCaptureMounted();
         // Perf: AppShell's first commit = React has flushed past createRoot.
         // `perfNow()` is relative to navigation start, so this is the cold
         // boot-to-interactive time.
         perfLog('boot:app-mount', { ms: Math.round(perfNow()) });
+
+        // The native launch splash stays up until told otherwise. Not deferred
+        // to an animation frame: Android draws none while the splash is up.
+        if (Capacitor.isNativePlatform()) {
+            import('@capacitor/splash-screen')
+                .then(({ SplashScreen }) => SplashScreen.hide())
+                .catch((error) => console.warn('[boot] failed to hide the splash screen', error));
+        }
     }, []);
 
     const webAudioProvider = useMemo(() => {
@@ -240,7 +248,6 @@ const AndroidNativeEffect = () => {
     useAndroidStatusBar();
     useAndroidBackButton();
     useAndroidKeepAwake();
-    useAndroidBodyFlag();
     useAndroidForceFullVolume();
 
     return null;

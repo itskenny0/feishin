@@ -1,17 +1,26 @@
-import { renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { useEffect, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     CrossfadeImageInputs,
     useCrossfadeImageSlots,
 } from '/@/renderer/features/player/hooks/use-crossfade-image-slots';
 
-const render = (initial: CrossfadeImageInputs) =>
-    renderHook((props: CrossfadeImageInputs) => useCrossfadeImageSlots(props), {
-        initialProps: initial,
-    });
+type RenderInputs = Omit<CrossfadeImageInputs, 'nextSongKey'>;
+
+const render = (initial: RenderInputs) =>
+    renderHook(
+        (props: RenderInputs) => useCrossfadeImageSlots({ nextSongKey: undefined, ...props }),
+        {
+            initialProps: initial,
+        },
+    );
 
 describe('useCrossfadeImageSlots', () => {
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
     it('seeds the top slot from the current image and starts on slot 0', () => {
         const { result } = render({
             currentImageUrl: 'blob:current',
@@ -99,109 +108,145 @@ describe('useCrossfadeImageSlots', () => {
         expect(result.current.topImage).toBe('blob:song3');
     });
 
-    // The crossfade artifact (device, 2026-07-03): `useCachedItemImageUrl`
-    // seeds its `displaySrc` synchronously only on mount; on a REQUEST change
-    // (song advance) it re-resolves in an effect, so on the render where the
-    // song flips A→B, `currentImageUrl` is a render behind and STILL holds A's
-    // URL. The inactive slot, however, was pre-seeded with B's cover (as the
-    // `next` image) on a prior render. The flip must adopt that pre-seeded
-    // upcoming cover into the newly-active slot — NOT the stale
-    // `currentImageUrl`, which is what briefly flashed the just-left cover back
-    // in (for seconds, when B was uncached).
-    it('shows the pre-seeded upcoming cover, not the render-behind previous URL, on flip', () => {
-        const { rerender, result } = render({
-            currentImageUrl: 'blob:songA',
-            nextImageUrl: 'blob:songB',
-            songKey: 'song-A',
+    // `useCachedItemImageUrl` re-resolves in an effect, so both URLs are one
+    // render behind on a song change. These run the hook behind a resolver with
+    // that same lag.
+    describe('with URLs that lag one render', () => {
+        interface Track {
+            cover?: string;
+            explicit?: boolean;
+            key: string;
+        }
+
+        const useLaggingUrl = (url: string | undefined) => {
+            const [resolved, setResolved] = useState(url);
+            useEffect(() => setResolved(url), [url]);
+            return resolved;
+        };
+
+        const renderQueue = (current: Track, next?: Track) => {
+            const frames: Array<string | undefined> = [];
+            const hook = renderHook(
+                ({ current, next }: { current: Track; next?: Track }) => {
+                    const currentImageUrl = useLaggingUrl(current.cover);
+                    const nextImageUrl = useLaggingUrl(next?.cover);
+                    const slots = useCrossfadeImageSlots({
+                        currentExplicit: current.explicit,
+                        currentImageUrl,
+                        nextExplicit: next?.explicit,
+                        nextImageUrl,
+                        nextSongKey: next?.key,
+                        songKey: current.key,
+                    });
+                    const active =
+                        slots.current === 0
+                            ? { explicit: slots.topExplicit, image: slots.topImage }
+                            : { explicit: slots.bottomExplicit, image: slots.bottomImage };
+                    const suffix = active.explicit ? ' explicit' : '';
+                    frames.push(`${slots.current}:${active.image}${suffix}`);
+                    return active;
+                },
+                { initialProps: { current, next } },
+            );
+            return {
+                frames,
+                play: (current: Track, next?: Track) => {
+                    frames.length = 0;
+                    hook.rerender({ current, next });
+                },
+                result: hook.result,
+            };
+        };
+
+        const a = { cover: 'blob:A', key: 'a' };
+        const b = { cover: 'blob:B', key: 'b' };
+        const c = { cover: 'blob:C', key: 'c' };
+        const d = { cover: 'blob:D', key: 'd' };
+        const noArt = { cover: undefined, key: 'no-art' };
+
+        it('flips straight to the seeded cover on every advance', () => {
+            const { frames, play } = renderQueue(a, b);
+
+            play(b, c);
+            expect(new Set(frames)).toEqual(new Set(['0:blob:A', '1:blob:B']));
+
+            // The second advance used to flip in the outgoing cover first.
+            play(c, d);
+            expect(new Set(frames)).toEqual(new Set(['0:blob:C', '1:blob:B']));
         });
 
-        // Inactive (bottom) slot now holds B's cover, pre-seeded as `next`.
-        expect(result.current.bottomImage).toBe('blob:songB');
-
-        // Song advances A→B, but the async resolver has not re-run yet:
-        // `currentImageUrl` is a render behind and still reports A's URL, while
-        // `nextImageUrl` has moved on to C.
-        rerender({
-            currentImageUrl: 'blob:songA',
-            nextImageUrl: 'blob:songC',
-            songKey: 'song-B',
+        it('shows no cover for a song without one, not the previous cover', () => {
+            const { play, result } = renderQueue(a, b);
+            play(b, noArt);
+            play(noArt, c);
+            act(() => void vi.advanceTimersByTime(300));
+            expect(result.current.image).toBeUndefined();
         });
 
-        expect(result.current.current).toBe(1);
-        // The newly-active slot shows B (the pre-seeded upcoming cover) — the
-        // stale A URL must NOT contaminate it.
-        expect(result.current.bottomImage).toBe('blob:songB');
-        expect(result.current.bottomImage).not.toBe('blob:songA');
-        // Outgoing/inactive slot pre-seeds the new upcoming track (C).
-        expect(result.current.topImage).toBe('blob:songC');
+        it('shows the cover of a song that was not the seeded next', () => {
+            const { frames, play } = renderQueue(b, c);
+            play(a, b);
+            // Straight from the outgoing cover: no frame without a cover, and
+            // none with the seeded cover of `c`.
+            expect(new Set(frames)).toEqual(new Set(['0:blob:B', '1:blob:A']));
+        });
+
+        it('keeps the explicit flag of the outgoing cover until the flip', () => {
+            const { frames, play } = renderQueue({ ...a, explicit: true }, b);
+            play(b, c);
+            expect(new Set(frames)).toEqual(new Set(['0:blob:A explicit', '1:blob:B']));
+        });
+
+        it('takes the explicit flag from the song itself on a jump', () => {
+            const { play, result } = renderQueue(a, b);
+            play({ ...d, explicit: true });
+            expect(result.current).toEqual({ explicit: true, image: 'blob:D' });
+        });
+
+        it('keeps the cover on a jump within one album', () => {
+            const { play, result } = renderQueue(a, noArt);
+            play({ ...a, key: 'a-track-5' }, b);
+            expect(result.current.image).toBe('blob:A');
+        });
     });
 
-    // No cross-song contamination across rapid, faster-than-resolution flips:
-    // A→B→C where `currentImageUrl` is always a render behind. Each flip must
-    // land the correctly pre-seeded upcoming cover in the active slot and never
-    // resurrect a two-songs-ago cover, even before the current song resolves.
-    it('never lets a past cover contaminate the active slot across rapid flips', () => {
-        const { rerender, result } = render({
-            currentImageUrl: 'blob:songA',
-            nextImageUrl: 'blob:songB',
-            songKey: 'song-A',
-        });
-
-        // A→B: current is a render behind (still A); next has advanced to C.
-        rerender({
-            currentImageUrl: 'blob:songA',
-            nextImageUrl: 'blob:songC',
-            songKey: 'song-B',
-        });
-        expect(result.current.current).toBe(1);
-        expect(result.current.bottomImage).toBe('blob:songB');
-        expect(result.current.bottomImage).not.toBe('blob:songA');
-
-        // B→C before B ever resolved: current is a render behind (now B); next
-        // has advanced to D. The active slot must show C (pre-seeded on the
-        // previous flip), NOT B (previous song) and certainly NOT A.
-        rerender({
-            currentImageUrl: 'blob:songB',
-            nextImageUrl: 'blob:songD',
-            songKey: 'song-C',
-        });
-        expect(result.current.current).toBe(0);
-        expect(result.current.topImage).toBe('blob:songC');
-        expect(result.current.topImage).not.toBe('blob:songB');
-        expect(result.current.topImage).not.toBe('blob:songA');
-
-        // C finally resolves for the (unchanged) current song — a legitimate
-        // same-song adoption, and a no-op here since C already shows.
-        rerender({
-            currentImageUrl: 'blob:songC',
-            nextImageUrl: 'blob:songD',
-            songKey: 'song-C',
-        });
-        expect(result.current.topImage).toBe('blob:songC');
-    });
-
-    it('adopts a late URL into the bottom slot after a flip', () => {
-        const { rerender, result } = render({
-            currentImageUrl: 'blob:song1',
-            nextImageUrl: undefined,
-            songKey: 'song-1',
-        });
-
-        // Skip to a song whose cover has not resolved yet.
-        rerender({
-            currentImageUrl: undefined,
-            nextImageUrl: undefined,
-            songKey: 'song-2',
-        });
-        expect(result.current.current).toBe(1);
-        expect(result.current.bottomImage).toBeUndefined();
-
-        rerender({
+    describe('when the new cover is still loading', () => {
+        const skipToUnresolved = () => {
+            const hook = render({
+                currentImageUrl: 'blob:song1',
+                nextImageUrl: undefined,
+                songKey: 'song-1',
+            });
+            hook.rerender({
+                currentImageUrl: undefined,
+                nextImageUrl: undefined,
+                songKey: 'song-2',
+            });
+            return hook;
+        };
+        const resolved = {
             currentImageUrl: 'blob:song2-late',
             nextImageUrl: undefined,
             songKey: 'song-2',
+        };
+
+        it('holds the outgoing cover and flips when the new one arrives', () => {
+            const { rerender, result } = skipToUnresolved();
+            act(() => void vi.advanceTimersByTime(100));
+            expect(result.current).toMatchObject({ current: 0, topImage: 'blob:song1' });
+
+            rerender(resolved);
+            expect(result.current).toMatchObject({ bottomImage: 'blob:song2-late', current: 1 });
         });
-        expect(result.current.bottomImage).toBe('blob:song2-late');
+
+        it('flips to no cover after the hold and adopts a later URL', () => {
+            const { rerender, result } = skipToUnresolved();
+            act(() => void vi.advanceTimersByTime(300));
+            expect(result.current).toMatchObject({ bottomImage: undefined, current: 1 });
+
+            rerender(resolved);
+            expect(result.current).toMatchObject({ bottomImage: 'blob:song2-late', current: 1 });
+        });
     });
 
     it('tracks explicit flags through flips', () => {

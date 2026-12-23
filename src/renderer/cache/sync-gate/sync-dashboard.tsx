@@ -8,6 +8,7 @@ import type { EntityType } from '../types';
 import type { GateEntity } from './gate-state';
 import type { SyncRunnerState } from './use-sync-runner';
 
+import { estimateBytes } from '../eviction';
 import { formatBytes, formatCount } from '../format';
 import { useCacheStore } from '../store';
 import { useSmoothSweep } from '../use-smooth-sweep';
@@ -46,10 +47,17 @@ export const SyncDashboard = ({ onContinueAnyway, runner }: SyncDashboardProps) 
     const entityCounts = useCacheStore((s) => s.entityCounts);
     const hydrationStates = useCacheStore((s) => s.hydrationStates);
     const bytesUsed = useCacheStore((s) => s.bytesUsed);
+    const setBytesUsed = useCacheStore((s) => s.actions.setBytesUsed);
     const entityToggles = useSettingsStore((s) => s.localCache.entities);
 
     const entities = useMemo(() => enabledGateEntities(entityToggles), [entityToggles]);
     const currentEntity = smooth.entity as EntityType | undefined;
+
+    // The size readout only shows between sweeps; measuring during one would
+    // slow its writes.
+    useEffect(() => {
+        if (!currentEntity) void estimateBytes().then(setBytesUsed);
+    }, [currentEntity, setBytesUsed]);
 
     // Overall progress: each completed (full) entity is one whole unit; the
     // entity currently sweeping contributes a fraction from the live sweep.
@@ -104,12 +112,21 @@ export const SyncDashboard = ({ onContinueAnyway, runner }: SyncDashboardProps) 
             const sec = runner.nextRetryAt
                 ? Math.max(0, Math.ceil((runner.nextRetryAt - now) / 1000))
                 : undefined;
-            return t('page.syncGate.retryScheduled', {
-                count: runner.failureCount,
-                defaultValue:
-                    'Sync was interrupted (attempt {{count}}). Retrying automatically{{when}}…',
-                when: sec !== undefined ? ` in ${sec}s` : '',
-            });
+            return sec === undefined
+                ? t('page.syncGate.retryScheduled', {
+                      count: runner.failureCount,
+                      defaultValue:
+                          'Sync was interrupted (attempt {{count}}). Retrying automatically…',
+                  })
+                : t('page.syncGate.retryScheduledIn', {
+                      count: runner.failureCount,
+                      defaultValue:
+                          'Sync was interrupted (attempt {{count}}). Retrying automatically in {{seconds}}s…',
+                      seconds: sec,
+                  });
+        }
+        if (sweeping && smooth.paused) {
+            return t('page.syncGate.pausedOffline', { defaultValue: 'Paused (offline)' });
         }
         if (sweeping && currentEntity) {
             return t('page.syncGate.syncingEntity', {
@@ -136,7 +153,7 @@ export const SyncDashboard = ({ onContinueAnyway, runner }: SyncDashboardProps) 
                 <p className={styles.subheading}>
                     {t('page.syncGate.subheading', {
                         defaultValue:
-                            "We're caching your library's metadata — track, album and artist info plus artwork — so everything loads instantly and works offline. The songs themselves aren't downloaded here. This runs once; keep the app open until it finishes.",
+                            "We're caching your library's metadata - track, album and artist info plus artwork - so everything loads instantly and works offline. The songs themselves aren't downloaded here. This runs once; keep the app open until it finishes.",
                     })}
                 </p>
 
@@ -244,7 +261,7 @@ export const SyncDashboard = ({ onContinueAnyway, runner }: SyncDashboardProps) 
                             <span className={styles.escapeHint}>
                                 {t('page.syncGate.continueHint', {
                                     defaultValue:
-                                        'Sync keeps failing. You can enter the app now — caching will resume in the background, but some screens may be incomplete until it finishes.',
+                                        'Sync keeps failing. You can enter the app now - caching will resume in the background, but some screens may be incomplete until it finishes.',
                                 })}
                             </span>
                         </div>

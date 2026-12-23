@@ -38,7 +38,6 @@
     z-index: 0;
     overflow: hidden;
     pointer-events: none;
-    mix-blend-mode: screen;
     opacity: 0.32;
     clip-path: polygon(0 0, 100% 0, 100% 50%, 0 50%);
     transform: scaleY(2);
@@ -54,7 +53,7 @@
  * Spotify-style album-art tint behind the mini-player.
  *
  * --playerbar-art-tint is set by the parent <Playerbar> from
- * useDominantColor(currentSong.imageUrl). When a track plays the bar
+ * useCurrentSongColor(). When a track plays the bar
  * picks up a soft wash of the cover's dominant colour, which makes
  * "Sweet Lemonade" by Rusty Cage feel red, "AWAKENING" feel blue,
  * etc. The fallback `transparent` keeps the bar flat-themed when
@@ -105,10 +104,11 @@
 
 /*
  * Spotify-style thin progress strip at the bottom of the mini-player.
- * Sits absolutely anchored to the bar's bottom edge; the inner bar's
- * width is driven by --mobile-playerbar-progress (set inline from the
- * playback timestamp). 2px tall keeps it informative without competing
- * with the controls above.
+ * Sits absolutely anchored to the bar's bottom edge; the inner bar is
+ * shifted by --mobile-playerbar-progress (set inline from the playback
+ * timestamp). A transform avoids a layout per tick, and there is no
+ * transition because each tick moves the bar by about a pixel at most.
+ * 2px tall keeps it informative without competing with the controls above.
  */
 .progress {
     position: absolute;
@@ -122,10 +122,10 @@
 }
 
 .progress-fill {
-    width: var(--mobile-playerbar-progress, 0%);
+    width: 100%;
     height: 100%;
     background: var(--theme-colors-primary-filled);
-    transition: width 250ms linear;
+    transform: translateX(calc(var(--mobile-playerbar-progress, 0%) - 100%));
 }
 
 .content-wrapper {
@@ -221,6 +221,13 @@
         min-width: 44px;
         min-height: 44px;
     }
+
+    /* The "more" button sits next to the title, where a near miss opens the
+       fullscreen player. 32px is the tallest that fits the three-line stack. */
+    .line-item button {
+        min-width: 36px;
+        min-height: 32px;
+    }
 }
 
 /*
@@ -268,11 +275,6 @@
  * grows to 64px (still inside the 90px playerbar height with 13px of
  * vertical margin top + bottom) and the inner padding opens up.
  *
- * The metadata-stack max-width is also slightly relaxed so song titles
- * and album names get a few extra characters of headroom before they
- * truncate — at 412px we have ~190px of metadata width vs. ~165px on
- * smaller phones.
- *
  * The transport ActionIcon footprint is bumped from the 44×44 touch-
  * target floor to 48×48 so the prev/play/next buttons feel deliberate
  * rather than minimum-spec.
@@ -294,11 +296,6 @@
 
     .metadata-stack {
         gap: 0.05rem;
-
-        /* Bias more width to the metadata column on big-phone — at 412
-           the controls cluster is ~150px wide and we have plenty of
-           runway for a longer title/album. */
-        max-width: 60%;
     }
 
     .controls-wrapper {

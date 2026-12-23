@@ -17,6 +17,12 @@ describe('backoffDelayMs', () => {
     it('caps at the max', () => {
         expect(backoffDelayMs(20)).toBe(60_000);
     });
+
+    it('waits longer in the background', () => {
+        expect(backoffDelayMs(0, true)).toBe(0);
+        expect(backoffDelayMs(1, true)).toBe(30_000);
+        expect(backoffDelayMs(20, true)).toBe(600_000);
+    });
 });
 
 describe('canContinueAnyway', () => {

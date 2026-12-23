@@ -27,13 +27,14 @@ export const TrackActionSheet = ({ onClose, onRemoveFromQueue, track }: TrackAct
     const [view, setView] = useState<TrackActionSheetView>('root');
     const confirmedSend = useConfirmedSend();
     const sendAcked = useSendAcked();
-    const { pendingKey, run } = useAckedAction();
+    const { pendingKey, reset, run } = useAckedAction();
     // A play-type/track-radio pick here can trigger the "discard the
     // queue?" confirm sheet (shell.tsx) — step aside while it's up instead
     // of stacking two sheets.
     const queueReplaceConfirmPending = !!useQueueReplaceConfirm();
 
     const handleClose = () => {
+        reset();
         onClose();
         // Reset after the close animation finishes so a reopen doesn't flash
         // the previously drilled-into view.

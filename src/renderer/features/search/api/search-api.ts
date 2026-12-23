@@ -11,24 +11,36 @@ import {
     searchSongsLocal,
     writeSnapshot,
 } from '/@/renderer/cache';
+import { getNavigatorOnline } from '/@/renderer/lib/network-status';
 import { QueryHookArgs } from '/@/renderer/lib/react-query';
-import {
-    Album,
-    AlbumArtist,
-    SearchQuery,
-    SearchResponse,
-    Song,
-} from '/@/shared/types/domain-types';
+import { SearchQuery, SearchResponse } from '/@/shared/types/domain-types';
 
 const SEARCH_PAGE_SIZE = 4;
+// The app-wide default in lib/react-query.ts.
+const SEARCH_STALE_TIME = 1000 * 60 * 5;
 
-// One-in-ten sampling so a debounced search bar that fires four queryFns
-// per keystroke (three entity sections + the synchronous local hits per
-// section) doesn't flood devtools. Counter is module-scoped so every
+interface InfiniteSearchArgs {
+    enabled?: boolean;
+    searchTerm: string;
+    serverId: string | undefined;
+}
+
+type SearchEntity = 'albumArtists' | 'albums' | 'songs';
+
+type SearchItem = SearchResponse[SearchEntity][number];
+
+// `hasMore` says whether the server may hold further pages. Pages built only
+// from the local index never do, so a follow-up fetch cannot cancel the page 0
+// request that is still waiting for the server. `unanswered` marks a page 0 the
+// server did not answer for.
+type SearchPage = SearchResponse & { hasMore?: boolean; unanswered?: boolean };
+
+// One-in-ten sampling so a debounced search bar that fires three queryFns
+// per keystroke doesn't flood devtools. Counter is module-scoped so every
 // section shares the same sampling window.
 let searchUiLogCounter = 0;
 const logSearchUiHitSampled = (
-    entity: 'albumArtists' | 'albums' | 'songs',
+    entity: SearchEntity,
     info: { localCount: number; ms: number; q: string },
 ): void => {
     searchUiLogCounter += 1;
@@ -37,44 +49,147 @@ const logSearchUiHitSampled = (
     }
 };
 
-// Build a SearchResponse shape from a single-entity local hit list so we
-// can write it into the snapshot map under the same key the network call
-// will eventually produce. Only the first page (startIndex 0) is seeded;
-// fuse.js doesn't model paging in any meaningful way and the user would
-// be served by the network result by the time they click "view more".
-const buildLocalAlbumArtistsResponse = (items: AlbumArtist[]): SearchResponse => ({
-    albumArtists: items.slice(0, SEARCH_PAGE_SIZE),
-    albums: [],
-    songs: [],
+const pageRequest = (entity: SearchEntity, startIndex: number) => ({
+    albumArtistLimit: entity === 'albumArtists' ? SEARCH_PAGE_SIZE : 0,
+    albumArtistStartIndex: entity === 'albumArtists' ? startIndex : 0,
+    albumLimit: entity === 'albums' ? SEARCH_PAGE_SIZE : 0,
+    albumStartIndex: entity === 'albums' ? startIndex : 0,
+    songLimit: entity === 'songs' ? SEARCH_PAGE_SIZE : 0,
+    songStartIndex: entity === 'songs' ? startIndex : 0,
 });
 
-const buildLocalAlbumsResponse = (items: Album[]): SearchResponse => ({
-    albumArtists: [],
-    albums: items.slice(0, SEARCH_PAGE_SIZE),
-    songs: [],
-});
+/**
+ * Local-first paged search: page 0 shows the local index hits as soon as they
+ * resolve, and the server page then updates those rows in place and appends
+ * what only the server knows about, so nothing on screen is taken away.
+ */
+const searchInfiniteOptions = (
+    entity: SearchEntity,
+    searchLocal: (query: string, limit: number) => Promise<SearchItem[]>,
+    { enabled = true, searchTerm, serverId }: InfiniteSearchArgs,
+) => {
+    const queryKey = queryKeys.search.infiniteList(serverId ?? '', entity, searchTerm);
+    const toPage = (items: SearchItem[], hasMore: boolean): SearchPage =>
+        Object.assign({ albumArtists: [], albums: [], hasMore, songs: [] }, { [entity]: items });
 
-const buildLocalSongsResponse = (items: Song[]): SearchResponse => ({
-    albumArtists: [],
-    albums: [],
-    songs: items.slice(0, SEARCH_PAGE_SIZE),
-});
+    return infiniteQueryOptions({
+        enabled: Boolean(serverId && searchTerm && enabled),
+        getNextPageParam: (lastPage: SearchPage, allPages: SearchPage[]) =>
+            lastPage.hasMore ? allPages.length * SEARCH_PAGE_SIZE : undefined,
+        initialPageParam: 0,
+        // The default 'online' mode would pause the query offline, and the
+        // local index would never be asked.
+        networkMode: 'always',
+        placeholderData: (previous, previousQuery) => {
+            const snapshot = readSnapshot<InfiniteData<SearchPage, number>>(queryKey);
+            if (snapshot) return snapshot;
+            // While a refined term is in flight keep the previous term's rows.
+            if (!searchTerm || previousQuery?.queryKey[0] !== serverId) return undefined;
+            return previous?.pages.some((page) => page[entity].length > 0) ? previous : undefined;
+        },
+        queryFn: async ({ client, pageParam, signal }) => {
+            if (!serverId) throw new Error('serverId required');
+            const startIndex = pageParam;
+            const t0 = performance.now();
 
-const seedSnapshotWithLocalPage = (
-    queryKey: ReturnType<typeof queryKeys.search.infiniteList>,
-    page: SearchResponse,
-): void => {
-    // Only seed when there's no existing snapshot, or the existing
-    // snapshot is single-page (i.e. the previous network result hasn't
-    // overwritten it). Re-seeding on every keystroke would clobber a
-    // multi-page network result the user has already paged through.
-    const existing = readSnapshot<InfiniteData<SearchResponse, number>>(queryKey);
-    if (existing && existing.pages.length > 0) return;
-    const snapshot: InfiniteData<SearchResponse, number> = {
-        pageParams: [0],
-        pages: [page],
-    };
-    writeSnapshot(queryKey, snapshot);
+            let localHits: SearchItem[] = [];
+            let settled = false;
+            const localPromise =
+                startIndex === 0 && searchTerm.trim()
+                    ? searchLocal(searchTerm, SEARCH_PAGE_SIZE).then((hits) => {
+                          localHits = hits.slice(0, SEARCH_PAGE_SIZE);
+                          logSearchUiHitSampled(entity, {
+                              localCount: localHits.length,
+                              ms: Math.round(performance.now() - t0),
+                              q: searchTerm,
+                          });
+                          // Paint the local hits while the request is still out,
+                          // unless this term already has results on screen.
+                          if (
+                              !settled &&
+                              !signal.aborted &&
+                              localHits.length > 0 &&
+                              client.getQueryData(queryKey) === undefined &&
+                              !readSnapshot(queryKey)
+                          ) {
+                              client.setQueryData(queryKey, {
+                                  pageParams: [0],
+                                  pages: [{ ...toPage(localHits, false), unanswered: true }],
+                              });
+                          }
+                      })
+                    : Promise.resolve();
+            // The network path does not wait for the index; a broken index
+            // must not turn into an unhandled rejection.
+            const localDone = localPromise.catch(() => undefined);
+
+            const readPages = () => client.getQueryData<InfiniteData<SearchPage, number>>(queryKey);
+            // A refetch that cannot reach the server must not swap the rows on
+            // screen for the smaller local set.
+            const localPage = async () => {
+                await localDone;
+                const current =
+                    readPages() ?? readSnapshot<InfiniteData<SearchPage, number>>(queryKey);
+                return { ...(current?.pages[0] ?? toPage(localHits, false)), unanswered: true };
+            };
+
+            // A request made offline can hang for a long time in a WebView.
+            if (startIndex === 0 && !getNavigatorOnline()) return localPage();
+
+            let response: SearchResponse;
+            try {
+                response = await api.controller.search({
+                    apiClientProps: { serverId, signal },
+                    query: { ...pageRequest(entity, startIndex), query: searchTerm },
+                });
+            } catch (err) {
+                // Pages beyond the first have no local equivalent.
+                if (startIndex !== 0) throw err;
+                return localPage();
+            } finally {
+                settled = true;
+            }
+
+            const serverItems: SearchItem[] = response[entity];
+            // The server found nothing: the fuzzy local index may still have hits.
+            if (startIndex === 0 && serverItems.length === 0) await localDone;
+
+            // Only the pages before this one: during a refetch the cache still
+            // holds the old copy of this page.
+            const shown: SearchItem[] =
+                startIndex === 0
+                    ? localHits
+                    : (readPages()
+                          ?.pages.slice(0, startIndex / SEARCH_PAGE_SIZE)
+                          .flatMap((page): SearchItem[] => page[entity]) ?? []);
+            const shownIds = new Set(shown.map((item) => item.id));
+            const added = serverItems.filter((item) => !shownIds.has(item.id));
+            const serverById = new Map(serverItems.map((item) => [item.id, item]));
+            const page = toPage(
+                startIndex === 0
+                    ? [...localHits.map((item) => serverById.get(item.id) ?? item), ...added]
+                    : added,
+                serverItems.length >= SEARCH_PAGE_SIZE,
+            );
+
+            // A remount on the same term paints these before any lookup.
+            const kept =
+                startIndex === 0
+                    ? undefined
+                    : readSnapshot<InfiniteData<SearchPage, number>>(queryKey);
+            writeSnapshot(queryKey, {
+                pageParams: [...(kept?.pageParams ?? []), startIndex],
+                pages: [...(kept?.pages ?? []), page],
+            });
+
+            return page;
+        },
+        queryKey,
+        // Stale at once, so coming back to the term or reconnecting asks the
+        // server again. This includes a request cancelled by leaving the term,
+        // which leaves the early local paint behind as the result.
+        staleTime: (query) => (query.state.data?.pages[0]?.unanswered ? 0 : SEARCH_STALE_TIME),
+    });
 };
 
 export const searchQueries = {
@@ -90,290 +205,10 @@ export const searchQueries = {
             ...args.options,
         });
     },
-    searchAlbumArtistsInfinite: (args: {
-        enabled?: boolean;
-        searchTerm: string;
-        serverId: string | undefined;
-    }) => {
-        const { enabled = true, searchTerm, serverId } = args;
-        const queryKey = queryKeys.search.infiniteList(serverId ?? '', 'albumArtists', searchTerm);
-        return infiniteQueryOptions({
-            enabled: Boolean(serverId && searchTerm && enabled),
-            getNextPageParam: (lastPage: SearchResponse, allPages: SearchResponse[]) => {
-                const len = lastPage.albumArtists.length;
-                if (len < SEARCH_PAGE_SIZE) return undefined;
-                return allPages.length * SEARCH_PAGE_SIZE;
-            },
-            initialPageParam: 0,
-            // Synchronous render of any snapshot we have for this exact
-            // search-term key. The snapshot map is populated by both the
-            // local fuse hits below AND any previously-completed network
-            // result. The placeholder stays in place until the network
-            // promise resolves, at which point react-query swaps in the
-            // authoritative fresh page set.
-            placeholderData: () => readSnapshot<InfiniteData<SearchResponse, number>>(queryKey),
-            queryFn: async ({ pageParam, signal }) => {
-                if (!serverId) throw new Error('serverId required');
-                const startIndex = (pageParam ?? 0) as number;
-                const t0 = performance.now();
-
-                // Fire local fuse lookup in parallel with the network so we
-                // pay zero extra latency on the hot path and have results
-                // ready to return immediately on network failure.
-                const localPromise =
-                    startIndex === 0 && searchTerm.trim()
-                        ? searchArtistsLocal(searchTerm, SEARCH_PAGE_SIZE)
-                        : Promise.resolve([] as AlbumArtist[]);
-
-                let fresh: SearchResponse;
-                try {
-                    fresh = await api.controller.search({
-                        apiClientProps: { serverId, signal },
-                        query: {
-                            albumArtistLimit: SEARCH_PAGE_SIZE,
-                            albumArtistStartIndex: startIndex,
-                            albumLimit: 0,
-                            albumStartIndex: 0,
-                            query: searchTerm,
-                            songLimit: 0,
-                            songStartIndex: 0,
-                        },
-                    });
-                } catch (err) {
-                    // Offline / network failure — return fuse results for
-                    // the first page so the UI shows something useful. Pages
-                    // beyond the first have no local equivalent, so re-throw.
-                    if (startIndex !== 0) throw err;
-                    const localArtists = await localPromise;
-                    logSearchUiHitSampled('albumArtists', {
-                        localCount: localArtists.length,
-                        ms: Math.round(performance.now() - t0),
-                        q: searchTerm,
-                    });
-                    return buildLocalAlbumArtistsResponse(localArtists);
-                }
-
-                // Network succeeded — seed the snapshot with local fuse hits in
-                // the background (never await) so the Fuse index build (1-2s for
-                // large libraries) doesn't block the queryFn from resolving and
-                // returning the network result to the UI immediately.
-                if (startIndex === 0) {
-                    void localPromise.then((localArtists) => {
-                        if (localArtists.length > 0) {
-                            seedSnapshotWithLocalPage(
-                                queryKey,
-                                buildLocalAlbumArtistsResponse(localArtists),
-                            );
-                        }
-                        logSearchUiHitSampled('albumArtists', {
-                            localCount: localArtists.length,
-                            ms: Math.round(performance.now() - t0),
-                            q: searchTerm,
-                        });
-                    });
-                }
-
-                // Persist the authoritative network page so a remount on
-                // the same query string skips straight past the fuse hits
-                // into the real result set.
-                const existing = readSnapshot<InfiniteData<SearchResponse, number>>(queryKey);
-                const pages = existing?.pages ? [...existing.pages] : [];
-                const pageParams = existing?.pageParams ? [...existing.pageParams] : [];
-                const idx = pageParams.findIndex((p) => p === startIndex);
-                if (idx >= 0) {
-                    pages[idx] = fresh;
-                } else {
-                    // Replace any stale single-page fuse seed when the
-                    // first network page lands. Anything after page 0 just
-                    // appends.
-                    if (startIndex === 0 && pages.length === 1 && pageParams[0] === 0) {
-                        pages[0] = fresh;
-                    } else {
-                        pages.push(fresh);
-                        pageParams.push(startIndex);
-                    }
-                }
-                writeSnapshot(queryKey, { pageParams, pages });
-
-                return fresh;
-            },
-            queryKey,
-        });
-    },
-    searchAlbumsInfinite: (args: {
-        enabled?: boolean;
-        searchTerm: string;
-        serverId: string | undefined;
-    }) => {
-        const { enabled = true, searchTerm, serverId } = args;
-        const queryKey = queryKeys.search.infiniteList(serverId ?? '', 'albums', searchTerm);
-        return infiniteQueryOptions({
-            enabled: Boolean(serverId && searchTerm && enabled),
-            getNextPageParam: (lastPage: SearchResponse, allPages: SearchResponse[]) => {
-                const len = lastPage.albums.length;
-                if (len < SEARCH_PAGE_SIZE) return undefined;
-                return allPages.length * SEARCH_PAGE_SIZE;
-            },
-            initialPageParam: 0,
-            placeholderData: () => readSnapshot<InfiniteData<SearchResponse, number>>(queryKey),
-            queryFn: async ({ pageParam, signal }) => {
-                if (!serverId) throw new Error('serverId required');
-                const startIndex = (pageParam ?? 0) as number;
-                const t0 = performance.now();
-
-                const localPromise =
-                    startIndex === 0 && searchTerm.trim()
-                        ? searchAlbumsLocal(searchTerm, SEARCH_PAGE_SIZE)
-                        : Promise.resolve([] as Album[]);
-
-                let fresh: SearchResponse;
-                try {
-                    fresh = await api.controller.search({
-                        apiClientProps: { serverId, signal },
-                        query: {
-                            albumArtistLimit: 0,
-                            albumArtistStartIndex: 0,
-                            albumLimit: SEARCH_PAGE_SIZE,
-                            albumStartIndex: startIndex,
-                            query: searchTerm,
-                            songLimit: 0,
-                            songStartIndex: 0,
-                        },
-                    });
-                } catch (err) {
-                    if (startIndex !== 0) throw err;
-                    const localAlbums = await localPromise;
-                    logSearchUiHitSampled('albums', {
-                        localCount: localAlbums.length,
-                        ms: Math.round(performance.now() - t0),
-                        q: searchTerm,
-                    });
-                    return buildLocalAlbumsResponse(localAlbums);
-                }
-
-                if (startIndex === 0) {
-                    void localPromise.then((localAlbums) => {
-                        if (localAlbums.length > 0) {
-                            seedSnapshotWithLocalPage(
-                                queryKey,
-                                buildLocalAlbumsResponse(localAlbums),
-                            );
-                        }
-                        logSearchUiHitSampled('albums', {
-                            localCount: localAlbums.length,
-                            ms: Math.round(performance.now() - t0),
-                            q: searchTerm,
-                        });
-                    });
-                }
-
-                const existing = readSnapshot<InfiniteData<SearchResponse, number>>(queryKey);
-                const pages = existing?.pages ? [...existing.pages] : [];
-                const pageParams = existing?.pageParams ? [...existing.pageParams] : [];
-                const idx = pageParams.findIndex((p) => p === startIndex);
-                if (idx >= 0) {
-                    pages[idx] = fresh;
-                } else {
-                    if (startIndex === 0 && pages.length === 1 && pageParams[0] === 0) {
-                        pages[0] = fresh;
-                    } else {
-                        pages.push(fresh);
-                        pageParams.push(startIndex);
-                    }
-                }
-                writeSnapshot(queryKey, { pageParams, pages });
-
-                return fresh;
-            },
-            queryKey,
-        });
-    },
-    searchSongsInfinite: (args: {
-        enabled?: boolean;
-        searchTerm: string;
-        serverId: string | undefined;
-    }) => {
-        const { enabled = true, searchTerm, serverId } = args;
-        const queryKey = queryKeys.search.infiniteList(serverId ?? '', 'songs', searchTerm);
-        return infiniteQueryOptions({
-            enabled: Boolean(serverId && searchTerm && enabled),
-            getNextPageParam: (lastPage: SearchResponse, allPages: SearchResponse[]) => {
-                const len = lastPage.songs.length;
-                if (len < SEARCH_PAGE_SIZE) return undefined;
-                return allPages.length * SEARCH_PAGE_SIZE;
-            },
-            initialPageParam: 0,
-            placeholderData: () => readSnapshot<InfiniteData<SearchResponse, number>>(queryKey),
-            queryFn: async ({ pageParam, signal }) => {
-                if (!serverId) throw new Error('serverId required');
-                const startIndex = (pageParam ?? 0) as number;
-                const t0 = performance.now();
-
-                const localPromise =
-                    startIndex === 0 && searchTerm.trim()
-                        ? searchSongsLocal(searchTerm, SEARCH_PAGE_SIZE)
-                        : Promise.resolve([] as Song[]);
-
-                let fresh: SearchResponse;
-                try {
-                    fresh = await api.controller.search({
-                        apiClientProps: { serverId, signal },
-                        query: {
-                            albumArtistLimit: 0,
-                            albumArtistStartIndex: 0,
-                            albumLimit: 0,
-                            albumStartIndex: 0,
-                            query: searchTerm,
-                            songLimit: SEARCH_PAGE_SIZE,
-                            songStartIndex: startIndex,
-                        },
-                    });
-                } catch (err) {
-                    if (startIndex !== 0) throw err;
-                    const localSongs = await localPromise;
-                    logSearchUiHitSampled('songs', {
-                        localCount: localSongs.length,
-                        ms: Math.round(performance.now() - t0),
-                        q: searchTerm,
-                    });
-                    return buildLocalSongsResponse(localSongs);
-                }
-
-                if (startIndex === 0) {
-                    void localPromise.then((localSongs) => {
-                        if (localSongs.length > 0) {
-                            seedSnapshotWithLocalPage(
-                                queryKey,
-                                buildLocalSongsResponse(localSongs),
-                            );
-                        }
-                        logSearchUiHitSampled('songs', {
-                            localCount: localSongs.length,
-                            ms: Math.round(performance.now() - t0),
-                            q: searchTerm,
-                        });
-                    });
-                }
-
-                const existing = readSnapshot<InfiniteData<SearchResponse, number>>(queryKey);
-                const pages = existing?.pages ? [...existing.pages] : [];
-                const pageParams = existing?.pageParams ? [...existing.pageParams] : [];
-                const idx = pageParams.findIndex((p) => p === startIndex);
-                if (idx >= 0) {
-                    pages[idx] = fresh;
-                } else {
-                    if (startIndex === 0 && pages.length === 1 && pageParams[0] === 0) {
-                        pages[0] = fresh;
-                    } else {
-                        pages.push(fresh);
-                        pageParams.push(startIndex);
-                    }
-                }
-                writeSnapshot(queryKey, { pageParams, pages });
-
-                return fresh;
-            },
-            queryKey,
-        });
-    },
+    searchAlbumArtistsInfinite: (args: InfiniteSearchArgs) =>
+        searchInfiniteOptions('albumArtists', searchArtistsLocal, args),
+    searchAlbumsInfinite: (args: InfiniteSearchArgs) =>
+        searchInfiniteOptions('albums', searchAlbumsLocal, args),
+    searchSongsInfinite: (args: InfiniteSearchArgs) =>
+        searchInfiniteOptions('songs', searchSongsLocal, args),
 };

@@ -1,12 +1,16 @@
 import { closeAllModals, openModal } from '@mantine/modals';
 import clsx from 'clsx';
-import { forwardRef, ReactNode, Ref, useCallback, useMemo } from 'react';
+import { forwardRef, ReactNode, Ref, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
 import styles from './library-header.module.css';
 
-import { getItemImageUrl, ItemImage } from '/@/renderer/components/item-image/item-image';
+import {
+    getItemImageUrl,
+    ItemImage,
+    useCachedItemImageUrl,
+} from '/@/renderer/components/item-image/item-image';
 import { useIsPlayerFetching } from '/@/renderer/features/player/context/player-context';
 import { useDominantColor } from '/@/renderer/features/player/hooks/use-dominant-color';
 import {
@@ -82,32 +86,14 @@ export const LibraryHeader = forwardRef(
         // Hero gradient: extract the dominant colour from the cover so the
         // header backdrop fades from the album's signature hue at the top
         // into the page background below. Falls back to no gradient when
-        // the canvas read fails (CORS-tainted image, no album art).
-        //
-        // Memoize the source URL: without this the inline expression
-        // produces a new string identity on every parent render, which
-        // re-runs `useDominantColor`'s effect each time (the work itself is
-        // URL-cached, but the effect churn is wasteful). Pin it to the
-        // actual inputs so the dominant-colour extraction runs once per
-        // cover.
-        const heroSourceUrl = useMemo(
-            () =>
-                imageUrl ||
-                (item.imageId && item.type
-                    ? getItemImageUrl({
-                          id: item.imageId,
-                          itemType: item.type as LibraryItem,
-                          // Dominant-colour extraction only needs a few
-                          // representative pixels — decode a 300px thumbnail
-                          // instead of the original full-res cover. The
-                          // explicit click-to-zoom modal below still fetches
-                          // full-res.
-                          size: 300,
-                      })
-                    : null),
-            [imageUrl, item.imageId, item.type],
-        );
-        const { color: heroColor } = useDominantColor(heroSourceUrl);
+        // the canvas read fails (CORS-tainted image, no album art). The cover
+        // comes from the local cache, like the image below, never the server.
+        const cachedHeroUrl = useCachedItemImageUrl({
+            id: item.type ? (item.imageId ?? undefined) : undefined,
+            itemType: item.type as LibraryItem,
+            type: 'header',
+        });
+        const { color: heroColor } = useDominantColor(imageUrl || cachedHeroUrl);
 
         const itemTypeString = (): string => {
             switch (item.type) {
@@ -391,7 +377,8 @@ export const calculateTitleSize = (title: string) => {
         ceiling = '2rem';
     }
 
-    return `clamp(2rem, ${baseSize}, ${ceiling})`;
+    // The cqi part only matters while the column is narrow, as with the queue open.
+    return `clamp(2rem, min(${baseSize}, 14cqi), ${ceiling})`;
 };
 
 interface LibraryHeaderMenuProps {
@@ -515,7 +502,6 @@ export const LibraryHeaderMenu = ({
                         {...handlePlayNow.handlers}
                         {...handlePlayNow.props}
                         disabled={isPlayerFetching}
-                        size={52}
                     />
                 )}
             </div>

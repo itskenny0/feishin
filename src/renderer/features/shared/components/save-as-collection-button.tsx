@@ -116,29 +116,40 @@ export const SaveAsCollectionButton = ({ fullWidth, itemType }: SaveAsCollection
             <Popover.Dropdown>
                 <form onKeyDown={handleFormKeyDown} onSubmit={handleSubmit} ref={formRef}>
                     <Stack gap="sm">
-                        <Text fw={500} size="sm" ta="center">
-                            {t('page.collections.overrideExisting')}
-                        </Text>
-                        <div className={styles.list}>
-                            <ScrollArea>
-                                <Stack gap={0}>
-                                    {sameTypeCollections.map((collection) => (
-                                        <Button
-                                            className={styles.row}
-                                            key={collection.id}
-                                            onClick={() => handleOverrideExisting(collection)}
-                                            type="button"
-                                            variant="subtle"
-                                        >
-                                            <Text className={styles['row-name']} size="sm">
-                                                {collection.name}
-                                            </Text>
-                                        </Button>
-                                    ))}
-                                </Stack>
-                            </ScrollArea>
-                        </div>
-                        <TextInput autoFocus maxLength={128} {...form.getInputProps('name')} />
+                        {sameTypeCollections.length > 0 && (
+                            <>
+                                <Text fw={500} size="sm" ta="center">
+                                    {t('page.collections.overrideExisting')}
+                                </Text>
+                                <div className={styles.list}>
+                                    <ScrollArea>
+                                        <Stack gap={0}>
+                                            {sameTypeCollections.map((collection) => (
+                                                <Button
+                                                    className={styles.row}
+                                                    key={collection.id}
+                                                    onClick={() =>
+                                                        handleOverrideExisting(collection)
+                                                    }
+                                                    type="button"
+                                                    variant="subtle"
+                                                >
+                                                    <Text className={styles['row-name']} size="sm">
+                                                        {collection.name}
+                                                    </Text>
+                                                </Button>
+                                            ))}
+                                        </Stack>
+                                    </ScrollArea>
+                                </div>
+                            </>
+                        )}
+                        <TextInput
+                            autoFocus
+                            label={t('common.name')}
+                            maxLength={128}
+                            {...form.getInputProps('name')}
+                        />
                         <Group gap="xs" justify="flex-end">
                             <Button onClick={handlers.close} type="button" variant="subtle">
                                 {t('common.cancel')}

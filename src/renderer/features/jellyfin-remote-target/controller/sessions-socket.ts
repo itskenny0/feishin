@@ -8,7 +8,7 @@
 // PlayState change, dropping that floor to ~50ms on LAN.
 //
 // Wire format (stable across Jellyfin server versions):
-//   ws[s]://<host>/socket?api_key=<token>&deviceId=<id>
+//   ws[s]://<host>/socket?apiKey=<token>&deviceId=<id>
 //
 // Outbound: { MessageType: 'SessionsStart', Data: '0,1500' }
 //   Subscribes to /Sessions push every 1500ms heartbeat. The first arg is the
@@ -95,7 +95,8 @@ export const buildSocketUrl = (
         return null;
     }
     const params = new URLSearchParams({
-        api_key: server.credential,
+        // Jellyfin 12 no longer accepts the older `api_key` spelling.
+        apiKey: server.credential,
         deviceId,
     });
     return `${wsBase}?${params.toString()}`;

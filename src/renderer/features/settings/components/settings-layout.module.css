@@ -292,10 +292,9 @@
     color: var(--theme-colors-foreground);
     text-align: left;
     cursor: pointer;
-    background: color-mix(in srgb, var(--theme-colors-background) 88%, transparent);
+    background: var(--theme-colors-background);
     border: none;
     border-bottom: 1px solid color-mix(in srgb, var(--theme-colors-foreground) 8%, transparent);
-    backdrop-filter: blur(8px);
 }
 
 .back-button:hover,
@@ -311,7 +310,9 @@
     flex: 1;
     flex-direction: column;
     gap: var(--theme-spacing-lg);
-    padding: var(--theme-spacing-xl) var(--theme-spacing-lg) 6rem;
+
+    /* The bottom padding clears the floating scroll-to-top button. */
+    padding: var(--theme-spacing-xl) var(--theme-spacing-lg) 8.5rem;
 }
 
 /* --------------------------------------------------------- subpage grid */
@@ -511,7 +512,7 @@
 }
 
 .mobile .content-inner {
-    padding: var(--theme-spacing-md) var(--theme-spacing-sm) 6rem;
+    padding: var(--theme-spacing-md) var(--theme-spacing-sm) 8.5rem;
 }
 
 .mobile .subpage-grid {

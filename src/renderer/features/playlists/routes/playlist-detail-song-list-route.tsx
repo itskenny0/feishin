@@ -125,8 +125,11 @@ const PlaylistDetailSongListRoute = () => {
                 query: { id: playlistId },
             },
             {
+                onError: (err) => {
+                    toast.error({ message: err.message, title: t('error.genericError') });
+                },
                 onSuccess: () => {
-                    toast.success({ message: 'Playlist has been saved' });
+                    toast.success({ message: t('form.editPlaylist.success') });
                     setMode('view');
                 },
             },

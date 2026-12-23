@@ -110,6 +110,7 @@ export const markBlobBackendMigrated = (): void => {
         android: {
             backgroundSync: current?.backgroundSync ?? true,
             blobBackendVersion: FS_BACKEND_VERSION,
+            storageOnboarded: current?.storageOnboarded ?? false,
             storageRootPath: current?.storageRootPath ?? null,
             storageVolumeId: current?.storageVolumeId ?? null,
         },

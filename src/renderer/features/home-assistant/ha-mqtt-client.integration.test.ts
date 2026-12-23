@@ -12,8 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWebSocketStream, WebSocketServer } from 'ws';
 
 vi.mock('/@/renderer/features/peer-sync/controller/peer-client', () => ({
+    attachReconnectBackoff: () => () => {},
     buildNativeTcpStreamBuilder: async () => null,
+    getTimerVariant: () => 'auto',
     normalizeBrokerUrl: (u: string) => u,
+    RECONNECT_PERIOD_MS: 4_000,
     resolveEffectiveTransport: () => 'ws',
 }));
 vi.mock('./ha-state', () => ({ startHaStatePublisher: () => () => {} }));

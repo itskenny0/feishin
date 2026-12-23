@@ -22,6 +22,7 @@ import {
     usePlayerStore,
     useSettingsStore,
 } from '/@/renderer/store';
+import { logger } from '/@/renderer/utils/logger';
 import { toast } from '/@/shared/components/toast/toast';
 import { PlayerStatus } from '/@/shared/types/types';
 
@@ -191,7 +192,7 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
                         }
                     }
                 } catch (err) {
-                    console.warn('[mpv-player] failed to resolve song URLs during init', {
+                    logger.error('mpv re-init: getSongUrl failed, queue left unpopulated', {
                         error: (err as Error)?.message,
                     });
                     // Downloaded blobs live in the renderer's IndexedDB; the
@@ -200,7 +201,7 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
                     toast.error({
                         message: i18n.t('player.mpvOfflineUnavailable', {
                             defaultValue:
-                                'Cannot reach the server — desktop (MPV) playback needs a server connection. Downloaded tracks play in the web/mobile player.',
+                                'Cannot reach the server - desktop (MPV) playback needs a server connection. Downloaded tracks play in the web/mobile player.',
                         }),
                     });
                 }
@@ -398,7 +399,7 @@ export const MpvPlayerEngine = (props: MpvPlayerEngineProps) => {
                 } catch (err) {
                     // Offline / unreachable server: don't blow up the event
                     // handler (unhandled rejection) — just skip pre-queueing.
-                    console.warn('[mpv-player] failed to resolve next song URL', {
+                    logger.warn('mpv: failed to resolve next song URL', {
                         error: (err as Error)?.message,
                     });
                     return;
@@ -504,12 +505,12 @@ async function replaceMpvQueue(transcode: {
             : undefined;
         mpvPlayer?.setQueue(currentSongUrl, nextSongUrl, false);
     } catch (err) {
-        console.warn('[mpv-player] failed to resolve song URLs for queue replacement', {
+        logger.warn('mpv: failed to resolve song URLs for queue replacement', {
             error: (err as Error)?.message,
         });
         toast.warn({
             message: i18n.t('player.cannotQueueNext', {
-                defaultValue: 'Cannot queue the next track — server connection required.',
+                defaultValue: 'Cannot queue the next track - server connection required.',
             }),
         });
     }

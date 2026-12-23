@@ -11,6 +11,27 @@ import { itemTableListColumnPropsEqual } from '/@/renderer/components/item-list/
 import { TableColumn } from '/@/shared/types/types';
 
 describe('itemTableListColumnPropsEqual', () => {
+    it('ignores a rebuilt style object but reports any changed display setting', () => {
+        const base = {
+            ariaAttributes: { role: 'gridcell' },
+            cellPadding: 'sm',
+            columnIndex: 0,
+            enableAlternateRowColors: false,
+            rowIndex: 0,
+            style: { height: 30, transform: 'translate(0px, 30px)' },
+        };
+        const equal = (overrides: object) =>
+            itemTableListColumnPropsEqual(base as never, { ...base, ...overrides } as never);
+
+        expect(equal({ ariaAttributes: { role: 'gridcell' }, style: { ...base.style } })).toBe(
+            true,
+        );
+        expect(equal({ style: { ...base.style, transform: 'translate(0px, 60px)' } })).toBe(false);
+        expect(equal({ enableAlternateRowColors: true })).toBe(false);
+        expect(equal({ cellPadding: 'xl' })).toBe(false);
+        expect(equal({ albumGroupImageSize: 96 })).toBe(false);
+    });
+
     it('reports inequality when only dataVersion changed', () => {
         const backing = new Map<number, { name: string }>([[0, { name: 'x' }]]);
         const base = {

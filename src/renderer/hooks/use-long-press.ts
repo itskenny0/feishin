@@ -24,6 +24,35 @@ import { triggerHaptic } from '/@/renderer/hooks/use-haptic';
 
 const LONG_PRESS_MS = 500;
 const MOVE_TOLERANCE_PX = 10;
+const RELEASE_CLICK_MS = 400;
+
+/**
+ * Swallows the click that some browsers still send when a long press is
+ * released. Without this the row's onClick would also fire on long-press. The
+ * menu opened by the press can be a sheet that covers the row, so that click
+ * lands on a menu item instead of the row and has to be caught at the window.
+ * Disarms itself after that click, on the next press, or shortly after the
+ * release when no click follows.
+ */
+const swallowReleaseClick = () => {
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    const disarm = () => controller.abort();
+    const disarmSoon = () => window.setTimeout(disarm, RELEASE_CLICK_MS);
+
+    window.addEventListener(
+        'click',
+        (event) => {
+            disarm();
+            event.preventDefault();
+            event.stopPropagation();
+        },
+        options,
+    );
+    window.addEventListener('pointerdown', disarm, options);
+    window.addEventListener('pointerup', disarmSoon, options);
+    window.addEventListener('pointercancel', disarmSoon, options);
+};
 
 interface UseLongPressOptions {
     /** Set true to disable handling entirely (e.g. on desktop). */
@@ -38,12 +67,6 @@ export const useLongPress = ({ disabled, onLongPress, onPress }: UseLongPressOpt
     const timer = useRef<null | number>(null);
     const startPos = useRef<null | { x: number; y: number }>(null);
     const longPressed = useRef(false);
-    // Track whether the most recent pointer interaction completed as a
-    // long-press. Used by the onClickCapture handler to swallow the
-    // browser-synthesised click that always fires after pointerup -
-    // without this the row's onClick would also fire on long-press,
-    // adding the song to queue + opening the context menu in one tap.
-    const suppressNextClick = useRef(false);
     // Track concurrent pointers so a second finger landing during the
     // 500ms timer disarms the gesture — pinch / two-finger taps must NOT
     // pop a context menu while the user is reaching for a grid item.
@@ -77,7 +100,6 @@ export const useLongPress = ({ disabled, onLongPress, onPress }: UseLongPressOpt
         const startPosRef = startPos;
         const primaryPointerIdRef = primaryPointerId;
         const longPressedRef = longPressed;
-        const suppressNextClickRef = suppressNextClick;
         return () => {
             if (timerRef.current !== null) {
                 window.clearTimeout(timerRef.current);
@@ -87,16 +109,11 @@ export const useLongPress = ({ disabled, onLongPress, onPress }: UseLongPressOpt
             startPosRef.current = null;
             primaryPointerIdRef.current = null;
             longPressedRef.current = false;
-            suppressNextClickRef.current = false;
         };
     }, []);
 
     const onPointerDown = useCallback(
         (event: React.PointerEvent<HTMLElement>) => {
-            // A new gesture voids any pending suppression: a long-press whose
-            // release produced no trailing click would otherwise swallow the
-            // click of the next, unrelated tap.
-            suppressNextClick.current = false;
             if (disabled) return;
             // Only react to touch-shaped events; mouse keeps using the
             // browser's native right-click → contextmenu pipeline so we
@@ -122,10 +139,10 @@ export const useLongPress = ({ disabled, onLongPress, onPress }: UseLongPressOpt
 
             timer.current = window.setTimeout(() => {
                 longPressed.current = true;
-                suppressNextClick.current = true;
                 longPressFiredAt.current = Date.now();
                 triggerHaptic('impact');
                 onLongPress(persisted);
+                swallowReleaseClick();
             }, LONG_PRESS_MS);
         },
         [clear, disabled, onLongPress],
@@ -173,18 +190,6 @@ export const useLongPress = ({ disabled, onLongPress, onPress }: UseLongPressOpt
         [clear],
     );
 
-    // Capture-phase click handler that swallows the click immediately
-    // after a long-press fire. Capture phase is essential — by the time
-    // bubble phase reaches sibling/parent onClick handlers, we've
-    // already stopped propagation here.
-    const onClickCapture = useCallback((event: React.MouseEvent<HTMLElement>) => {
-        if (suppressNextClick.current) {
-            suppressNextClick.current = false;
-            event.preventDefault();
-            event.stopPropagation();
-        }
-    }, []);
-
     // Some Android WebView configs ALSO fire a native `contextmenu` for the
     // same long-press the timer already handled — consumers that wire both
     // (onContextMenu for desktop right-click + onLongPress for touch) would
@@ -201,7 +206,6 @@ export const useLongPress = ({ disabled, onLongPress, onPress }: UseLongPressOpt
     }, []);
 
     return {
-        onClickCapture,
         onContextMenuCapture,
         onPointerCancel,
         onPointerDown,

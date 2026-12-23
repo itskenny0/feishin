@@ -14,6 +14,9 @@ const getPersistenceKey = (serverId: string) => {
 export const useListFilterPersistence = (serverId: string, listKey: ItemListKey) => {
     const [persistedFilters, setPersistedFilters] = useLocalStorage<ListFilterPersistence>({
         defaultValue: {},
+        // The first render must already have the saved sort, otherwise the
+        // list queries the default one and then queries again.
+        getInitialValueInEffect: false,
         key: getPersistenceKey(serverId),
     });
 

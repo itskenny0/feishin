@@ -28,6 +28,11 @@ export interface RemoteMirrored {
     nowPlayingItem: null | Song;
     playState: RemoteMirroredPlayState;
     queue: Song[];
+    /**
+     * Every item id of the target's queue as reported by the Jellyfin lane.
+     * `queue` only holds the hydrated part of it (capped, unknown ids left out).
+     */
+    queueIds?: string[];
     queueIndex: number; // -1 if unknown
     /**
      * The target's TRUE upcoming playback sequence — track ids in the order it

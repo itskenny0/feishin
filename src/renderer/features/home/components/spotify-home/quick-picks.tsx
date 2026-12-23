@@ -126,18 +126,13 @@ const QuickPickTile = ({ item }: { item: QuickPickItem }) => {
         },
     });
 
-    const handleClickCapture = useCallback(
-        (event: React.MouseEvent<HTMLElement>) => {
-            if (suppressNextClickRef.current) {
-                suppressNextClickRef.current = false;
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-            }
-            longPressHandlers.onClickCapture(event);
-        },
-        [longPressHandlers],
-    );
+    const handleClickCapture = useCallback((event: React.MouseEvent<HTMLElement>) => {
+        if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    }, []);
 
     return (
         <Link

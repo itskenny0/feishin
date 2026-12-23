@@ -11,6 +11,11 @@ import {
 } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
 import { MainPlayButton, PlayerButton } from '/@/renderer/features/player/components/player-button';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
+import {
+    useIsLocalRadioActive,
+    useIsPlayingRadio,
+    useRadioControls,
+} from '/@/renderer/features/radio/hooks/use-radio-player';
 import { triggerHaptic } from '/@/renderer/hooks/use-haptic';
 import { useSkipButtons } from '/@/renderer/store';
 import { Icon } from '/@/shared/components/icon/icon';
@@ -37,6 +42,9 @@ export const MobileFullscreenPlayerControls = memo(
         const isPaused = useActiveIsPaused();
         const shuffle = useActiveShuffle();
         const repeat = useActiveRepeat();
+        const isRadioActive = useIsLocalRadioActive();
+        const isRadioPlaying = useIsPlayingRadio();
+        const { pause: pauseRadio, play: playRadio } = useRadioControls();
         // Capability gating: in remote mode, disable transport the target
         // doesn't advertise. Always enabled in local mode.
         const canShuffle = useTransportEnabled('SetShuffleQueue');
@@ -55,7 +63,7 @@ export const MobileFullscreenPlayerControls = memo(
         const skip = useSkipButtons();
         const LONG_TRACK_THRESHOLD_MS = 8 * 60 * 1000;
         const isLongTrack = (currentSong?.duration ?? 0) >= LONG_TRACK_THRESHOLD_MS;
-        const skipEnabled = Boolean(skip?.enabled) && isLongTrack;
+        const skipEnabled = Boolean(skip?.enabled) && isLongTrack && !isRadioActive;
         const {
             mediaNext,
             mediaPrevious,
@@ -94,7 +102,7 @@ export const MobileFullscreenPlayerControls = memo(
                     variant="tertiary"
                 />
                 <PlayerButton
-                    disabled={!canPrevious}
+                    disabled={!canPrevious || isRadioActive}
                     icon={<Icon fill="default" icon="mediaPrevious" size="xl" />}
                     onClick={(e) => mediaPrevious(e.altKey)}
                     tooltip={{
@@ -106,7 +114,7 @@ export const MobileFullscreenPlayerControls = memo(
                 {skipEnabled && (
                     <PlayerButton
                         icon={<Icon fill="default" icon="mediaStepBackward" size="lg" />}
-                        onClick={mediaSkipBackward}
+                        onClick={() => mediaSkipBackward()}
                         tooltip={{
                             label: t('player.skip', {
                                 context: 'back',
@@ -117,14 +125,16 @@ export const MobileFullscreenPlayerControls = memo(
                     />
                 )}
                 <MainPlayButton
-                    disabled={currentSongId === undefined || !canPlayPause}
-                    isPaused={isPaused}
+                    disabled={!isRadioActive && (currentSongId === undefined || !canPlayPause)}
+                    isPaused={isRadioActive ? !isRadioPlaying : isPaused}
                     onClick={() => {
                         // A firmer impact pulse on play/pause — the main
                         // transport action gets a slightly heavier tick
                         // than the surrounding tertiary controls.
                         triggerHaptic('impact');
-                        mediaTogglePlayPause();
+                        if (!isRadioActive) mediaTogglePlayPause();
+                        else if (isRadioPlaying) pauseRadio();
+                        else playRadio();
                     }}
                 />
                 {/*
@@ -138,7 +148,7 @@ export const MobileFullscreenPlayerControls = memo(
                 {skipEnabled && (
                     <PlayerButton
                         icon={<Icon fill="default" icon="mediaStepForward" size="lg" />}
-                        onClick={mediaSkipForward}
+                        onClick={() => mediaSkipForward()}
                         tooltip={{
                             label: t('player.skip', {
                                 context: 'forward',
@@ -149,7 +159,7 @@ export const MobileFullscreenPlayerControls = memo(
                     />
                 )}
                 <PlayerButton
-                    disabled={!canNext}
+                    disabled={!canNext || isRadioActive}
                     icon={<Icon fill="default" icon="mediaNext" size="xl" />}
                     onClick={(e) => mediaNext(e.altKey)}
                     tooltip={{

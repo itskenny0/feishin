@@ -3,7 +3,7 @@ import { CellComponentProps } from 'react-window-v2';
 
 import { createColumnCellComponents } from './cell-component-factory';
 import { TableItemProps } from './item-table-list';
-import { isSameCellStyle, ItemTableListColumn } from './item-table-list-column';
+import { ItemTableListColumn, itemTableListColumnPropsEqual } from './item-table-list-column';
 import { getListDataVersion, subscribeListDataVersion } from './table-version-store';
 
 import { LibraryItem } from '/@/shared/types/domain-types';
@@ -40,20 +40,7 @@ const MemoizedCellRouterBase = (props: MemoizedCellRouterProps) => {
 // Name says "memoized" — actually wrap it. The inner ColumnComponent is itself
 // memoized, but without this the router re-runs (and re-creates the child
 // element) on every parent grid render even when nothing relevant changed.
-export const MemoizedCellRouter = React.memo(MemoizedCellRouterBase, (prevProps, nextProps) => {
-    return (
-        prevProps.rowIndex === nextProps.rowIndex &&
-        prevProps.columnIndex === nextProps.columnIndex &&
-        prevProps.data === nextProps.data &&
-        // See cell-component-factory: accessor-mode item changes are only
-        // visible through the version counter.
-        prevProps.dataVersion === nextProps.dataVersion &&
-        isSameCellStyle(prevProps.style, nextProps.style) &&
-        prevProps.columns === nextProps.columns &&
-        prevProps.columnCellComponents === nextProps.columnCellComponents &&
-        prevProps.playlistId === nextProps.playlistId
-    );
-});
+export const MemoizedCellRouter = React.memo(MemoizedCellRouterBase, itemTableListColumnPropsEqual);
 
 export const useColumnCellComponents = (
     columns: TableColumn[],

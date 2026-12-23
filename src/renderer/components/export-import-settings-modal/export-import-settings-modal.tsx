@@ -1,4 +1,7 @@
+import { Capacitor } from '@capacitor/core';
 import { t } from 'i18next';
+import omit from 'lodash/omit';
+import { nanoid } from 'nanoid';
 import { useCallback, useState } from 'react';
 import { ZodError } from 'zod';
 
@@ -15,12 +18,23 @@ import { Button } from '/@/shared/components/button/button';
 import { DragDropZone } from '/@/shared/components/drag-drop-zone/drag-drop-zone';
 import { Stack } from '/@/shared/components/stack/stack';
 import { Text } from '/@/shared/components/text/text';
+import { Textarea } from '/@/shared/components/textarea/textarea';
 
 enum SCREENS {
     FILE_PICKER,
     DIFF_VISUALS,
     IMPORT_COMPLETE,
 }
+
+// State that belongs to one install: the identity other devices address it by, where it stores
+// its files, and what its cache contains. A settings file must not carry it to another device.
+const withoutDeviceState = (settings: SettingsState) =>
+    omit(settings, [
+        'localCache.android',
+        'localCache.firstSyncComplete',
+        'localCache.integrity',
+        'peerSync.peerId',
+    ]) as SettingsState;
 
 export const ExportImportSettingsModal = () => {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Version needs to be omitted from the settings object
@@ -29,6 +43,7 @@ export const ExportImportSettingsModal = () => {
 
     const [currentScreen, setCurrentScreen] = useState<SCREENS>(SCREENS.FILE_PICKER);
     const [selectedSettingsFile, setSettingsFile] = useState<SettingsState>();
+    const [pasteError, setPasteError] = useState<string>();
 
     const onItemSelected = useCallback((itemContents: string) => {
         const settingsFile = JSON.parse(itemContents) as VersionedSettings;
@@ -38,7 +53,7 @@ export const ExportImportSettingsModal = () => {
             settingsFile,
             settingsFile?.version || 0,
         ) as VersionedSettings;
-        setSettingsFile(settings as SettingsState);
+        setSettingsFile(withoutDeviceState(settings as SettingsState));
         setCurrentScreen(SCREENS.DIFF_VISUALS);
     }, []);
 
@@ -82,12 +97,26 @@ export const ExportImportSettingsModal = () => {
         [],
     );
 
-    const onImportClick = useCallback(() => {
+    const onPaste = useCallback(
+        (text: string) => {
+            if (!text.trim()) return setPasteError(undefined);
+            const { error, isValid } = validateItemSelected(text);
+            setPasteError(error);
+            if (isValid) onItemSelected(text);
+        },
+        [onItemSelected, validateItemSelected],
+    );
+
+    const onImportClick = () => {
         if (selectedSettingsFile) {
             setSettings(selectedSettingsFile);
+            // Peer sync does not connect without an id
+            if (selectedSettingsFile.peerSync?.enabled && !settings.peerSync?.peerId) {
+                setSettings({ peerSync: { peerId: nanoid() } });
+            }
             setCurrentScreen(SCREENS.IMPORT_COMPLETE);
         }
-    }, [selectedSettingsFile, setSettings]);
+    };
 
     return (
         <>
@@ -98,13 +127,22 @@ export const ExportImportSettingsModal = () => {
                         onItemSelected={onItemSelected}
                         validateItem={validateItemSelected}
                     />
+                    {Capacitor.isNativePlatform() && (
+                        // Export copies to the clipboard on these platforms
+                        <Textarea
+                            error={pasteError}
+                            label={t('setting.exportImportSettings_pasteLabel')}
+                            onChange={(e) => onPaste(e.currentTarget.value)}
+                            rows={4}
+                        />
+                    )}
                 </Stack>
             ) : null}
             {currentScreen === SCREENS.DIFF_VISUALS ? (
                 <Stack>
                     <DiffVisualiser
                         newSettings={selectedSettingsFile!}
-                        originalSettings={settings}
+                        originalSettings={withoutDeviceState(settings as SettingsState)}
                     />
                     <Text size="sm" ta="center">
                         {t('setting.exportImportSettings_destructiveWarning').toString()}

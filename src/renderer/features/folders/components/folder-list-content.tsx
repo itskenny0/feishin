@@ -21,6 +21,9 @@ import { useCurrentServerId, useListSettings, usePlayerSong } from '/@/renderer/
 import { Folder, LibraryItem, Song, SongListSort, SortOrder } from '/@/shared/types/domain-types';
 import { ItemListKey, ListDisplayType, Play } from '/@/shared/types/types';
 
+// A failed or timed-out fetch resolves to null; it must not stay fresh.
+const freshFor = (ms: number) => (q: { state: { data?: unknown } }) => (q.state.data ? ms : 0);
+
 export const FolderListContent = () => {
     const { table } = useListSettings(ItemListKey.SONG);
 
@@ -59,7 +62,7 @@ export const FolderListInnerContent = () => {
 
     const rootFolderQuery = useQuery({
         ...getFolderQueryOptions('0'),
-        staleTime: 1000 * 60 * 5,
+        staleTime: freshFor(1000 * 60 * 5),
     });
 
     const currentFolderQuery = useSuspenseQuery({
@@ -67,7 +70,7 @@ export const FolderListInnerContent = () => {
             currentFolderId,
             query[FILTER_KEYS.SHARED.SEARCH_TERM] as string | undefined,
         ),
-        staleTime: 1000 * 60,
+        staleTime: freshFor(1000 * 60),
     });
 
     const fetchFolder = useCallback(
@@ -75,7 +78,7 @@ export const FolderListInnerContent = () => {
             const queryOptions = getFolderQueryOptions(folderId);
             return queryClient.fetchQuery({
                 ...queryOptions,
-                staleTime: 1000 * 60 * 5,
+                staleTime: freshFor(1000 * 60 * 5),
             });
         },
         [getFolderQueryOptions, queryClient],

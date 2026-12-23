@@ -68,7 +68,7 @@ export const TrackRow = ({
                     size="sm"
                     style={{ flexShrink: 0, minWidth: 38, textAlign: 'right' }}
                 >
-                    {formatDuration(track.duration)}
+                    {formatDuration(track.duration || 0)}
                 </Text>
             </ListRow>
         </div>

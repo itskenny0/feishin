@@ -1,5 +1,5 @@
 import { Collapse, UnstyledButton } from '@mantine/core';
-import { closeAllModals, openModal } from '@mantine/modals';
+import { closeAllModals } from '@mantine/modals';
 import isElectron from 'is-electron';
 import { nanoid } from 'nanoid/non-secure';
 import { FocusEvent, useCallback, useEffect, useRef, useState } from 'react';
@@ -24,7 +24,7 @@ import {
 import { useJellyfinQuickConnect } from '/@/renderer/features/servers/hooks/use-jellyfin-quick-connect';
 import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import { useAuthStoreActions, useServerList } from '/@/renderer/store';
-import { normalizeServerUrl } from '/@/renderer/utils/normalize-server-url';
+import { normalizeInputUrl, normalizeServerUrl } from '/@/renderer/utils/normalize-server-url';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Box } from '/@/shared/components/box/box';
 import { Button } from '/@/shared/components/button/button';
@@ -93,14 +93,27 @@ const SERVER_TYPES: Record<ServerType, ServerDetails> = {
 function JellyfinFirstTypePicker({
     disabled,
     onChange,
+    onPendingChange,
+    pendingType,
     value,
 }: {
     disabled?: boolean;
     onChange: (type: ServerType) => void;
+    onPendingChange: (type: null | ServerType) => void;
+    pendingType: null | ServerType;
     value: ServerType;
 }) {
     const { t } = useTranslation();
     const [otherOpen, { toggle: toggleOther }] = useDisclosure(value !== ServerType.JELLYFIN);
+
+    const handleSelect = (newType: ServerType) => {
+        if (newType !== ServerType.JELLYFIN && value === ServerType.JELLYFIN) {
+            onPendingChange(newType);
+        } else {
+            onPendingChange(null);
+            onChange(newType);
+        }
+    };
 
     return (
         <Stack gap="sm">
@@ -109,7 +122,7 @@ function JellyfinFirstTypePicker({
                 icon={JellyfinIcon}
                 isSelected={value === ServerType.JELLYFIN}
                 label="Jellyfin"
-                onClick={() => onChange(ServerType.JELLYFIN)}
+                onClick={() => handleSelect(ServerType.JELLYFIN)}
             />
             <Button
                 disabled={disabled}
@@ -127,22 +140,33 @@ function JellyfinFirstTypePicker({
                         icon={NavidromeIcon}
                         isSelected={value === ServerType.NAVIDROME}
                         label="Navidrome"
-                        onClick={() => onChange(ServerType.NAVIDROME)}
+                        onClick={() => handleSelect(ServerType.NAVIDROME)}
                     />
                     <ServerTypeCard
                         disabled={disabled}
                         icon={SubsonicIcon}
                         isSelected={value === ServerType.SUBSONIC}
                         label="OpenSubsonic"
-                        onClick={() => onChange(ServerType.SUBSONIC)}
+                        onClick={() => handleSelect(ServerType.SUBSONIC)}
                     />
                 </Group>
             </Collapse>
+            {/* Inline: a modal would replace, and unmount, the modal hosting this form */}
+            {pendingType && value === ServerType.JELLYFIN && (
+                <NonJellyfinWarning
+                    onConfirm={() => {
+                        onPendingChange(null);
+                        onChange(pendingType);
+                    }}
+                    onRevert={() => onPendingChange(null)}
+                    typeName={SERVER_TYPES[pendingType].name}
+                />
+            )}
         </Stack>
     );
 }
 
-function NonJellyfinWarningModal({
+function NonJellyfinWarning({
     onConfirm,
     onRevert,
     typeName,
@@ -153,7 +177,8 @@ function NonJellyfinWarningModal({
 }) {
     const { t } = useTranslation();
     return (
-        <Stack gap="md">
+        <Stack gap="md" role="alert">
+            <Text fw={600}>{t('form.addServer.jellyfinWarning_title')}</Text>
             <Text>{t('form.addServer.jellyfinWarning_body')}</Text>
             <Group gap="sm" justify="flex-end">
                 <Button onClick={onRevert} variant="default">
@@ -165,16 +190,6 @@ function NonJellyfinWarningModal({
             </Group>
         </Stack>
     );
-}
-
-function normalizeInputUrl(raw: string): string {
-    const trimmed = raw.trim();
-    if (!trimmed) return trimmed;
-    if (!/^https?:\/\//i.test(trimmed)) return 'http://' + trimmed.replace(/\/$/, '');
-    // Only strip trailing slash when there's a host (not just a bare scheme)
-    const withoutScheme = trimmed.replace(/^https?:\/\//i, '');
-    if (!withoutScheme || withoutScheme === '/') return trimmed;
-    return trimmed.replace(/\/$/, '');
 }
 
 function ServerTypeCard({
@@ -354,7 +369,7 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
             };
 
             if (form.values.remoteUrl?.trim()) {
-                serverItem.remoteUrl = form.values.remoteUrl.trim().replace(/\/$/, '');
+                serverItem.remoteUrl = normalizeInputUrl(form.values.remoteUrl);
             }
 
             if (form.values.preferRemoteUrl !== undefined) {
@@ -379,26 +394,6 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
     useEffect(() => {
         if (!showQuickConnect) stopQuickConnect();
     }, [showQuickConnect, stopQuickConnect]);
-
-    const handleTypeSelect = (newType: ServerType) => {
-        if (newType !== ServerType.JELLYFIN && form.values.type === ServerType.JELLYFIN) {
-            openModal({
-                children: (
-                    <NonJellyfinWarningModal
-                        onConfirm={() => {
-                            form.setFieldValue('type', newType);
-                            closeAllModals();
-                        }}
-                        onRevert={closeAllModals}
-                        typeName={SERVER_TYPES[newType].name}
-                    />
-                ),
-                title: t('form.addServer.jellyfinWarning_title'),
-            });
-        } else {
-            form.setFieldValue('type', newType);
-        }
-    };
 
     const handleUrlBlur = (e: FocusEvent<HTMLInputElement>) => {
         const normalized = normalizeInputUrl(e.currentTarget.value);
@@ -438,10 +433,15 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
         }
     })();
 
+    const [pendingType, setPendingType] = useState<null | ServerType>(null);
+    // An unanswered type warning blocks moving on, or the wrong type would be used
+    const isTypePending = pendingType !== null && form.values.type === ServerType.JELLYFIN;
+
     const isSubmitDisabled =
+        isTypePending ||
         !form.values.name ||
         !form.values.url ||
-        (!showQuickConnect && (!form.values.username || !form.values.password));
+        (!showQuickConnect && !form.values.username);
 
     const handleSubmit = form.onSubmit(async (values) => {
         if (serverLock && Object.keys(serverList).length >= 1) {
@@ -501,7 +501,7 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
             }
 
             if (values.remoteUrl?.trim()) {
-                serverItem.remoteUrl = values.remoteUrl.trim().replace(/\/$/, '');
+                serverItem.remoteUrl = normalizeInputUrl(values.remoteUrl);
             }
 
             if (values.preferRemoteUrl !== undefined) {
@@ -547,6 +547,7 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
                         <Group align="center" justify="space-between">
                             {step > 0 ? (
                                 <ActionIcon
+                                    aria-label={t('common.back')}
                                     icon="arrowLeft"
                                     onClick={() => setStep((s) => s - 1)}
                                     variant="subtle"
@@ -563,10 +564,16 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
                             <Stack gap="md">
                                 <JellyfinFirstTypePicker
                                     disabled={serverLock}
-                                    onChange={handleTypeSelect}
+                                    onChange={(type) => form.setFieldValue('type', type)}
+                                    onPendingChange={setPendingType}
+                                    pendingType={pendingType}
                                     value={form.values.type as ServerType}
                                 />
-                                <Button fullWidth onClick={() => setStep(1)}>
+                                <Button
+                                    disabled={isTypePending}
+                                    fullWidth
+                                    onClick={() => setStep(1)}
+                                >
                                     {t('common.continue')}
                                 </Button>
                             </Stack>
@@ -639,12 +646,21 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
                                     {...mobileInputProps}
                                 />
                                 <TextInput
+                                    autoCapitalize="none"
+                                    autoComplete="url"
+                                    autoCorrect="off"
+                                    description={t('form.addServer.input', {
+                                        context: 'remoteUrlDescription',
+                                    })}
                                     disabled={serverLock}
+                                    inputMode="url"
                                     label={t('form.addServer.input', { context: 'remoteUrl' })}
                                     placeholder={t('form.addServer.input', {
                                         context: 'remoteUrlPlaceholder',
                                     })}
+                                    spellCheck={false}
                                     {...form.getInputProps('remoteUrl')}
+                                    {...mobileInputProps}
                                 />
                                 {form.values.remoteUrl && (
                                     <Checkbox
@@ -695,6 +711,12 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
                                         />
                                         <PasswordInput
                                             autoComplete="current-password"
+                                            description={
+                                                form.values.type === ServerType.NAVIDROME &&
+                                                t('form.addServer.input', {
+                                                    context: 'passwordNoSSO',
+                                                })
+                                            }
                                             enterKeyHint="go"
                                             label={t('form.addServer.input', {
                                                 context: 'password',
@@ -803,7 +825,9 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
                     <>
                         <JellyfinFirstTypePicker
                             disabled={serverLock}
-                            onChange={handleTypeSelect}
+                            onChange={(type) => form.setFieldValue('type', type)}
+                            onPendingChange={setPendingType}
+                            pendingType={pendingType}
                             value={form.values.type as ServerType}
                         />
                         {isMobileShell ? (
@@ -892,11 +916,19 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
                             </Stack>
                         )}
                         <TextInput
+                            autoCapitalize="none"
+                            autoComplete="url"
+                            autoCorrect="off"
+                            description={t('form.addServer.input', {
+                                context: 'remoteUrlDescription',
+                            })}
                             disabled={serverLock}
+                            inputMode="url"
                             label={t('form.addServer.input', { context: 'remoteUrl' })}
                             placeholder={t('form.addServer.input', {
                                 context: 'remoteUrlPlaceholder',
                             })}
+                            spellCheck={false}
                             {...form.getInputProps('remoteUrl')}
                         />
                         {form.values.remoteUrl && (
@@ -926,6 +958,10 @@ export const AddServerForm = ({ onCancel }: AddServerFormProps) => {
                                 />
                                 <PasswordInput
                                     autoComplete="current-password"
+                                    description={
+                                        form.values.type === ServerType.NAVIDROME &&
+                                        t('form.addServer.input', { context: 'passwordNoSSO' })
+                                    }
                                     enterKeyHint="go"
                                     label={t('form.addServer.input', { context: 'password' })}
                                     {...form.getInputProps('password')}

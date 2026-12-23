@@ -98,8 +98,10 @@ export const CachedImage = ({
     useEffect(() => {
         if (typeof window === 'undefined') return undefined;
         const onUpgraded = (event: Event): void => {
-            const detail = (event as CustomEvent<{ itemId: string; variant: string }>).detail;
-            if (!pendingRef.current || detail?.itemId !== itemId) return;
+            const detail = (event as CustomEvent<undefined | { itemId: string; variant: string }>)
+                .detail;
+            // No detail: the cache DB just opened, so everything can retry.
+            if (!pendingRef.current || (detail && detail.itemId !== itemId)) return;
             setReresolveNonce((n) => n + 1);
         };
         window.addEventListener(THUMBNAIL_UPGRADED_EVENT, onUpgraded);

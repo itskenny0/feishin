@@ -6,6 +6,8 @@ import styles from './list-with-sidebar-container.module.css';
 import { useListContext } from '/@/renderer/context/list-context';
 import { animationProps } from '/@/shared/components/animations/animation-props';
 import { Portal } from '/@/shared/components/portal/portal';
+import { useElementSize } from '/@/shared/hooks/use-element-size';
+import { useMergedRef } from '/@/shared/hooks/use-merged-ref';
 
 interface ListWithSidebarContainerContextValue {
     sidebarElement: HTMLDivElement | null;
@@ -68,12 +70,19 @@ export const ListWithSidebarContainer = ({
 }: ListWithSidebarContainerProps) => {
     const [sidebarElement, setSidebarElement] = useState<HTMLDivElement | null>(null);
     const { isSidebarOpen = false } = useListContext();
+    const { ref: sizeRef, width } = useElementSize();
+    const sidebarRef = useMergedRef(setSidebarElement, sizeRef);
+
+    // The column is display:none when unpinned or narrow. Its content (the
+    // filter panel and every query it runs) must not mount unless it can be
+    // seen. Measuring it keeps the CSS the only source of the breakpoints.
+    const isSidebarVisible = width > 0;
 
     const contextValue = useMemo(
         () => ({
-            sidebarElement,
+            sidebarElement: isSidebarVisible ? sidebarElement : null,
         }),
-        [sidebarElement],
+        [isSidebarVisible, sidebarElement],
     );
 
     return (
@@ -83,7 +92,7 @@ export const ListWithSidebarContainer = ({
                 data-sidebar-open={useBreakpoint ? undefined : isSidebarOpen}
                 data-use-breakpoint={useBreakpoint}
             >
-                <div className={styles.sidebarContainer} ref={setSidebarElement} />
+                <div className={styles.sidebarContainer} ref={sidebarRef} />
                 <div className={styles.contentContainer}>{children}</div>
             </div>
         </ListWithSidebarContainerContext.Provider>

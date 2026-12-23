@@ -10,7 +10,7 @@ import { eventEmitter } from '/@/renderer/events/event-emitter';
 import { PlaylistDetailAlbumView } from '/@/renderer/features/playlists/components/playlist-detail-album-view';
 import { usePlaylistTrackList } from '/@/renderer/features/playlists/hooks/use-playlist-track-list';
 import { usePlaylistSongListSuspenseQuery } from '/@/renderer/features/playlists/queries/playlists-queries';
-import { reorderPlaylistItems } from '/@/renderer/features/playlists/utils';
+import { reconcilePlaylistItems, reorderPlaylistItems } from '/@/renderer/features/playlists/utils';
 import { useCurrentServer, useListSettings } from '/@/renderer/store';
 import { Spinner } from '/@/shared/components/spinner/spinner';
 import { LibraryItem, PlaylistSongListResponse, Song } from '/@/shared/types/domain-types';
@@ -85,11 +85,10 @@ export const PlaylistDetailSongListContent = () => {
 };
 
 interface PlaylistDetailSongListViewProps {
-    data: PlaylistSongListResponse;
-    items?: Song[];
+    items: Song[];
 }
 
-export const PlaylistDetailSongListView = ({ data, items }: PlaylistDetailSongListViewProps) => {
+export const PlaylistDetailSongListView = ({ items }: PlaylistDetailSongListViewProps) => {
     const server = useCurrentServer();
     const { display, itemsPerPage, pagination, table } = useListSettings(ItemListKey.PLAYLIST_SONG);
     const { currentPage, onChange: onPageChange } = useItemListPagination();
@@ -107,7 +106,6 @@ export const PlaylistDetailSongListView = ({ data, items }: PlaylistDetailSongLi
         case ListDisplayType.GRID: {
             return (
                 <PlaylistDetailSongListGrid
-                    data={data}
                     items={items}
                     serverId={server.id}
                     {...paginationProps}
@@ -119,7 +117,6 @@ export const PlaylistDetailSongListView = ({ data, items }: PlaylistDetailSongLi
                 <PlaylistDetailSongListTable
                     autoFitColumns={table.autoFitColumns}
                     columns={table.columns}
-                    data={data}
                     enableAlternateRowColors={table.enableAlternateRowColors}
                     enableHeader={table.enableHeader}
                     enableHorizontalBorders={table.enableHorizontalBorders}
@@ -143,6 +140,18 @@ export const PlaylistDetailSongListEdit = ({ data }: { data: PlaylistSongListRes
     const { display, table } = useListSettings(ItemListKey.PLAYLIST_SONG);
 
     const [localData, setLocalData] = useState<PlaylistSongListResponse>(data);
+    // A removal from the context menu changes `data` while editing; without
+    // this, "Save and replace" would add the removed track back.
+    // A refetch that fails or times out resolves to null: keep the local list.
+    const serverItems = data?.items;
+    const [seenItems, setSeenItems] = useState(serverItems);
+    if (serverItems && seenItems !== serverItems) {
+        setSeenItems(serverItems);
+        setLocalData((prev) => ({
+            ...data,
+            items: reconcilePlaylistItems(prev.items, serverItems),
+        }));
+    }
 
     const tableRef = useRef<ItemListHandle | null>(null);
 
@@ -244,7 +253,7 @@ const PlaylistDetailTrackView = ({ data }: { data: PlaylistSongListResponse }) =
 
 const PlaylistDetailTrackViewContent = ({ data }: { data: PlaylistSongListResponse }) => {
     const { sortedAndFilteredSongs } = usePlaylistTrackList(data);
-    return <PlaylistDetailSongListView data={data} items={sortedAndFilteredSongs} />;
+    return <PlaylistDetailSongListView items={sortedAndFilteredSongs} />;
 };
 
 const PlaylistDetailSongList = ({ data }: { data: PlaylistSongListResponse }) => {

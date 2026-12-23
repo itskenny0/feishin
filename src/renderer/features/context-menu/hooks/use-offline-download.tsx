@@ -132,7 +132,7 @@ export const useOfflineDownload = (): UseOfflineDownload => {
 // How many items a library-list "Download all" pulls when enumerating the
 // current view. Bounded so the offline button on a 50k-track library doesn't
 // try to mark every item.
-const LIST_SOURCE_FETCH_LIMIT = 500;
+export const LIST_SOURCE_FETCH_LIMIT = 500;
 
 /**
  * Build the list-page offline source. Lazily fetches the entities currently in

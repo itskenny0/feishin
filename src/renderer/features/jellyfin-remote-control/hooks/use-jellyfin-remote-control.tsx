@@ -38,7 +38,7 @@ export const useJellyfinRemoteControl = () => {
         if (!currentServer) return null;
         if (currentServer.type !== ServerType.JELLYFIN) return null;
         if (!currentServer.credential) return null;
-        return `${currentServer.id}:${currentServer.credential}:${currentServer.url}`;
+        return `${currentServer.id}:${currentServer.credential}:${getServerUrl(currentServer)}`;
     }, [currentServer]);
 
     useEffect(() => {
@@ -112,13 +112,7 @@ export const useJellyfinRemoteControl = () => {
                 fetchSongsByIds,
                 playerActions: liveActionsProxy,
             },
-            // Push-side: every `Sessions` snapshot the server sends over the
-            // WS lands here and feeds the controller's mirror in ~real time.
-            // Without this the controller UI lags the receiver by up to the
-            // poll cadence; with this it lags by the WS RTT (~tens of ms).
-            onSessionsPayload: (sessions) => sessionsSink.apply(sessions, currentServer),
             serverUrl,
-            subscribeToSessions: true,
             token,
             version: packageJson.version,
         });

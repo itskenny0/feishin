@@ -88,7 +88,7 @@ export const dndUtils = {
         if (edge === 'bottom') {
             newIndex = indexFrom > indexTo ? indexTo + 1 : indexTo;
         } else if (edge === 'top' || edge === null) {
-            newIndex = indexTo;
+            newIndex = indexFrom < indexTo ? indexTo - 1 : indexTo;
         } else if (edge === 'left' && indexTo > indexFrom) {
             return list;
         } else if (edge === 'right' && indexTo < indexFrom) {

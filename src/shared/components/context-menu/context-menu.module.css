@@ -19,26 +19,7 @@
  * (full-width pinned to the bottom edge) makes that constraint moot
  * because there's no "popper alongside" anymore: each level of the
  * menu fills the sheet, and the submenu opens on top.
- *
- * Touch-friendly row sizing: 44px min-height per row, slightly larger
- * font, more generous icon padding so each item is a comfortable
- * Material 48dp / Apple HIG 44pt tap target.
  */
-@media (pointer: coarse) {
-    .item {
-        min-height: 44px;
-        padding: var(--theme-spacing-sm) var(--theme-spacing-md);
-        font-size: var(--theme-font-size-md);
-    }
-
-    .item.has-left-icon {
-        padding-left: calc(var(--theme-spacing-md) + 1.75rem);
-    }
-
-    .item.has-right-icon {
-        padding-right: calc(var(--theme-spacing-md) + 1.75rem);
-    }
-}
 
 /*
  * Bottom-sheet rendering of the context menu on touch.
@@ -156,19 +137,6 @@
         background: color-mix(in srgb, var(--theme-colors-foreground) 22%, transparent);
         border-radius: 999px;
         transform: translateX(-50%);
-    }
-
-    /*
-     * Inner ScrollArea takes the remaining height inside the capped
-     * .content (after the drag-handle padding + sticky preview +
-     * safe-area inset). flex: 1 makes it consume the leftover space,
-     * and min-height: 0 lets it shrink below its intrinsic content
-     * height so the internal scroll actually engages.
-     */
-    .max-height {
-        flex: 1 1 auto;
-        min-height: 0;
-        max-height: none;
     }
 }
 
@@ -298,4 +266,50 @@
 
 .max-height {
     max-height: 36rem;
+}
+
+/* The full-screen layer that a modal menu would otherwise provide: it keeps
+   clicks, hover and wheel away from the page while the menu is open. */
+.backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 999;
+}
+
+/*
+ * Touch overrides. They come after the base rules above because they have the
+ * same specificity.
+ */
+@media (pointer: coarse) {
+    /*
+     * Touch-friendly row sizing: 44px min-height per row, slightly larger
+     * font, more generous icon padding so each item is a comfortable
+     * Material 48dp / Apple HIG 44pt tap target.
+     */
+    .item {
+        min-height: 44px;
+        padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+        font-size: var(--theme-font-size-md);
+    }
+
+    .item.has-left-icon {
+        padding-left: calc(var(--theme-spacing-md) + 1.75rem);
+    }
+
+    .item.has-right-icon {
+        padding-right: calc(var(--theme-spacing-md) + 1.75rem);
+    }
+
+    /*
+     * Inner ScrollArea takes the remaining height inside the capped
+     * .content (after the drag-handle padding + sticky preview +
+     * safe-area inset). flex: 1 makes it consume the leftover space,
+     * and min-height: 0 lets it shrink below its intrinsic content
+     * height so the internal scroll actually engages.
+     */
+    .max-height {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+    }
 }

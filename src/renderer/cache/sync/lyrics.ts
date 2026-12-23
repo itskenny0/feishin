@@ -12,7 +12,7 @@ import { useCacheStore } from '../store';
 import { isSweepNetworkError } from './sweep';
 
 import { controller } from '/@/renderer/api/controller';
-import { getIsOnline } from '/@/renderer/lib/network-status';
+import { getIsOnline, probeReachability } from '/@/renderer/lib/network-status';
 import { hasFeature } from '/@/shared/api/utils';
 import { ServerFeature } from '/@/shared/types/features-types';
 import { runWithConcurrency } from '/@/shared/utils/promise-pool';
@@ -61,9 +61,9 @@ type LyricsFetchResult = FullLyricsMetadata | null | StructuredLyric[];
 
 // Server-only lyrics fetch — mirrors features/lyrics `fetchLocalLyrics` but at
 // the cache→api layer (the cache must never import from features). Embedded
-// `song.lyrics` costs no network. Underlying 404s/errors are swallowed to
-// `null` exactly like the on-demand player path, so a song with genuinely no
-// server lyrics is recorded as a negative marker by `toLyricsRow`.
+// `song.lyrics` costs no network. A song the server has no lyrics for resolves
+// to `null` and is recorded as a negative marker by `toLyricsRow`; a failed
+// request rejects, because the marker is permanent.
 const fetchServerLyrics = async (
     server: ServerListItem,
     song: Song,
@@ -71,20 +71,16 @@ const fetchServerLyrics = async (
 ): Promise<LyricsFetchResult> => {
     const source = server.name ?? 'music server';
     if (hasFeature(server, ServerFeature.LYRICS_MULTIPLE_STRUCTURED)) {
-        const res = await controller
-            .getStructuredLyrics({
-                apiClientProps: { serverId: server.id, signal },
-                query: { songId: song.id },
-            })
-            .catch(() => undefined);
+        const res = await controller.getStructuredLyrics({
+            apiClientProps: { serverId: server.id, signal },
+            query: { songId: song.id },
+        });
         if (res?.length) return res;
     } else if (hasFeature(server, ServerFeature.LYRICS_SINGLE_STRUCTURED)) {
-        const res = await controller
-            .getLyrics({
-                apiClientProps: { serverId: server.id, signal },
-                query: { songId: song.id },
-            })
-            .catch(() => undefined);
+        const res = await controller.getLyrics({
+            apiClientProps: { serverId: server.id, signal },
+            query: { songId: song.id },
+        });
         if (res) {
             return {
                 artist: song.artists?.[0]?.name,
@@ -108,6 +104,13 @@ const fetchServerLyrics = async (
 
 const LYRICS_CHUNK = 200;
 const LYRICS_CONCURRENCY = 6;
+
+// Jellyfin's 404 for "no lyrics" has no CORS headers, so it reaches us as a dead
+// connection and sets the offline latch. Ask the server before believing it.
+const isOffline = async (): Promise<boolean> => {
+    if (!getIsOnline()) await probeReachability();
+    return !getIsOnline();
+};
 
 export interface LyricsSweepDeps {
     // Injected for tests; defaults to the server-only fetch above.
@@ -150,6 +153,7 @@ export const runLyricsSweep = async (
 
     const sweepStartedAt = now();
     let bytesDownloaded = 0;
+    let failed = 0;
 
     const emit = (): void => {
         const elapsed = (now() - sweepStartedAt) / 1000;
@@ -174,7 +178,7 @@ export const runLyricsSweep = async (
                 console.info('[cache] sweep:lyrics aborted');
                 return;
             }
-            if (!getIsOnline()) {
+            if (await isOffline()) {
                 console.info('[cache] sweep:lyrics paused (offline) — checkpoint preserved');
                 actions.setSweep(undefined);
                 return;
@@ -191,11 +195,16 @@ export const runLyricsSweep = async (
                     LYRICS_CONCURRENCY,
                     async (songRow): Promise<CachedLyrics | undefined> => {
                         if (!songRow || signal.aborted) return undefined;
-                        const result = await fetchLyrics(songRow.Payload, signal);
-                        // The fetcher swallows errors into `null`; a fetch cut
-                        // short by a cancel or a dropped connection is not an
-                        // authoritative "no lyrics" - write nothing so it retries.
-                        if (signal.aborted || !getIsOnline()) return undefined;
+                        let result: LyricsFetchResult;
+                        try {
+                            result = await fetchLyrics(songRow.Payload, signal);
+                        } catch {
+                            // Not an answer about this song: write nothing, so
+                            // the next sweep asks again.
+                            failed += 1;
+                            return undefined;
+                        }
+                        if (signal.aborted) return undefined;
                         const row = toLyricsRow(songRow.Id, result, now());
                         bytesDownloaded += row.Lyrics.length;
                         return row;
@@ -203,6 +212,13 @@ export const runLyricsSweep = async (
                 );
                 const toWrite = rows.filter((r): r is CachedLyrics => r !== undefined);
                 if (toWrite.length > 0) await db.lyrics.bulkPut(toWrite);
+                // Part of the chunk was skipped: keep what arrived, but leave the
+                // checkpoint (and, after a cancel, the cleared progress) alone.
+                if (signal.aborted) return;
+                if (await isOffline()) {
+                    actions.setSweep(undefined);
+                    return;
+                }
             }
 
             startIndex += chunkIds.length;
@@ -219,10 +235,16 @@ export const runLyricsSweep = async (
             emit();
         }
 
-        actions.setEntityCount('lyrics', await db.lyrics.count());
+        const count = await db.lyrics.count();
+        if (signal.aborted) return;
+        actions.setEntityCount('lyrics', count);
         actions.setHydrationState('lyrics', 'full');
         actions.setSweep(undefined);
-        console.info('[cache] sweep:lyrics done', { durationMs: now() - sweepStartedAt, total });
+        console.info('[cache] sweep:lyrics done', {
+            durationMs: now() - sweepStartedAt,
+            failed,
+            total,
+        });
     } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
         if (isSweepNetworkError(err)) {

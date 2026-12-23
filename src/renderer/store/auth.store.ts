@@ -105,6 +105,9 @@ export const useAuthStore = createWithEqualityFn<AuthSlice>()(
                     },
                     updateServer: (id: string, args: Partial<ServerListItemWithCredential>) => {
                         set((state) => {
+                            // Removed while a request to it was still running.
+                            if (!state.serverList[id]) return;
+
                             const updatedServer = {
                                 ...state.serverList[id],
                                 ...args,

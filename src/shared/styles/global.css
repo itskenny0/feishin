@@ -462,6 +462,15 @@ button {
         --theme-colors-border: rgb(0 0 0 / 5%);
         --theme-colors-row-hover: rgb(0 0 0 / 3%);
         --theme-colors-row-selected: rgb(0 0 0 / 6%);
+
+        /* Mantine's gray-2 (slider tracks, stepper outlines) is invisible on
+           tinted light backgrounds, so derive it from the theme. Translucent,
+           because the fullscreen player's background is darker than the page. */
+        --mantine-color-gray-2: color-mix(
+            in srgb,
+            var(--theme-colors-foreground) 18%,
+            transparent
+        );
     }
 
     @mixin dark-root {
@@ -482,8 +491,8 @@ button {
  * are honoured), so we can't unconditionally pad - it'd add unwanted
  * margin on iOS/PWA.
  *
- * useAndroidBodyFlag flips html[data-capacitor-android="true"] on
- * Capacitor. The two custom properties below override the env() fallback
+ * main.tsx sets html[data-capacitor-android="true"] before the first paint on
+ * Capacitor Android. The two custom properties below override the env() fallback
  * so any CSS that reads --safe-bottom (or uses env(safe-area-inset-bottom,
  * 0px) via the default-layout grid) gets a sane 28px minimum on Android.
  * Top is similarly defended for ROMs that don't honour fitsSystemWindows.

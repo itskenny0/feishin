@@ -2,6 +2,12 @@ import { albumQueries } from '/@/renderer/features/albums/api/album-api';
 import { queryClient } from '/@/renderer/lib/react-query';
 import { AppRoute } from '/@/renderer/router/routes';
 import { useAuthStore } from '/@/renderer/store/auth.store';
+import { lazyPreloadable } from '/@/renderer/utils/lazy-preloadable';
+
+/** The first screen of most launches: main.tsx has it ready for the first render. */
+export const homeRoute = lazyPreloadable(
+    () => import('/@/renderer/features/home/routes/home-route'),
+);
 
 /**
  * Maps a route path to its lazy-chunk preload function. The preload functions
@@ -15,7 +21,7 @@ import { useAuthStore } from '/@/renderer/store/auth.store';
  */
 const preloaders: Partial<Record<AppRoute, () => Promise<unknown>>> = {
     [AppRoute.FAVORITES]: () => import('/@/renderer/features/favorites/routes/favorites-route'),
-    [AppRoute.HOME]: () => import('/@/renderer/features/home/routes/home-route'),
+    [AppRoute.HOME]: homeRoute.preload,
     [AppRoute.LIBRARY_ALBUM_ARTISTS]: () =>
         import('/@/renderer/features/artists/routes/album-artist-list-route'),
     [AppRoute.LIBRARY_ALBUM_ARTISTS_DETAIL]: () =>

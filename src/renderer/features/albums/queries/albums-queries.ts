@@ -6,8 +6,8 @@
 // `playlists-queries.ts` and `genres-queries.ts`.
 //
 // The albums sweep writes `CachedAlbum` rows into `db.albums`. These hooks
-// read them back (detail by id, counts via `filterAlbumsLocal`, carousel
-// pages via `resolveAlbumPage`) and bulk-put fresh items back into the table
+// read them back (detail by id, counts and carousel pages via
+// `resolveAlbumPage`) and bulk-put fresh items back into the table
 // after the remote call so subsequent mounts can paint from cache instantly.
 // The detail apply also writes the album's nested `songs` array into
 // `db.songs` so the album-detail page hydrates twice over.
@@ -21,10 +21,6 @@ import { controller } from '/@/renderer/api/controller';
 import { queryKeys } from '/@/renderer/api/query-keys';
 import {
     cachedSwr,
-    cacheFavoriteCount,
-    filterAlbumsLocal,
-    getActiveCacheDb,
-    isCacheAvailableSync,
     LibraryCacheDb,
     markRowsChangedFromPage,
     markSearchDirty,
@@ -37,8 +33,11 @@ import {
     toCachedAlbumRow,
     toCachedSongRow,
     useCacheStore,
+    waitForActiveDb,
     writeSnapshot,
 } from '/@/renderer/cache';
+import { orCacheWhenUnreachable } from '/@/renderer/features/shared/api/or-cache-when-unreachable';
+import { getIsOnline } from '/@/renderer/lib/network-status';
 import { queryClient } from '/@/renderer/lib/react-query';
 import {
     Album,
@@ -111,12 +110,15 @@ const writeAlbumRows = async (db: LibraryCacheDb, items: Album[]): Promise<void>
 // Detail
 // ---------------------------------------------------------------------------
 
-const applyAlbumDetail = async (
+export const applyAlbumDetail = async (
     db: LibraryCacheDb,
     fresh: AlbumDetailResponse | undefined,
+    // A limit/startIndex request holds one page of the tracklist, which must
+    // not be stored on the album row as if it were all of it.
+    isPage = false,
 ): Promise<void> => {
     if (!fresh) return;
-    await writeAlbumRows(db, [fresh]);
+    await writeAlbumRows(db, [isPage ? { ...fresh, songs: undefined } : fresh]);
 
     // The detail response usually includes the album's tracklist. Bulk-put
     // it into `db.songs` so the songs cache is primed for downstream
@@ -133,13 +135,13 @@ const byDiscThenTrack = (a: CachedSong, b: CachedSong): number =>
     (a.ParentIndexNumber ?? 0) - (b.ParentIndexNumber ?? 0) ||
     (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0);
 
-// Shared by the suspense and non-suspense detail hooks: they use the same
+// Shared by the detail hooks and `albumQueries.detail`: they use the same
 // React Query key, so they must agree on what a cache hit is. Three-tier
 // song resolution: nested in album payload -> db.songs.where('AlbumId') ->
 // snapshot. The album sweep writes plain Album rows with no songs; without
 // the fallbacks a cache hit would return songs:[] and erase a tracklist the
 // snapshot already painted.
-const readAlbumDetailFromCache = async (
+export const readAlbumDetailFromCache = async (
     db: LibraryCacheDb,
     id: string,
     queryKey: QueryKey,
@@ -149,16 +151,19 @@ const readAlbumDetailFromCache = async (
         console.info('[cache] albums: detail miss (no db row)', { id });
         return undefined;
     }
+    const expectedSongs = payload.songCount ?? 0;
     let songs = payload.songs ?? [];
     let songsSource = 'payload';
-    if (songs.length === 0) {
+    if (songs.length === 0 || songs.length < expectedSongs) {
         const songRows = await db.songs
             .where('AlbumId')
             .equals(id)
             .toArray()
             .catch(() => []);
-        songs = songRows.sort(byDiscThenTrack).map((r) => r.Payload);
-        songsSource = 'db.songs';
+        if (songRows.length > songs.length) {
+            songs = songRows.sort(byDiscThenTrack).map((r) => r.Payload);
+            songsSource = 'db.songs';
+        }
     }
     if (songs.length === 0) {
         songs = readSnapshot<AlbumDetailResponse>(queryKey)?.songs ?? [];
@@ -169,8 +174,8 @@ const readAlbumDetailFromCache = async (
     // fewer rows than the album's real `songCount` (e.g. 4 of 131). Serving
     // that pins the truncated list forever because sync-first suppresses
     // the background revalidate, so treat it as a miss and fetch the album.
-    const expectedSongs = payload.songCount ?? 0;
-    if (expectedSongs > 0 && songs.length < expectedSongs) {
+    // With the server unreachable the partial list is still playable.
+    if (songs.length < expectedSongs && (songs.length === 0 || getIsOnline())) {
         console.info('[cache] albums: detail incomplete tracklist - fetching full', {
             have: songs.length,
             id,
@@ -192,10 +197,14 @@ const albumDetailQueryFn =
             fromCache: (db) => readAlbumDetailFromCache(db, query.id, queryKey),
             queryKey,
             remote: ({ signal }) =>
-                controller.getAlbumDetail({
-                    apiClientProps: { serverId: serverId ?? '', signal },
-                    query,
-                }) as Promise<AlbumDetailResponse>,
+                orCacheWhenUnreachable(
+                    serverId,
+                    controller.getAlbumDetail({
+                        apiClientProps: { serverId: serverId ?? '', signal },
+                        query,
+                    }) as Promise<AlbumDetailResponse>,
+                    (db) => readAlbumDetailFromCache(db, query.id, queryKey),
+                ),
         });
 
 export const useAlbumDetailQuery = (args: AlbumDetailQueryArgs) => {
@@ -236,16 +245,10 @@ export const useAlbumDetailSuspenseQuery = (args: AlbumDetailSuspenseQueryArgs) 
 // List count — suspense
 // ---------------------------------------------------------------------------
 
-// Counts don't have a great cache story (the count IS the value, not a row),
-// but for a fully unfiltered list we can serve `db.albums.count()`. For
-// filtered lists we fall through to the network entirely. This wrapper
-// stays minimal and just delegates to `useSuspenseQuery` with the existing
-// `albumQueries.listCount` factory shape — the few `features/albums/`
-// callers that go through `useItemListInfiniteLoader` / `useItemListPaginatedLoader`
-// still hand the raw factory in as a `UseSuspenseQueryOptions` payload, so
-// we don't disturb them.
+// Shared by `useAlbumListCountQuery` and `albumQueries.listCount`: they can use
+// the same React Query key, so they must give the same answer.
 
-const isFullyUnfilteredCountQuery = (query: ListCountQuery<AlbumListQuery>): boolean => {
+export const isFullyUnfilteredCountQuery = (query: ListCountQuery<AlbumListQuery>): boolean => {
     if (query.artistIds && query.artistIds.length > 0) return false;
     if (query.genreIds && query.genreIds.length > 0) return false;
     if (query.minYear !== undefined || query.maxYear !== undefined) return false;
@@ -257,6 +260,31 @@ const isFullyUnfilteredCountQuery = (query: ListCountQuery<AlbumListQuery>): boo
     if (query.searchTerm) return false;
     if (query._custom && Object.keys(query._custom).length > 0) return false;
     return true;
+};
+
+export const readAlbumCountFromCache = async (
+    db: LibraryCacheDb,
+    query: ListCountQuery<AlbumListQuery>,
+): Promise<number | undefined> => {
+    if (isFullyUnfilteredCountQuery(query)) {
+        // The store count is sweep-maintained and saves an IndexedDB read.
+        const count = useCacheStore.getState().entityCounts.albums || (await db.albums.count());
+        return count > 0 ? count : undefined;
+    }
+
+    // The list rows come from resolveAlbumPage, so the count does too: one that
+    // drops a filter leaves rows that never load, and sync-first never corrects
+    // it. undefined means the cache can't answer the filter.
+    const total = (
+        await resolveAlbumPage({ limit: 0, query: { ...query, startIndex: 0 }, startIndex: 0 })
+    )?.totalRecordCount;
+
+    // A zero from a favourites table that was never filled is not authoritative.
+    if (total === 0 && query.favorite === true) {
+        const rows = await db.favorites.where('ItemType').equals('Album').toArray();
+        if (!rows.some((r) => r.IsFavorite)) return undefined;
+    }
+    return total;
 };
 
 export const useAlbumListCountQuery = (args: AlbumListCountQueryArgs) => {
@@ -284,60 +312,7 @@ export const useAlbumListCountQuery = (args: AlbumListCountQueryArgs) => {
         queryFn: (ctx) =>
             cachedSwr<number>({
                 ctx,
-                fromCache: async (db) => {
-                    if (query.searchTerm || (query.genreIds?.length && !query.musicFolderId)) {
-                        const rows = await db.albums.toArray();
-                        const result = filterAlbumsLocal({
-                            query: { ...query, startIndex: 0 },
-                            rows,
-                        });
-                        if (result !== undefined) return result.totalRecordCount ?? 0;
-                    }
-                    // Serve favorite-only count from Dexie so the virtual scroll
-                    // doesn't collapse to 0 rows when offline (list query serves items).
-                    if (
-                        query.favorite !== undefined &&
-                        isFullyUnfilteredCountQuery({ ...query, favorite: undefined })
-                    ) {
-                        const favRows = await db.favorites
-                            .where('ItemType')
-                            .equals('Album')
-                            .toArray();
-                        const favoriteCount = favRows.filter((f) => f.IsFavorite).length;
-                        return cacheFavoriteCount({
-                            favorite: query.favorite,
-                            favoriteCount,
-                            totalCount: query.favorite ? 0 : await db.albums.count(),
-                        });
-                    }
-                    // Single-artist count is cheap via the indexed column.
-                    if (
-                        query.artistIds?.length === 1 &&
-                        isFullyUnfilteredCountQuery({ ...query, artistIds: undefined })
-                    ) {
-                        const count = await db.albums
-                            .where('AlbumArtistId')
-                            .equals(query.artistIds[0])
-                            .count();
-                        if (count > 0) return count;
-                    }
-                    if (!isFullyUnfilteredCountQuery(query)) return undefined;
-                    // Fast path: use the in-memory entity count from the Zustand store
-                    // (populated by the lifecycle restore and sweep progress events).
-                    // This avoids an IndexedDB read entirely and is safe to use as the
-                    // count for an unfiltered list — the sweep keeps it in sync.
-                    const storeCount = useCacheStore.getState().entityCounts.albums;
-                    if (storeCount && storeCount > 0) {
-                        logCacheHitSampled('listCount');
-                        return storeCount;
-                    }
-                    const cachedCount = await db.albums.count();
-                    if (cachedCount > 0) {
-                        logCacheHitSampled('listCount');
-                        return cachedCount;
-                    }
-                    return undefined;
-                },
+                fromCache: (db) => readAlbumCountFromCache(db, query),
                 queryKey,
                 remote: (ctx) =>
                     controller.getAlbumListCount({
@@ -397,7 +372,9 @@ export const useAlbumInfiniteListSuspenseQuery = (args: AlbumInfiniteListSuspens
         initialDataUpdatedAt: 0,
         initialPageParam: '0',
         queryFn: async (ctx: QueryFunctionContext<QueryKey, string>) => {
-            const db = isCacheAvailableSync() ? getActiveCacheDb() : undefined;
+            // Wait out a db that is still opening at launch; going to the network
+            // there would skip the write-through and reshuffle the random shelf.
+            const db = await waitForActiveDb(serverId);
             const startIndex = Number(ctx.pageParam);
             const pageQuery: AlbumListQuery = {
                 ...query,

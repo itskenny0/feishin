@@ -38,10 +38,10 @@ vi.mock('/@/renderer/api/controller', () => ({
 }));
 
 const makeDb = () => {
-    const written: unknown[] = [];
+    const written = new Set<string>();
     const table = {
-        bulkPut: vi.fn(async (rows: unknown[]) => {
-            written.push(...rows);
+        bulkPut: vi.fn(async (rows: { Id: string }[]) => {
+            for (const row of rows) written.add(row.Id);
         }),
         count: vi.fn(async () => 0),
     };
@@ -70,7 +70,7 @@ describe('album/song sweeps with a suppressed per-page count', () => {
     it('songs: syncs the whole library, not just the first two pages', async () => {
         const { db, written } = makeDb();
         await runSongsSweep({ db, entity: 'songs', signal: new AbortController().signal }, server);
-        expect(written).toHaveLength(LIBRARY_SIZE);
+        expect(written.size).toBe(LIBRARY_SIZE);
     });
 
     it('albums: syncs the whole library, not just the first two pages', async () => {
@@ -79,6 +79,6 @@ describe('album/song sweeps with a suppressed per-page count', () => {
             { db, entity: 'albums', signal: new AbortController().signal },
             server,
         );
-        expect(written).toHaveLength(LIBRARY_SIZE);
+        expect(written.size).toBe(LIBRARY_SIZE);
     });
 });

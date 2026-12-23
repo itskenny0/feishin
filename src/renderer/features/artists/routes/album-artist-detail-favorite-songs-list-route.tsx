@@ -12,6 +12,7 @@ import { ListContext } from '/@/renderer/context/list-context';
 import { artistsQueries } from '/@/renderer/features/artists/api/artists-api';
 import { AlbumArtistDetailFavoriteSongsListHeader } from '/@/renderer/features/artists/components/album-artist-detail-favorite-songs-list-header';
 import { AlbumArtistDetailFavoriteSongsListHeaderFilters } from '/@/renderer/features/artists/components/album-artist-detail-favorite-songs-list-header-filters';
+import { useFavoriteSongsQueryType } from '/@/renderer/features/artists/hooks/use-favorite-songs-query-type';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { applyClientSideSongFilters } from '/@/renderer/features/playlists/hooks/use-playlist-track-list';
 import { AnimatedPage } from '/@/renderer/features/shared/components/animated-page';
@@ -24,7 +25,6 @@ import { useAppStore } from '/@/renderer/store/app.store';
 import { useCurrentServer } from '/@/renderer/store/auth.store';
 import { useSettingsStore } from '/@/renderer/store/settings.store';
 import { sortSongList } from '/@/shared/api/utils';
-import { useLocalStorage } from '/@/shared/hooks/use-local-storage';
 import { LibraryItem, Song } from '/@/shared/types/domain-types';
 import { ItemListKey } from '/@/shared/types/types';
 
@@ -37,10 +37,7 @@ const AlbumArtistDetailFavoriteSongsListRoute = () => {
     const server = useCurrentServer();
     const pageKey = LibraryItem.SONG;
 
-    const [favoriteSongsQueryType] = useLocalStorage<'favorite' | 'rating'>({
-        defaultValue: 'favorite',
-        key: 'album-artist-favorite-songs-query-type',
-    });
+    const { type: favoriteSongsQueryType } = useFavoriteSongsQueryType();
 
     const detailQuery = useSuspenseQuery(
         artistsQueries.albumArtistDetail({

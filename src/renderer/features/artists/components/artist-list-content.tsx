@@ -108,6 +108,7 @@ export const ArtistListView = ({
 
     if (countQuery.data?.totalRecordCount === 0) {
         const isFiltered =
+            Boolean((query as { role?: string }).role) ||
             Boolean((query as { searchTerm?: string }).searchTerm) ||
             (query as { favorite?: boolean }).favorite !== undefined;
         const fallback: EmptyStateProps = {

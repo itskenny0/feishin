@@ -3,7 +3,7 @@ import type { SweepContext } from './sweep';
 
 import { markRowsChanged } from '../local-cache';
 import { useCacheStore } from '../store';
-import { isSweepNetworkError } from './sweep';
+import { ALL_MUSIC_FOLDERS, isSweepNetworkError } from './sweep';
 
 import { controller } from '/@/renderer/api/controller';
 import {
@@ -58,15 +58,22 @@ const emitFavoritesProgress = (acc: FavoritesProgressAcc): void => {
 const collectFavorites = async <T>(
     label: 'albums' | 'artists' | 'songs',
     signal: AbortSignal,
-    fetchPage: (startIndex: number, limit: number) => Promise<{ items: T[]; total: number }>,
+    fetchPage: (
+        startIndex: number,
+        limit: number,
+    ) => Promise<{ items: T[]; total: number | undefined }>,
     toFavorite: (item: T, cachedAt: number) => CachedFavorite,
     acc: FavoritesProgressAcc,
+    // Called when the server answered and reported zero favourites. An empty
+    // page with any other total proves nothing.
+    onNone: () => void,
 ): Promise<CachedFavorite[]> => {
     console.info(`[cache] sweep:favorites ${label} begin`);
     const collected: CachedFavorite[] = [];
     let startIndex = 0;
     while (!signal.aborted) {
         const { items, total } = await fetchPage(startIndex, FAVORITES_PAGE_SIZE);
+        if (startIndex === 0 && items.length === 0 && total === 0) onNone();
         const now = Date.now();
         const pageBytes = items.reduce((a, it) => a + utf8ByteLength(JSON.stringify(it)), 0);
         acc.bytesDownloaded += pageBytes;
@@ -99,9 +106,10 @@ export const favoriteKey = (itemId: string, itemType: string): string => `${item
  *  - Only `IsFavorite` rows are candidates (never touch IsFavorite:false rows,
  *    which carry rating / play-count baselines).
  *  - Only prune a row whose `ItemType` was authoritatively observed this run
- *    (its sub-fetch returned ≥1 item). A sub-fetch that came back empty — a
- *    transient server hiccup or an aborted page — contributes no fresh keys,
- *    so without this guard every favourite of that type would be deleted.
+ *    (its sub-fetch returned ≥1 item, or the server reported a total of 0).
+ *    Any other empty sub-fetch - a transient server hiccup or an aborted page -
+ *    contributes no fresh keys, so without this guard every favourite of that
+ *    type would be deleted.
  */
 export const computeStaleFavoriteKeys = (
     rows: Array<{ IsFavorite?: boolean; ItemId: string; ItemType: string }>,
@@ -180,10 +188,11 @@ export const runFavoritesSweep = async (
     // favourites that happen to live in a phase we skipped.
     const reconcile = startPhase === 0;
     const freshKeys: Set<string> = new Set();
-    // ItemTypes whose sub-fetch returned data this run. Only these are pruned
-    // during reconciliation: an empty sub-fetch (transient server error /
-    // aborted page) is not authoritative and must not wipe that type's
-    // favourites. See `computeStaleFavoriteKeys`.
+    // ItemTypes whose sub-fetch returned data, or an explicit total of 0, this
+    // run. Only these are pruned during reconciliation: an empty sub-fetch
+    // without that total (transient server error / aborted page) is not
+    // authoritative and must not wipe that type's favourites. See
+    // `computeStaleFavoriteKeys`.
     const fetchedTypes: Set<string> = new Set();
     const trackFresh = (rows: CachedFavorite[]): void => {
         if (!reconcile) return;
@@ -205,6 +214,7 @@ export const runFavoritesSweep = async (
                         query: {
                             favorite: true,
                             limit,
+                            musicFolderId: ALL_MUSIC_FOLDERS,
                             sortBy: AlbumListSort.NAME,
                             sortOrder: SortOrder.ASC,
                             startIndex,
@@ -212,7 +222,7 @@ export const runFavoritesSweep = async (
                     });
                     return {
                         items: result?.items ?? [],
-                        total: result?.totalRecordCount ?? 0,
+                        total: result?.totalRecordCount ?? undefined,
                     };
                 },
                 (album, cachedAt) => ({
@@ -225,6 +235,7 @@ export const runFavoritesSweep = async (
                     Rating: album.userRating ?? undefined,
                 }),
                 acc,
+                () => fetchedTypes.add('Album'),
             );
             if (signal.aborted) {
                 console.info('[cache] sweep:favorites aborted');
@@ -259,6 +270,7 @@ export const runFavoritesSweep = async (
                         query: {
                             favorite: true,
                             limit,
+                            musicFolderId: ALL_MUSIC_FOLDERS,
                             sortBy: AlbumArtistListSort.NAME,
                             sortOrder: SortOrder.ASC,
                             startIndex,
@@ -266,7 +278,7 @@ export const runFavoritesSweep = async (
                     });
                     return {
                         items: result?.items ?? [],
-                        total: result?.totalRecordCount ?? 0,
+                        total: result?.totalRecordCount ?? undefined,
                     };
                 },
                 (artist, cachedAt) => ({
@@ -279,6 +291,7 @@ export const runFavoritesSweep = async (
                     Rating: artist.userRating ?? undefined,
                 }),
                 acc,
+                () => fetchedTypes.add('AlbumArtist'),
             );
             if (signal.aborted) {
                 console.info('[cache] sweep:favorites aborted');
@@ -306,6 +319,7 @@ export const runFavoritesSweep = async (
                         query: {
                             favorite: true,
                             limit,
+                            musicFolderId: ALL_MUSIC_FOLDERS,
                             sortBy: SongListSort.NAME,
                             sortOrder: SortOrder.ASC,
                             startIndex,
@@ -313,7 +327,7 @@ export const runFavoritesSweep = async (
                     });
                     return {
                         items: result?.items ?? [],
-                        total: result?.totalRecordCount ?? 0,
+                        total: result?.totalRecordCount ?? undefined,
                     };
                 },
                 (song, cachedAt) => ({
@@ -326,6 +340,7 @@ export const runFavoritesSweep = async (
                     Rating: song.userRating ?? undefined,
                 }),
                 acc,
+                () => fetchedTypes.add('Song'),
             );
             if (signal.aborted) {
                 console.info('[cache] sweep:favorites aborted');
@@ -394,6 +409,7 @@ export const runFavoritesSweep = async (
             pausedUntil: undefined,
             totalCount: totalRows,
         });
+        if (signal.aborted) return;
 
         actions.setEntityCount('favorites', totalRows);
         actions.setHydrationState('favorites', 'full');

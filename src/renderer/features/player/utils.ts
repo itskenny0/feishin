@@ -1,12 +1,13 @@
 import { QueryClient } from '@tanstack/react-query';
+import uniqBy from 'lodash/uniqBy';
 
 import { api } from '/@/renderer/api';
 import { collectAdaptivePaged } from '/@/renderer/api/paged-fetch';
 import { queryKeys } from '/@/renderer/api/query-keys';
-import { getActiveCacheDb, writeSnapshot } from '/@/renderer/cache';
+import { getActiveCacheDbFor } from '/@/renderer/cache/db';
 import { albumQueries } from '/@/renderer/features/albums/api/album-api';
 import { folderQueries } from '/@/renderer/features/folders/api/folder-api';
-import { songsQueries } from '/@/renderer/features/songs/api/songs-api';
+import { readAllSongsFromCache, songsQueries } from '/@/renderer/features/songs/api/songs-api';
 import { PlayerFilter, useSettingsStore } from '/@/renderer/store';
 import { logger } from '/@/renderer/utils/logger';
 import { resolveSongPath } from '/@/renderer/utils/resolve-song-path';
@@ -89,51 +90,33 @@ export const fetchPlaylistSongsBatch = async (args: {
     const res = await queryClient.fetchQuery({
         gcTime: 1000 * 60,
         queryFn: async ({ signal }) => {
-            // Cache-aware fast path: if db.playlistSongs has this
-            // playlist's tracks, slice the requested batch out of
-            // them and return without touching the network. Offline
-            // "Play playlist" used to throw at the first batch when
-            // the user had a populated cache.
+            // Read just this range from the cache when it holds the playlist.
+            // [PlaylistId+ListOrder] is the primary key and ListOrder counts
+            // up from 0, so the range is the batch, already in order.
             try {
-                const db = getActiveCacheDb();
-                if (db) {
+                const db = getActiveCacheDbFor(serverId);
+                const total = await db?.playlistSongs
+                    .where('PlaylistId')
+                    .equals(playlistId)
+                    .count();
+                if (db && total) {
                     const rows = await db.playlistSongs
-                        .where('PlaylistId')
-                        .equals(playlistId)
-                        .sortBy('ListOrder');
-                    if (rows.length > 0) {
-                        const slice = rows.slice(startIndex, startIndex + limit);
-                        const cached = {
-                            items: slice.map((r) => r.SongPayload),
-                            startIndex,
-                            totalRecordCount: rows.length,
-                        };
-                        writeSnapshot(queryKey, cached);
-                        // Best-effort network revalidate so the
-                        // next batch sees fresh data when online.
-                        api.controller
-                            .getPlaylistSongList({
-                                apiClientProps: { serverId, signal },
-                                query: { id: playlistId, limit, startIndex },
-                            })
-                            .then((fresh) => {
-                                if (fresh) writeSnapshot(queryKey, fresh);
-                            })
-                            .catch(() => {
-                                /* offline */
-                            });
-                        return cached;
-                    }
+                        .where('[PlaylistId+ListOrder]')
+                        .between([playlistId, startIndex], [playlistId, startIndex + limit])
+                        .toArray();
+                    return {
+                        items: rows.map((r) => r.SongPayload),
+                        startIndex,
+                        totalRecordCount: total,
+                    };
                 }
             } catch {
                 /* fall through to network */
             }
-            const fresh = await api.controller.getPlaylistSongList({
+            return api.controller.getPlaylistSongList({
                 apiClientProps: { serverId, signal },
                 query: { id: playlistId, limit, startIndex },
             });
-            writeSnapshot(queryKey, fresh);
-            return fresh;
         },
         queryKey,
         staleTime: 1000 * 60,
@@ -198,16 +181,6 @@ export const getAlbumSongsById = async (args: {
     const items: Song[] = [];
 
     for (const albumId of id) {
-        // albumQueries.detail's Dexie read-through rebuilds the album's
-        // FULL tracklist from cache regardless of the requested
-        // limit/startIndex (it has no notion of a partial cached page), so
-        // a cache hit on a large album would otherwise look like a
-        // never-shrinking "full" page to the adaptive pager and loop
-        // forever re-appending the same songs. Guard against that: if a
-        // later page's leading song matches the previous page's, we're
-        // seeing the same complete cached list again — stop.
-        let previousFirstSongId: string | undefined;
-
         const albumSongs = await collectAdaptivePaged<Song>(
             async (startIndex, limit) => {
                 const album = await queryClient.fetchQuery({
@@ -217,12 +190,7 @@ export const getAlbumSongsById = async (args: {
                     }),
                 });
 
-                const songs = album?.songs ?? [];
-                if (startIndex > 0 && songs[0]?.id === previousFirstSongId) {
-                    return [];
-                }
-                previousFirstSongId = songs[0]?.id;
-                return songs;
+                return album?.songs ?? [];
             },
             { label: `album:${albumId}` },
         );
@@ -237,30 +205,48 @@ export const getAlbumSongsById = async (args: {
     };
 };
 
-// Shared adaptive-paged songsQueries.list fetch used by genre/artist/
-// albumArtist song lookups below. `filter` must already carry a concrete
-// sortBy/sortOrder (and whatever else) — this helper owns limit/startIndex
-// exclusively, paging via collectAdaptivePaged instead of one unbounded
-// request (the "big genre/artist hangs on a slow server" bug).
-const collectPagedSongList = (
+// Every song matching `filter`, for the genre/artist/albumArtist lookups below
+// and for playing a whole song list.
+// `filter` must already carry a concrete sortBy/sortOrder. The cache answers in
+// one pass; on a miss the server is paged via collectAdaptivePaged instead of
+// one unbounded request (the "big genre/artist hangs on a slow server" bug).
+// Pages go straight to the controller so a failed one throws and is retried
+// smaller, where songsQueries.list would report it as an empty last page. One
+// that keeps failing is an error: queued or added to a playlist, a list that was
+// cut short would pass for the whole one.
+export const collectSongList = async (
     queryClient: QueryClient,
     serverId: string,
     filter: Omit<SongListQuery, 'limit' | 'startIndex'>,
     label: string,
+    signal?: AbortSignal,
 ): Promise<Song[]> => {
+    const cached = await readAllSongsFromCache(serverId, filter);
+    if (cached) return cached;
+
     return collectAdaptivePaged<Song>(
-        (startIndex, limit) =>
-            queryClient
+        (startIndex, limit) => {
+            const query = { ...filter, limit, startIndex };
+            return queryClient
                 .fetchQuery({
-                    ...songsQueries.list({
-                        query: { ...filter, limit, startIndex },
-                        serverId,
-                    }),
                     gcTime: 1000 * 60,
+                    // Offline a page must fail, not wait for the connection.
+                    networkMode: 'always',
+                    queryFn: ({ signal }) =>
+                        api.controller.getSongList({
+                            apiClientProps: { serverId, signal },
+                            query,
+                        }),
+                    queryKey: queryKeys.songs.list(serverId, query),
+                    retry: false,
                     staleTime: 1000 * 60,
                 })
-                .then((res) => res?.items ?? []),
-        { label },
+                .then((res) => {
+                    if (!res) throw new Error('song list has no response');
+                    return res.items;
+                });
+        },
+        { label, signal, strictTotal: () => 0 },
     );
 };
 
@@ -276,7 +262,7 @@ export const getGenreSongsById = async (args: {
     const items: Song[] = [];
 
     for (const genreId of id) {
-        const genreItems = await collectPagedSongList(
+        const genreItems = await collectSongList(
             queryClient,
             serverId,
             {
@@ -291,10 +277,12 @@ export const getGenreSongsById = async (args: {
         items.push(...genreItems);
     }
 
+    // A song tagged with several of the genres comes back for each; queue it once.
+    const uniqueItems = uniqBy(items, 'id');
     return {
-        items,
+        items: uniqueItems,
         startIndex: 0,
-        totalRecordCount: items.length,
+        totalRecordCount: uniqueItems.length,
     } satisfies SongListResponse;
 };
 
@@ -310,7 +298,7 @@ export const getAlbumArtistSongsById = async (args: {
     const items: Song[] = [];
 
     for (const albumArtistId of id || []) {
-        const albumArtistItems = await collectPagedSongList(
+        const albumArtistItems = await collectSongList(
             queryClient,
             serverId,
             {
@@ -325,10 +313,12 @@ export const getAlbumArtistSongsById = async (args: {
         items.push(...albumArtistItems);
     }
 
+    // A collaboration comes back for each of its artists; queue it once.
+    const uniqueItems = uniqBy(items, 'id');
     return {
-        items,
+        items: uniqueItems,
         startIndex: 0,
-        totalRecordCount: items.length,
+        totalRecordCount: uniqueItems.length,
     } satisfies SongListResponse;
 };
 
@@ -343,7 +333,7 @@ export const getArtistSongsById = async (args: {
     const items: Song[] = [];
 
     for (const artistId of id) {
-        const artistItems = await collectPagedSongList(
+        const artistItems = await collectSongList(
             queryClient,
             serverId,
             {
@@ -358,10 +348,12 @@ export const getArtistSongsById = async (args: {
         items.push(...artistItems);
     }
 
+    // A collaboration comes back for each of its artists; queue it once.
+    const uniqueItems = uniqBy(items, 'id');
     return {
-        items,
+        items: uniqueItems,
         startIndex: 0,
-        totalRecordCount: items.length,
+        totalRecordCount: uniqueItems.length,
     } satisfies SongListResponse;
 };
 
@@ -555,7 +547,8 @@ const matchesFilter = (song: Song, filter: PlayerFilter): boolean => {
         case 'startsWith':
             return String(songValue).toLowerCase().startsWith(String(filterValue).toLowerCase());
         default:
-            return true;
+            // An operator this filter doesn't support must not exclude every song.
+            return false;
     }
 };
 

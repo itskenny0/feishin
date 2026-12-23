@@ -76,8 +76,14 @@
 
 .lucky-icon {
     display: inline-flex;
+}
 
-    /* Slow gentle drift so the sparkles feel alive without being distracting. */
+/*
+ * Slow gentle drift, only while the button has attention: an endless animation
+ * keeps the home page rendering frames for as long as it is open.
+ */
+.lucky-button:hover .lucky-icon,
+.lucky-button:focus-visible .lucky-icon {
     animation: lucky-drift 3.4s ease-in-out infinite;
 }
 
@@ -108,7 +114,8 @@
 
 @media (prefers-reduced-motion: reduce) {
     .lucky-button::after,
-    .lucky-icon {
+    .lucky-button:hover .lucky-icon,
+    .lucky-button:focus-visible .lucky-icon {
         transition: none;
         animation: none;
     }

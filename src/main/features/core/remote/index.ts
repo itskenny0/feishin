@@ -1,4 +1,3 @@
-import axios from 'axios';
 import { app, ipcMain } from 'electron';
 import { promises, Stats } from 'fs';
 import { readFile } from 'fs/promises';
@@ -41,6 +40,7 @@ interface MimeType {
     html: string;
     ico: string;
     js: string;
+    woff2: string;
 }
 
 interface RemoteConfig {
@@ -51,6 +51,8 @@ interface RemoteConfig {
 }
 
 declare class StatefulWebSocket extends WebSocket {
+    // False while a heartbeat ping is unanswered, which says nothing about whether the client
+    // can be sent to; only the heartbeat may act on it.
     alive: boolean;
     auth: boolean;
 }
@@ -77,7 +79,7 @@ function broadcast(message: ServerEvent): void {
     // on every queue mutation.
     const payload = JSON.stringify(message);
     for (const client of wsServer.clients) {
-        if (client.readyState === WebSocket.OPEN && client.alive && client.auth) {
+        if (client.readyState === WebSocket.OPEN && client.auth) {
             client.send(payload);
         }
     }
@@ -85,7 +87,7 @@ function broadcast(message: ServerEvent): void {
 
 function send({ client, data, event }: SendData): void {
     if (client.readyState === WebSocket.OPEN) {
-        if (client.alive && client.auth) {
+        if (client.auth) {
             client.send(JSON.stringify({ data, event }));
         }
     }
@@ -128,6 +130,7 @@ const MIME_TYPES: MimeType = {
     html: 'text/html; charset=UTF-8',
     ico: 'image/x-icon',
     js: 'application/javascript',
+    woff2: 'font/woff2',
 };
 
 const PING_TIMEOUT_MS = 10000;
@@ -229,16 +232,16 @@ const getEncoding = (encoding: string | string[]): Encoding => {
 const cache = new Map<string, Map<Encoding, [number, Buffer]>>();
 
 function authorize(req: IncomingMessage): boolean {
-    if (settings.username || settings.password) {
-        // https://stackoverflow.com/questions/23616371/basic-http-authentication-with-node-and-express-4
+    return !(settings.username || settings.password) || credentialsMatch(req.headers.authorization);
+}
 
-        const authorization = req.headers.authorization?.split(' ')[1] || '';
-        const [login, password] = Buffer.from(authorization, 'base64').toString().split(':');
-
-        return login === settings.username && password === settings.password;
-    }
-
-    return true;
+// https://stackoverflow.com/questions/23616371/basic-http-authentication-with-node-and-express-4
+function credentialsMatch(header: string | undefined): boolean {
+    const encoded = header?.split(' ')[1] ?? '';
+    // Compares the joined pair, because the password itself may contain ':'.
+    return (
+        Buffer.from(encoded, 'base64').toString() === `${settings.username}:${settings.password}`
+    );
 }
 
 async function serveFile(
@@ -265,7 +268,8 @@ async function serveFile(
     }
 
     const encodings = req.headers['accept-encoding'] ?? '';
-    const selectedEncoding = getEncoding(encodings);
+    // woff2 is already compressed.
+    const selectedEncoding = extension === 'woff2' ? Encoding.NONE : getEncoding(encodings);
 
     const ifMatch = req.headers['if-none-match'];
 
@@ -427,7 +431,10 @@ const enableServer = (config: RemoteConfig): Promise<void> => {
                             break;
                         }
                         default: {
-                            if (req.url?.startsWith('/worker.js')) {
+                            const font = req.url?.match(/^\/([\w-]+)\.woff2$/);
+                            if (font) {
+                                await serveFile(req, font[1], 'woff2', res);
+                            } else if (req.url?.startsWith('/worker.js')) {
                                 await serveFile(req, 'worker', 'js', res);
                             } else if (req.method === 'GET' || req.method === 'HEAD') {
                                 // SPA fallback, not a 404 — HashRouter keeps
@@ -513,12 +520,7 @@ const enableServer = (config: RemoteConfig): Promise<void> => {
 
                         if (!ws.auth) {
                             if (event === 'authenticate') {
-                                const auth = json.header.split(' ')[1];
-                                const [login, password] = Buffer.from(auth, 'base64')
-                                    .toString()
-                                    .split(':');
-
-                                if (login === settings.username && password === settings.password) {
+                                if (credentialsMatch(json.header)) {
                                     ws.auth = true;
                                     log.info('Remote client authenticated');
                                     sendInitialState(ws);
@@ -651,8 +653,10 @@ const enableServer = (config: RemoteConfig): Promise<void> => {
 
                                 if (!toFetch) return;
 
-                                axios
-                                    .get(toFetch, { responseType: 'arraybuffer' })
+                                import('axios')
+                                    .then(({ default: axios }) =>
+                                        axios.get(toFetch, { responseType: 'arraybuffer' }),
+                                    )
                                     .then((resp) => {
                                         if (ws.readyState === WebSocket.OPEN) {
                                             send({
@@ -665,14 +669,12 @@ const enableServer = (config: RemoteConfig): Promise<void> => {
                                         }
                                         return null;
                                     })
+                                    // Not sent to the client, which would toast it: a
+                                    // cover that fails to load keeps its placeholder.
                                     .catch((error) => {
-                                        if (ws.readyState === WebSocket.OPEN) {
-                                            send({
-                                                client: ws,
-                                                data: error.message,
-                                                event: 'error',
-                                            });
-                                        }
+                                        log.warn('Remote cover relay failed', {
+                                            error: error.message,
+                                        });
                                     });
 
                                 break;

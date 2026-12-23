@@ -11,14 +11,18 @@ import {
     normalizeLyrics,
 } from '/@/renderer/features/lyrics/api/lyrics-utils';
 import { LyricsScrollContent } from '/@/renderer/features/lyrics/components/lyrics-scroll-content';
+import {
+    getLyricsClockSec,
+    getLyricsClockStatus,
+    subscribeLyricsClockProgress,
+    subscribeLyricsClockStatus,
+} from '/@/renderer/features/lyrics/hooks/lyrics-clock';
 import { useLyricsAnimationEngine } from '/@/renderer/features/lyrics/hooks/use-lyrics-animation-engine';
 import {
     LYRICS_SCROLL_CONTAINER_ID,
     useSynchronizedLyricsBase,
 } from '/@/renderer/features/lyrics/hooks/use-synchronized-lyrics-base';
 import { LyricLine } from '/@/renderer/features/lyrics/lyric-line';
-import { subscribePlayerStatus, usePlayerStoreBase } from '/@/renderer/store';
-import { subscribePlayerProgress, useTimestampStoreBase } from '/@/renderer/store/timestamp.store';
 import {
     FullLyricsMetadata,
     SynchronizedLyrics as SynchronizedLyricsData,
@@ -38,7 +42,9 @@ export interface SynchronizedLyricsProps extends Omit<FullLyricsMetadata, 'lyric
     translationLyrics?: null | SynchronizedLyricsData;
 }
 
-const SEEK_DETECT_THRESHOLD_MS = 500;
+// Jukebox and DLNA report whole seconds from a roughly 1 s poll and may skip one.
+// Smaller seeks still render: the animation engine detects jumps itself.
+const SEEK_DETECT_THRESHOLD_MS = 2500;
 const PREVIEW_FONT_SIZE = 20;
 const PREVIEW_GAP = 20;
 
@@ -79,7 +85,7 @@ export const SynchronizedLyrics = ({
 
     const normalizedLyrics = useMemo(() => normalizeLyrics(lyrics), [lyrics]);
     const rafRef = useRef<null | number>(null);
-    const statusRef = useRef(usePlayerStoreBase.getState().player.status);
+    const statusRef = useRef(getLyricsClockStatus());
     const lastSyncedTimeRef = useRef(0);
 
     const {
@@ -99,7 +105,6 @@ export const SynchronizedLyrics = ({
         lyrics: normalizedLyrics,
         paddingLeft: effectivePaddingLeft,
         paddingRight: effectivePaddingRight,
-        scrollContainerId: LYRICS_SCROLL_CONTAINER_ID,
     });
 
     const syncAtTime = useCallback(
@@ -131,7 +136,7 @@ export const SynchronizedLyrics = ({
                 return;
             }
 
-            const timestamp = useTimestampStoreBase.getState().timestamp;
+            const timestamp = getLyricsClockSec();
             const timeInMs = timestamp * 1000 + delayMsRef.current;
 
             if (Math.abs(timeInMs - lastSyncedTimeRef.current) > SEEK_DETECT_THRESHOLD_MS) {
@@ -149,7 +154,7 @@ export const SynchronizedLyrics = ({
     }, [delayMsRef, resumeAutoscroll, resumeEngineAutoscroll, stopRaf, syncAtTime]);
 
     const syncFromCurrentTimestamp = useCallback(() => {
-        const timestamp = useTimestampStoreBase.getState().timestamp;
+        const timestamp = getLyricsClockSec();
         const isPlaying = statusRef.current === PlayerStatus.PLAYING;
         syncAtTime(timestamp * 1000 + delayMsRef.current, isPlaying, true);
     }, [delayMsRef, syncAtTime]);
@@ -188,9 +193,9 @@ export const SynchronizedLyrics = ({
     }, [offsetMs, syncFromCurrentTimestamp]);
 
     useEffect(() => {
-        statusRef.current = usePlayerStoreBase.getState().player.status;
+        statusRef.current = getLyricsClockStatus();
 
-        const unsubscribe = subscribePlayerStatus(({ status }) => {
+        const unsubscribe = subscribeLyricsClockStatus((status) => {
             statusRef.current = status;
 
             if (status !== PlayerStatus.PLAYING) {
@@ -206,7 +211,7 @@ export const SynchronizedLyrics = ({
     }, [startRaf, stopRaf, syncFromCurrentTimestamp]);
 
     useEffect(() => {
-        const unsubscribe = subscribePlayerProgress(({ timestamp }) => {
+        const unsubscribe = subscribeLyricsClockProgress((timestamp) => {
             const timeInMs = timestamp * 1000 + delayMsRef.current;
             const isPlaying = statusRef.current === PlayerStatus.PLAYING;
 

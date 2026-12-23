@@ -60,5 +60,3 @@ export const Tooltip = TooltipComponent as typeof TooltipComponent & {
 };
 
 Tooltip.Group = MantineTooltip.Group;
-
-Tooltip.Group = MantineTooltip.Group;

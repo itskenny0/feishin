@@ -58,10 +58,16 @@ import { LyricsOverride, QueueSong, ServerType } from '/@/shared/types/domain-ty
 
 type LyricsProps = {
     fadeOutNoLyricsMessage?: boolean;
+    /** Display only: leaves out the settings button and the actions row. */
+    isPreview?: boolean;
     settingsKey?: string;
 };
 
-export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default' }: LyricsProps) => {
+export const Lyrics = ({
+    fadeOutNoLyricsMessage = true,
+    isPreview = false,
+    settingsKey = 'default',
+}: LyricsProps) => {
     // Active source: the remote device's now-playing when a Jellyfin Connect
     // target is selected, else the local song (no-op locally). The mirrored
     // Song has no _uniqueId, but lyrics only key on id/_serverId, so the cast
@@ -564,7 +570,7 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default' 
                 case 'empty':
                     toast.warn({
                         message: t('form.lyricsExport.saveFailed_empty', {
-                            defaultValue: 'Nothing to save — these lyrics are empty.',
+                            defaultValue: 'Nothing to save - these lyrics are empty.',
                         }),
                     });
                     break;
@@ -610,18 +616,20 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default' 
     return (
         <ComponentErrorBoundary>
             <div className={styles.lyricsContainer}>
-                <ActionIcon
-                    aria-label={t('common.settings')}
-                    className={styles.settingsIcon}
-                    icon="settings2"
-                    iconProps={{ size: 'lg' }}
-                    onClick={handleOpenSettings}
-                    pos="absolute"
-                    right={0}
-                    tooltip={{ label: t('common.settings'), openDelay: 400 }}
-                    top={0}
-                    variant="subtle"
-                />
+                {!isPreview && (
+                    <ActionIcon
+                        aria-label={t('common.settings')}
+                        className={styles.settingsIcon}
+                        icon="settings2"
+                        iconProps={{ size: 'lg' }}
+                        onClick={handleOpenSettings}
+                        pos="absolute"
+                        right={0}
+                        tooltip={{ label: t('common.settings'), openDelay: 400 }}
+                        top={0}
+                        variant="subtle"
+                    />
+                )}
                 {isLoadingLyrics ? (
                     <Spinner container />
                 ) : (
@@ -673,32 +681,34 @@ export const Lyrics = ({ fadeOutNoLyricsMessage = true, settingsKey = 'default' 
                         )}
                     </AnimatePresence>
                 )}
-                <div className={styles.actionsContainer}>
-                    <LyricsActions
-                        hasLyrics={!!displayLyrics}
-                        index={indexToUse}
-                        languages={languages}
-                        offsetMs={displayOffsetMs}
-                        onExportLyrics={handleExportLyrics}
-                        onRemoveLyric={handleOnRemoveLyric}
-                        onSaveLyricsToServer={
-                            canSaveToServer ? handleSaveLyricsToServer : undefined
-                        }
-                        onSearchOverride={handleOnSearchOverride}
-                        onToggleOverlayLayer={handleToggleOverlayLayer}
-                        onTranslateLyric={
-                            translationApiProvider && translationApiKey
-                                ? handleOnTranslateLyric
-                                : undefined
-                        }
-                        onUpdateOffset={handleUpdateOffset}
-                        overlayLayers={overlayLayerToggles}
-                        setIndex={setIndex}
-                        settingsKey={settingsKey}
-                        song={currentSong}
-                        visibleOverlayKeys={visibleOverlayKeys}
-                    />
-                </div>
+                {!isPreview && (
+                    <div className={styles.actionsContainer}>
+                        <LyricsActions
+                            hasLyrics={!!displayLyrics}
+                            index={indexToUse}
+                            languages={languages}
+                            offsetMs={displayOffsetMs}
+                            onExportLyrics={handleExportLyrics}
+                            onRemoveLyric={handleOnRemoveLyric}
+                            onSaveLyricsToServer={
+                                canSaveToServer ? handleSaveLyricsToServer : undefined
+                            }
+                            onSearchOverride={handleOnSearchOverride}
+                            onToggleOverlayLayer={handleToggleOverlayLayer}
+                            onTranslateLyric={
+                                translationApiProvider && translationApiKey
+                                    ? handleOnTranslateLyric
+                                    : undefined
+                            }
+                            onUpdateOffset={handleUpdateOffset}
+                            overlayLayers={overlayLayerToggles}
+                            setIndex={setIndex}
+                            settingsKey={settingsKey}
+                            song={currentSong}
+                            visibleOverlayKeys={visibleOverlayKeys}
+                        />
+                    </div>
+                )}
             </div>
         </ComponentErrorBoundary>
     );

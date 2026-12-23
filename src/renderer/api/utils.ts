@@ -2,6 +2,7 @@ import isElectron from 'is-electron';
 
 import i18n from '/@/i18n/i18n';
 import { useAuthStore } from '/@/renderer/store';
+import { logger } from '/@/renderer/utils/logger';
 import { toast } from '/@/shared/components/toast/toast';
 import { ServerListItem } from '/@/shared/types/types';
 
@@ -22,16 +23,14 @@ export const authenticationFailure = (currentServer: null | ServerListItem, mess
         return;
     }
 
-    console.error(
-        `token is expired: ${currentServer?.ndCredential ?? store.currentServer?.ndCredential}`,
-    );
+    logger.warn('Session expired', { serverId });
     localSettings?.passwordRemove(serverId);
 
     // logout() clears credentials on the server list entry and sets currentServer to null.
-    // If there is no current server, still clear the matching server list entry.
-    if (store.currentServer) {
+    // For any other server, still clear its server list entry, unless it was deleted.
+    if (store.currentServer?.id === serverId) {
         store.actions.logout();
-    } else {
+    } else if (store.serverList[serverId]) {
         store.actions.updateServer(serverId, {
             credential: '',
             ndCredential: undefined,

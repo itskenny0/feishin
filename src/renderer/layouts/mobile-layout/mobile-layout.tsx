@@ -1,8 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence } from 'motion/react';
 import { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
-import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router';
 
 import styles from './mobile-layout.module.css';
@@ -16,24 +15,25 @@ import { eventEmitter } from '/@/renderer/events/event-emitter';
 import { ITEM_LIST_REFRESH_ALL } from '/@/renderer/events/events';
 import { ContextMenuController } from '/@/renderer/features/context-menu/context-menu-controller';
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
+import { useIsRadioActive } from '/@/renderer/features/radio/hooks/use-radio-player';
 import { RouteSkeleton } from '/@/renderer/features/shared/components/route-skeleton';
 import { MobileSidebar } from '/@/renderer/features/sidebar/components/mobile-sidebar';
 import { useIsBigPhone } from '/@/renderer/hooks/use-breakpoint';
+import { useBrowserBackLayers } from '/@/renderer/hooks/use-browser-back-layers';
 import { useEdgeSwipe } from '/@/renderer/hooks/use-edge-swipe';
-import { usePullToRefresh } from '/@/renderer/hooks/use-pull-to-refresh';
 import { useSoftKeyboardVisible } from '/@/renderer/hooks/use-soft-keyboard-visible';
 import { isTouchOrNative, PlayerBar } from '/@/renderer/layouts/default-layout/player-bar';
 import { BottomTabBar } from '/@/renderer/layouts/mobile-layout/bottom-tab-bar';
+import { PullToRefreshIndicator } from '/@/renderer/layouts/mobile-layout/pull-to-refresh-indicator';
 import { WindowBar } from '/@/renderer/layouts/window-bar';
-import { perfMarkNav } from '/@/renderer/lib/perf-log';
 import {
     useFullScreenPlayerOverlayState,
     useMobileDrawer,
     usePlayerSong,
     useWindowBarStyle,
 } from '/@/renderer/store';
+import { preloadWhenIdle } from '/@/renderer/utils/preload-when-idle';
 import { Drawer } from '/@/shared/components/drawer/drawer';
-import { Icon } from '/@/shared/components/icon/icon';
 import { Platform } from '/@/shared/types/types';
 
 // Both overlays are only ever mounted on demand (fullscreen player / visualizer
@@ -44,10 +44,10 @@ const FullScreenVisualizer = lazy(() =>
         default: m.FullScreenVisualizer,
     })),
 );
+const loadMobileFullscreenPlayer = () =>
+    import('/@/renderer/features/player/components/mobile-fullscreen-player');
 const MobileFullscreenPlayer = lazy(() =>
-    import('/@/renderer/features/player/components/mobile-fullscreen-player').then((m) => ({
-        default: m.MobileFullscreenPlayer,
-    })),
+    loadMobileFullscreenPlayer().then((m) => ({ default: m.MobileFullscreenPlayer })),
 );
 
 interface MobileLayoutProps {
@@ -55,7 +55,6 @@ interface MobileLayoutProps {
 }
 
 export const MobileLayout = ({ shell }: MobileLayoutProps) => {
-    const { t } = useTranslation();
     // The side ("More") drawer state lives in the app store so the Settings
     // view can open it now that it's no longer a bottom-tab-bar tab. Edge-swipe
     // + the in-drawer nav-close still drive it here.
@@ -81,7 +80,9 @@ export const MobileLayout = ({ shell }: MobileLayoutProps) => {
     // already-playing one) surfaces the bar + its controls and cast button,
     // and the bar stays put while controlling the remote.
     const remoteTargetActive = useRemoteTargetStore((s) => s.targetDeviceId !== null);
-    const hasSong = Boolean(currentSong?.id) || remoteTargetActive;
+    // Radio adds no queue song, so it needs its own check.
+    const isRadioActive = useIsRadioActive();
+    const hasSong = Boolean(currentSong?.id) || remoteTargetActive || isRadioActive;
 
     // When the soft keyboard opens, the mini-player slides out of view
     // (player-bar's own .keyboard-hidden). But its grid track still reserves
@@ -105,10 +106,7 @@ export const MobileLayout = ({ shell }: MobileLayoutProps) => {
         await queryClient.invalidateQueries({ refetchType: 'active' });
     }, [queryClient]);
 
-    const { distance: pullDistance, refreshing } = usePullToRefresh(mainContentRef, {
-        disabled: isFullScreenPlayerExpanded || isFullScreenVisualizerExpanded,
-        onRefresh: handleRefresh,
-    });
+    useBrowserBackLayers();
 
     // Edge-swipe to open the side drawer: a finger landing within 24px of
     // the left edge and dragging inward past 60px opens the drawer. Mirrors
@@ -117,7 +115,8 @@ export const MobileLayout = ({ shell }: MobileLayoutProps) => {
     // tap / dismiss) and while the fullscreen player is up (otherwise the
     // user's swipe-down-to-dismiss gestures would also poke the drawer).
     useEdgeSwipe({
-        disabled: sidebarOpened || isFullScreenPlayerExpanded || isFullScreenVisualizerExpanded,
+        disabled:
+            shell || sidebarOpened || isFullScreenPlayerExpanded || isFullScreenVisualizerExpanded,
         onSwipeOpen: openSidebar,
     });
 
@@ -127,15 +126,14 @@ export const MobileLayout = ({ shell }: MobileLayoutProps) => {
     // tapped a playlist or sidebar item and want to see it.
     const location = useLocation();
     useEffect(() => {
-        // Perf: mark each route change so route components can log their settle
-        // time relative to it (and emit a `[perf] nav` line).
-        perfMarkNav(location.pathname);
         if (sidebarOpened) closeSidebar();
         // closeSidebar identity is stable from useDisclosure; sidebarOpened
         // is intentionally not included so a manual open from anywhere
         // doesn't immediately re-close.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [location.pathname]);
+
+    useEffect(() => preloadWhenIdle([loadMobileFullscreenPlayer]), []);
 
     // On Android (Capacitor) the WindowBar's native min/max/close controls are
     // meaningless and just steal vertical space — Platform.WEB is what we get
@@ -152,70 +150,60 @@ export const MobileLayout = ({ shell }: MobileLayoutProps) => {
                     [styles.hasNoSong]: !hasSong,
                     [styles.keyboardHidden]: keyboardVisible,
                     [styles.macos]: windowBarStyle === Platform.MACOS,
+                    [styles.shell]: shell,
                     [styles.windows]: windowBarStyle === Platform.WINDOWS,
                 })}
                 id="mobile-layout"
             >
                 {showWindowBar && <WindowBar />}
                 <main className={styles.mainContent} ref={mainContentRef}>
-                    {(pullDistance > 0 || refreshing) && (
-                        <motion.div
-                            animate={{
-                                opacity: refreshing ? 1 : Math.min(1, pullDistance / 80),
-                                y: refreshing ? 56 : pullDistance,
-                            }}
-                            aria-label={t('common.refreshing', { defaultValue: 'Refreshing' })}
-                            className={styles.pullToRefresh}
-                            initial={false}
-                            transition={refreshing ? { duration: 0 } : { duration: 0 }}
-                        >
-                            <Icon
-                                className={refreshing ? styles.pullToRefreshSpinning : undefined}
-                                icon="refresh"
-                                size="lg"
-                            />
-                        </motion.div>
-                    )}
+                    <PullToRefreshIndicator
+                        disabled={isFullScreenPlayerExpanded || isFullScreenVisualizerExpanded}
+                        onRefresh={handleRefresh}
+                        targetRef={mainContentRef}
+                    />
                     <Suspense fallback={<RouteSkeleton />}>
                         <Outlet />
                     </Suspense>
                 </main>
                 {hasSong && <PlayerBar />}
-                <BottomTabBar
-                    onScrollToTop={() => {
-                        // Soft-scroll the main content + any inner
-                        // scrollables back to the top so re-tapping the
-                        // active tab snaps back to the start of the page
-                        // (Spotify pattern). Best-effort.
-                        const main = mainContentRef.current;
-                        if (!main) return;
-                        const reduceMotion = window.matchMedia?.(
-                            '(prefers-reduced-motion: reduce)',
-                        ).matches;
-                        const behavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
-                        main.scrollTo({ behavior, top: 0 });
-                        /*
-                         * Most routes own their own scroll container — a
-                         * NativeScrollArea (OverlayScrollbars, whose real
-                         * scroller carries [data-overlayscrollbars-viewport])
-                         * or a virtualized grid/table viewport. The outer
-                         * main-content scroll above does nothing for those,
-                         * so reset every scroller we can find. (The previous
-                         * `[data-scrollable]` selector matched nothing in the
-                         * tree and silently no-opped.)
-                         */
-                        const scrollers = main.querySelectorAll<HTMLElement>(
-                            '[data-overlayscrollbars-viewport]',
-                        );
-                        scrollers.forEach((el) => {
-                            if (el.scrollTop > 0) el.scrollTo({ behavior, top: 0 });
-                        });
-                    }}
-                />
+                {!shell && (
+                    <BottomTabBar
+                        onScrollToTop={() => {
+                            // Soft-scroll the main content + any inner
+                            // scrollables back to the top so re-tapping the
+                            // active tab snaps back to the start of the page
+                            // (Spotify pattern). Best-effort.
+                            const main = mainContentRef.current;
+                            if (!main) return;
+                            const reduceMotion = window.matchMedia?.(
+                                '(prefers-reduced-motion: reduce)',
+                            ).matches;
+                            const behavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
+                            main.scrollTo({ behavior, top: 0 });
+                            /*
+                             * Most routes own their own scroll container - a
+                             * NativeScrollArea (OverlayScrollbars, whose real
+                             * scroller carries [data-overlayscrollbars-viewport])
+                             * or a virtualized grid/table viewport. The outer
+                             * main-content scroll above does nothing for those,
+                             * so reset every scroller we can find. (The previous
+                             * `[data-scrollable]` selector matched nothing in the
+                             * tree and silently no-opped.)
+                             */
+                            const scrollers = main.querySelectorAll<HTMLElement>(
+                                '[data-overlayscrollbars-viewport]',
+                            );
+                            scrollers.forEach((el) => {
+                                if (el.scrollTop > 0) el.scrollTo({ behavior, top: 0 });
+                            });
+                        }}
+                    />
+                )}
             </div>
             <Drawer
                 onClose={closeSidebar}
-                opened={sidebarOpened}
+                opened={!shell && sidebarOpened}
                 position="left"
                 // Big-phone tier (361–430px) — iPhone 13/14/15 Pro Max,
                 // Pixel 8 Pro, Galaxy S24 Ultra, etc. — gets a wider

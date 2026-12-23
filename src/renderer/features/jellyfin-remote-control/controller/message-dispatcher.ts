@@ -3,6 +3,7 @@ import { t } from 'i18next';
 import {
     JellyfinIncomingMessage,
     JellyfinPlayCommand,
+    QUEUE_REPORT_WINDOW,
 } from '/@/renderer/features/jellyfin-remote-control/types';
 import { isShuffleEnabled, usePlayerStoreBase } from '/@/renderer/store/player.store';
 import { toast } from '/@/shared/components/toast/toast';
@@ -49,6 +50,16 @@ const PLAY_COMMAND_TO_PLAY_TYPE: Record<JellyfinPlayCommand, Play> = {
 
 // Jellyfin "ticks" are 100-ns units; one second = 10_000_000 ticks.
 const TICKS_PER_SECOND = 10_000_000;
+
+/**
+ * Seek once the new track's media element is mounted; an immediate seek can hit
+ * the old element and lose the resume position. A timer and not
+ * requestAnimationFrame, which does not run in a hidden page.
+ */
+const deferSeek = (deps: DispatcherDeps, ticks: number): void => {
+    if (ticks <= 0) return;
+    setTimeout(() => deps.playerActions.mediaSeekToTimestamp(ticks / TICKS_PER_SECOND), 0);
+};
 
 export async function dispatchJellyfinMessage(
     msg: JellyfinIncomingMessage,
@@ -183,8 +194,10 @@ export async function dispatchJellyfinMessage(
 
         // Fast path: if the requested ItemIds match the current playback-order
         // queue exactly, the user clicked an item already in our queue from the
-        // remote — just jump to that position rather than re-fetching and
-        // replacing.
+        // remote - just jump to that position rather than re-fetching and
+        // replacing. The queue we report is only a window from the current track
+        // on, so a remote re-issuing that window means the same thing; replacing
+        // would cut a longer queue down to it.
         if (playType === Play.NOW) {
             const state = usePlayerStoreBase.getState();
             const songsById = state.queue.songs;
@@ -198,27 +211,26 @@ export async function dispatchJellyfinMessage(
                 .map((uid) => songsById[uid]?.id)
                 .filter((id): id is string => Boolean(id));
 
-            const matchesCurrentQueue =
-                orderedItemIds.length === ids.length &&
-                orderedItemIds.every((id, i) => id === ids[i]);
+            const matches = (from: number, to?: number) => {
+                const own = orderedItemIds.slice(from, to);
+                return own.length === ids.length && own.every((id, i) => id === ids[i]);
+            };
+            const current = Math.max(0, state.player.index);
+            const offset = matches(0)
+                ? 0
+                : matches(current, current + QUEUE_REPORT_WINDOW)
+                  ? current
+                  : -1;
 
-            if (matchesCurrentQueue && startIndex >= 0 && startIndex < orderedItemIds.length) {
+            if (offset >= 0 && startIndex >= 0 && startIndex < ids.length) {
                 // mediaPlayByIndex takes a default-queue index; map back from the
                 // shuffled position the remote sent us.
+                const position = offset + startIndex;
                 const defaultIndex = isShuffleEnabled(state)
-                    ? (state.queue.shuffled[startIndex] ?? startIndex)
-                    : startIndex;
+                    ? (state.queue.shuffled[position] ?? position)
+                    : position;
                 state.mediaPlayByIndex(defaultIndex);
-                if (startPositionTicks > 0) {
-                    // Defer past the track-change render so the new song's
-                    // media element is mounted by the time the seek lands.
-                    // Mirrors the fresh-queue path below; without this the
-                    // seek can hit the old/zeroed element and the requested
-                    // resume position is silently lost.
-                    requestAnimationFrame(() => {
-                        playerActions.mediaSeekToTimestamp(startPositionTicks / TICKS_PER_SECOND);
-                    });
-                }
+                deferSeek(deps, startPositionTicks);
                 return;
             }
         }
@@ -257,15 +269,7 @@ export async function dispatchJellyfinMessage(
             effectivePlayType === Play.NOW && startIndex > 0 ? songs[startIndex]?.id : undefined;
         usePlayerStoreBase.getState().addToQueueByType(songs, effectivePlayType, startSongId);
 
-        if (effectivePlayType === Play.NOW) {
-            if (startPositionTicks > 0) {
-                // Defer so the new song's media element is mounted by the
-                // time the seek lands. A microtask is enough; rAF as belt.
-                requestAnimationFrame(() => {
-                    playerActions.mediaSeekToTimestamp(startPositionTicks / TICKS_PER_SECOND);
-                });
-            }
-        }
+        if (effectivePlayType === Play.NOW) deferSeek(deps, startPositionTicks);
         return;
     }
 

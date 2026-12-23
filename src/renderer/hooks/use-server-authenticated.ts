@@ -1,55 +1,131 @@
-import { isAxiosError } from 'axios';
 import isElectron from 'is-electron';
-import debounce from 'lodash/debounce';
 import isEqual from 'lodash/isEqual';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
+import i18n from '/@/i18n/i18n';
 import { api } from '/@/renderer/api';
 import { controller } from '/@/renderer/api/controller';
-import { getActiveCacheDb } from '/@/renderer/cache';
+import { awaitActiveCacheDb } from '/@/renderer/cache';
 import { AppRoute } from '/@/renderer/router/routes';
 import {
     getServerById,
+    useAuthStore,
     useAuthStoreActions,
     useCurrentServerId,
     useSettingsStore,
 } from '/@/renderer/store';
 import { logger } from '/@/renderer/utils/logger';
 import { toast } from '/@/shared/components/toast/toast';
+import { ServerType } from '/@/shared/types/domain-types';
 import { AuthState } from '/@/shared/types/types';
 
 const localSettings = isElectron() ? window.api.localSettings : null;
 
-const MIN_AUTH_DELAY_MS = 1000;
 const MAX_NETWORK_RETRIES = 1;
 const NETWORK_RETRY_DELAY_MS = 500;
+const NETWORK_ERROR_CODES = ['ECONNABORTED', 'ERR_NETWORK', 'ETIMEDOUT'];
+// 40 is Subsonic's "wrong username or password", which its client puts in the status
+const AUTH_ERROR_STATUSES = [40, 401, 403];
 
-const isNetworkError = (error: unknown): boolean => {
-    const message =
-        error instanceof Error && typeof error.message === 'string' ? error.message : null;
-    const messageLower = message?.toLowerCase();
+type AuthenticatedServer = NonNullable<ReturnType<typeof getServerById>>;
 
-    if (messageLower?.includes('network') || messageLower?.includes('timeout')) {
-        return true;
-    }
+interface AuthenticateOptions {
+    /** The UI already runs from the local cache: only sign out when the credentials are rejected. */
+    background: boolean;
+    /** False once the user has switched server or signed out, so a late answer must be dropped. */
+    isCurrent: () => boolean;
+    retryAttempt?: number;
+}
 
-    return (
-        isAxiosError(error) &&
-        (error.code === 'ERR_NETWORK' ||
-            error.code === 'ECONNABORTED' ||
-            error.code === 'ETIMEDOUT' ||
-            !navigator.onLine)
-    );
+const getErrorStatus = (error: unknown): number | undefined => {
+    const { response, status } = (error ?? {}) as {
+        response?: { status?: number };
+        status?: number;
+    };
+    return response?.status ?? status;
 };
 
+// The server could not answer: transport failure, timeout, or a proxy/server 5xx.
+const isUnreachableError = (error: unknown): boolean => {
+    const code = (error as undefined | { code?: string })?.code;
+    if (code && NETWORK_ERROR_CODES.includes(code)) return true;
+
+    const status = getErrorStatus(error);
+    if (status !== undefined) return status >= 500;
+    if (!navigator.onLine) return true;
+
+    const message = error instanceof Error ? error.message.toLowerCase() : '';
+    return message.includes('network') || message.includes('timeout');
+};
+
+const isRejectedCredentialsError = (error: unknown): boolean => {
+    const status = getErrorStatus(error);
+    if (status !== undefined && AUTH_ERROR_STATUSES.includes(status)) return true;
+
+    const message = error instanceof Error ? error.message.toLowerCase() : '';
+    return message.includes('forbidden') || message.includes('unauthorized');
+};
+
+// A fully synced library is served from the local cache, so the first screen
+// does not have to wait for the server.
+export const canStartFromCache = (server: ReturnType<typeof getServerById>) => {
+    if (server?.type !== ServerType.JELLYFIN || !server.credential || !server.userId) return false;
+
+    const { localCache } = useSettingsStore.getState();
+    return localCache?.enabled === true && Boolean(localCache.firstSyncComplete?.[server.id]);
+};
+
+const refreshServerInfo = async (server: AuthenticatedServer) => {
+    try {
+        const serverInfo = await controller.getServerInfo({
+            apiClientProps: { serverId: server.id },
+        });
+
+        if (serverInfo?.id !== server.id) return;
+
+        const { features, version } = serverInfo;
+        const stored = getServerById(server.id);
+
+        if (stored && (version !== stored.version || !isEqual(features, stored.features))) {
+            useAuthStore.getState().actions.updateServer(server.id, { features, version });
+        }
+    } catch (error) {
+        // Log but don't fail authentication if server info fetch fails
+        logger.warn('Server info fetch failed after auth', {
+            action: 'server_info_fetch_failed',
+            error: (error as Error).message,
+            serverId: server.id,
+            serverName: server.name,
+        });
+    }
+};
+
+const hasCachedLibrary = async (): Promise<boolean> => {
+    if (useSettingsStore.getState().localCache?.enabled !== true) return false;
+
+    try {
+        const db = await awaitActiveCacheDb();
+        return db ? (await db.albums.count()) > 0 : false;
+    } catch {
+        return false;
+    }
+};
+
+// Only the first authentication after launch may start from the cache. A later
+// sign-in or server switch keeps the loading state, which remounts the layout.
+let hasLaunched = false;
+
 export const useServerAuthenticated = () => {
-    const priorServerId = useRef<string | undefined>(undefined);
     const serverId = useCurrentServerId();
-    const [ready, setReady] = useState(AuthState.LOADING);
+    const [ready, setReady] = useState(() =>
+        !hasLaunched && canStartFromCache(getServerById(serverId))
+            ? AuthState.VALID
+            : AuthState.LOADING,
+    );
+    const startedFromCacheRef = useRef(ready === AuthState.VALID);
     const navigate = useNavigate();
     const navigateRef = useRef(navigate);
-    const retryCountRef = useRef<number>(0);
 
     const { setCurrentServer, updateServer } = useAuthStoreActions();
 
@@ -58,36 +134,40 @@ export const useServerAuthenticated = () => {
     }, [navigate]);
 
     const authenticateServer = useCallback(
-        async (serverWithAuth: NonNullable<ReturnType<typeof getServerById>>, retryAttempt = 0) => {
-            const authStartTime = Date.now();
+        async (server: AuthenticatedServer, options: AuthenticateOptions): Promise<void> => {
+            const { background, isCurrent, retryAttempt = 0 } = options;
+            const logContext = {
+                background,
+                serverId: server.id,
+                serverName: server.name,
+                serverType: server.type,
+            };
+            let credentialsRejected = false;
+            let passwordUnreadable = false;
+
+            const complete = async () => {
+                // Version and features are persisted, so only the very first
+                // sign-in has to wait for them.
+                const serverInfo = refreshServerInfo(server);
+                if (!server.version) await serverInfo;
+                if (isCurrent()) setReady(AuthState.VALID);
+            };
 
             try {
-                setReady(AuthState.LOADING);
-
                 // Use userId if available, otherwise fall back to username (for Subsonic/Navidrome)
-                const userId = serverWithAuth.userId || serverWithAuth.username;
+                const userId = server.userId || server.username;
 
                 if (!userId) {
                     throw new Error('No user ID or username available');
                 }
 
                 // First, try getUserInfo to check if current credentials are still valid
-                logger.info('Authenticating server', {
-                    method: 'getUserInfo',
-                    serverId: serverWithAuth.id,
-                    serverName: serverWithAuth.name,
-                    serverType: serverWithAuth.type,
-                });
+                logger.info('Authenticating server', { ...logContext, method: 'getUserInfo' });
 
                 try {
                     const userInfo = await api.controller.getUserInfo({
-                        apiClientProps: {
-                            serverId: serverWithAuth.id,
-                        },
-                        query: {
-                            id: userId,
-                            username: serverWithAuth.username,
-                        },
+                        apiClientProps: { serverId: server.id },
+                        query: { id: userId, username: server.username },
                     });
 
                     if (!userInfo) {
@@ -95,265 +175,146 @@ export const useServerAuthenticated = () => {
                     }
 
                     // Update server with user info (in case isAdmin changed)
-                    updateServer(serverWithAuth.id, {
-                        isAdmin: userInfo.isAdmin,
-                    });
-
-                    // Fetch and update server version and features
-                    try {
-                        const serverInfo = await controller.getServerInfo({
-                            apiClientProps: {
-                                serverId: serverWithAuth.id,
-                            },
-                        });
-
-                        if (serverInfo && serverInfo.id === serverWithAuth.id) {
-                            const { features, version } = serverInfo;
-                            const currentServer = getServerById(serverWithAuth.id);
-
-                            if (
-                                currentServer &&
-                                (version !== currentServer.version ||
-                                    !isEqual(features, currentServer.features))
-                            ) {
-                                updateServer(serverWithAuth.id, {
-                                    features,
-                                    version,
-                                });
-                            }
-                        }
-                    } catch (serverInfoError) {
-                        // Log but don't fail authentication if server info fetch fails
-                        logger.warn('Server info fetch failed after auth', {
-                            action: 'server_info_fetch_failed',
-                            error: (serverInfoError as Error).message,
-                            serverId: serverWithAuth.id,
-                            serverName: serverWithAuth.name,
-                        });
-                    }
+                    updateServer(server.id, { isAdmin: userInfo.isAdmin });
 
                     logger.info('Server authentication successful', {
+                        ...logContext,
                         isAdmin: userInfo.isAdmin,
                         method: 'getUserInfo',
-                        serverId: serverWithAuth.id,
-                        serverName: serverWithAuth.name,
-                        serverType: serverWithAuth.type,
                         userId: userInfo.id,
                     });
 
-                    const elapsedTime = Date.now() - authStartTime;
-                    const remainingDelay = Math.max(0, MIN_AUTH_DELAY_MS - elapsedTime);
-
-                    if (remainingDelay > 0) {
-                        await new Promise((resolve) => setTimeout(resolve, remainingDelay));
-                    }
-
-                    setReady(AuthState.VALID);
-                    return;
-                } catch (getUserInfoError) {
-                    const userInfoError = getUserInfoError as
-                        undefined | { message?: string; response?: { status?: number } };
-                    // Check if it's a forbidden/authentication error (401 or 403)
-                    const isForbiddenError =
-                        userInfoError?.response?.status === 401 ||
-                        userInfoError?.response?.status === 403 ||
-                        userInfoError?.message?.toLowerCase().includes('forbidden') ||
-                        userInfoError?.message?.toLowerCase().includes('unauthorized');
+                    await complete();
+                } catch (error) {
+                    credentialsRejected = isRejectedCredentialsError(error);
 
                     // Only reauthenticate if it's a forbidden error AND password is saved
-                    if (isForbiddenError && serverWithAuth.savePassword && localSettings) {
-                        const password = await localSettings.passwordGet(serverWithAuth.id);
-
-                        if (password) {
-                            logger.info('Authenticating server', {
-                                method: 'authenticate',
-                                reason: 'getUserInfo failed with forbidden error',
-                                serverId: serverWithAuth.id,
-                                serverName: serverWithAuth.name,
-                                serverType: serverWithAuth.type,
-                                url: serverWithAuth.url,
-                            });
-
-                            // Authenticate using the API controller
-                            const authData = await api.controller.authenticate(
-                                serverWithAuth.url,
-                                {
-                                    legacy: false,
-                                    password,
-                                    username: serverWithAuth.username,
-                                },
-                                serverWithAuth.type,
-                            );
-
-                            if (!authData) {
-                                throw new Error('Authentication failed: No data returned');
-                            }
-
-                            // Update server with new credentials
-                            const updatedServer = {
-                                credential: authData.credential,
-                                isAdmin: authData.isAdmin,
-                                userId: authData.userId,
-                                username: authData.username,
-                                ...(authData.ndCredential !== undefined && {
-                                    ndCredential: authData.ndCredential,
-                                }),
-                            };
-
-                            updateServer(serverWithAuth.id, updatedServer);
-
-                            // Fetch and update server version and features
-                            try {
-                                const serverInfo = await controller.getServerInfo({
-                                    apiClientProps: {
-                                        serverId: serverWithAuth.id,
-                                    },
-                                });
-
-                                if (serverInfo && serverInfo.id === serverWithAuth.id) {
-                                    const { features, version } = serverInfo;
-                                    const currentServer = getServerById(serverWithAuth.id);
-
-                                    if (
-                                        currentServer &&
-                                        (version !== currentServer.version ||
-                                            !isEqual(features, currentServer.features))
-                                    ) {
-                                        updateServer(serverWithAuth.id, {
-                                            features,
-                                            version,
-                                        });
-                                    }
-                                }
-                            } catch (serverInfoError) {
-                                // Log but don't fail authentication if server info fetch fails
-                                logger.warn('Server info fetch failed after auth', {
-                                    action: 'server_info_fetch_failed',
-                                    error: (serverInfoError as Error).message,
-                                    serverId: serverWithAuth.id,
-                                    serverName: serverWithAuth.name,
-                                });
-                            }
-
-                            logger.info('Server authentication successful', {
-                                isAdmin: authData.isAdmin,
-                                method: 'authenticate',
-                                serverId: serverWithAuth.id,
-                                serverName: serverWithAuth.name,
-                                serverType: serverWithAuth.type,
-                                userId: authData.userId,
-                                username: authData.username,
-                            });
-
-                            // Ensure minimum delay before completing authentication
-                            const elapsedTime = Date.now() - authStartTime;
-                            const remainingDelay = Math.max(0, MIN_AUTH_DELAY_MS - elapsedTime);
-
-                            if (remainingDelay > 0) {
-                                await new Promise((resolve) => setTimeout(resolve, remainingDelay));
-                            }
-
-                            setReady(AuthState.VALID);
-                            return;
-                        }
-                    }
+                    const password =
+                        credentialsRejected && isCurrent() && server.savePassword && localSettings
+                            ? await localSettings.passwordGet(server.id).catch(() => {
+                                  // The keyring is locked, so the password was not tried.
+                                  passwordUnreadable = true;
+                                  return null;
+                              })
+                            : null;
 
                     // If not a forbidden error, or no password saved, rethrow the error
-                    throw getUserInfoError;
-                }
-            } catch (error) {
-                const errorMessage = (error as Error).message || 'Authentication failed';
-                const isNetwork = isNetworkError(error);
+                    if (!password) throw error;
 
-                // If it's a network error and we haven't exhausted retries, retry
-                if (isNetwork && retryAttempt < MAX_NETWORK_RETRIES) {
-                    const nextRetry = retryAttempt + 1;
-
-                    logger.warn('Server authentication failed', {
-                        action: 'network_error_retry',
-                        attempt: nextRetry,
-                        error: errorMessage,
-                        maxRetries: MAX_NETWORK_RETRIES,
-                        retryDelayMs: NETWORK_RETRY_DELAY_MS,
-                        serverId: serverWithAuth.id,
-                        serverName: serverWithAuth.name,
-                        serverType: serverWithAuth.type,
+                    logger.info('Authenticating server', {
+                        ...logContext,
+                        method: 'authenticate',
+                        reason: 'getUserInfo failed with forbidden error',
+                        url: server.url,
                     });
 
-                    // Wait before retrying
-                    await new Promise((resolve) => setTimeout(resolve, NETWORK_RETRY_DELAY_MS));
+                    const authData = await api.controller.authenticate(
+                        server.url,
+                        { legacy: false, password, username: server.username },
+                        server.type,
+                    );
 
-                    // Retry authentication
-                    // eslint-disable-next-line react-hooks/immutability
-                    return authenticateServer(serverWithAuth, nextRetry);
+                    if (!authData) {
+                        throw new Error('Authentication failed: No data returned');
+                    }
+
+                    // Update server with new credentials
+                    updateServer(server.id, {
+                        credential: authData.credential,
+                        isAdmin: authData.isAdmin,
+                        userId: authData.userId,
+                        username: authData.username,
+                        ...(authData.ndCredential !== undefined && {
+                            ndCredential: authData.ndCredential,
+                        }),
+                    });
+
+                    logger.info('Server authentication successful', {
+                        ...logContext,
+                        isAdmin: authData.isAdmin,
+                        method: 'authenticate',
+                        userId: authData.userId,
+                        username: authData.username,
+                    });
+
+                    await complete();
                 }
+            } catch (error) {
+                // Switched server or signed out meanwhile (the API clients sign
+                // out on an expired session themselves)
+                if (!isCurrent()) return;
 
-                // If network error and retries exhausted, fall back to
-                // offline mode when the local cache is populated.
-                // Previously this always navigated to NO_NETWORK, which
-                // blocked offline launches even when the user had a
-                // fully-hydrated Dexie cache. Now: if cache is enabled
-                // and has rows, set VALID, surface a toast, and let
-                // the user into the app — react-query reads from
-                // Dexie via cachedSwr / snapshotSwr and degrades
-                // gracefully per surface.
-                if (isNetwork && retryAttempt >= MAX_NETWORK_RETRIES) {
+                const errorMessage = (error as Error).message || 'Authentication failed';
+
+                if (isUnreachableError(error)) {
+                    if (retryAttempt < MAX_NETWORK_RETRIES) {
+                        logger.warn('Server authentication failed', {
+                            ...logContext,
+                            action: 'network_error_retry',
+                            attempt: retryAttempt + 1,
+                            error: errorMessage,
+                            maxRetries: MAX_NETWORK_RETRIES,
+                            retryDelayMs: NETWORK_RETRY_DELAY_MS,
+                        });
+
+                        await new Promise((resolve) => setTimeout(resolve, NETWORK_RETRY_DELAY_MS));
+                        if (!isCurrent()) return;
+
+                        // eslint-disable-next-line react-hooks/immutability
+                        return authenticateServer(server, {
+                            ...options,
+                            retryAttempt: retryAttempt + 1,
+                        });
+                    }
+
                     logger.error('Server authentication failed', {
+                        ...logContext,
                         action: 'network_error_max_retries_exceeded',
                         attempts: retryAttempt + 1,
                         error: errorMessage,
-                        serverId: serverWithAuth.id,
-                        serverName: serverWithAuth.name,
-                        serverType: serverWithAuth.type,
                     });
 
-                    const cacheEnabled = useSettingsStore.getState().localCache?.enabled === true;
-                    let cacheHasData = false;
-                    if (cacheEnabled) {
-                        try {
-                            const db = getActiveCacheDb();
-                            if (db) {
-                                const albumCount = await db.albums.count();
-                                cacheHasData = albumCount > 0;
-                            }
-                        } catch {
-                            /* fall through to NO_NETWORK */
-                        }
-                    }
+                    // Let the user into a library that is already in the local
+                    // cache. Never clear credentials on a network failure -
+                    // preserve them for when the server is back.
+                    const canUseCache = background || (await hasCachedLibrary());
+                    if (!isCurrent()) return;
 
-                    if (cacheHasData) {
+                    if (canUseCache) {
                         toast.warn({
                             autoClose: 6000,
-                            message:
-                                'You are offline. Reading from local cache only — playback and updates won’t work until the server is reachable.',
-                            title: 'Offline',
+                            message: i18n.t('error.offlineCacheOnlyDescription') as string,
+                            title: i18n.t('error.offlineCacheOnly') as string,
                         });
                         setReady(AuthState.VALID);
                         return;
                     }
 
-                    // Don't clear credentials on network failure - preserve them for when network returns
                     setReady(AuthState.INVALID);
                     navigateRef.current(AppRoute.NO_NETWORK, { replace: true });
                     return;
                 }
 
-                // For non-network errors, handle normally
                 logger.error('Server authentication failed', {
+                    ...logContext,
+                    credentialsRejected,
                     error: errorMessage,
-                    serverId: serverWithAuth.id,
-                    serverName: serverWithAuth.name,
-                    serverType: serverWithAuth.type,
                 });
 
-                // Clear server credentials and saved password on failure
-                if (serverWithAuth.savePassword && localSettings) {
-                    localSettings.passwordRemove(serverWithAuth.id);
+                // An unexpected answer is no reason to eject the user from a
+                // library that is already on screen.
+                if (background && !credentialsRejected) return;
+
+                if (
+                    credentialsRejected &&
+                    !passwordUnreadable &&
+                    server.savePassword &&
+                    localSettings
+                ) {
+                    localSettings.passwordRemove(server.id);
                 }
 
-                toast.error({
-                    message: errorMessage,
-                });
+                toast.error({ message: errorMessage });
 
                 // Log the user out by setting current server to null
                 setCurrentServer(null);
@@ -363,44 +324,33 @@ export const useServerAuthenticated = () => {
         [updateServer, setCurrentServer],
     );
 
-    const debouncedAuth = useMemo(
-        () =>
-            debounce((serverWithAuth: NonNullable<ReturnType<typeof getServerById>>) => {
-                authenticateServer(serverWithAuth).catch(console.error);
-            }, 300),
-        [authenticateServer],
-    );
-
     useEffect(() => {
-        if (!serverId) {
+        const background = startedFromCacheRef.current;
+        startedFromCacheRef.current = false;
+        hasLaunched = true;
+
+        const server = getServerById(serverId);
+
+        if (!server) {
             logger.info('Server authentication invalid', {
-                reason: 'No server selected',
+                reason: serverId ? 'Server not found in store' : 'No server selected',
+                serverId,
             });
             setReady(AuthState.INVALID);
-            return;
+            return undefined;
         }
 
-        if (priorServerId.current !== serverId) {
-            const serverWithAuth = getServerById(serverId);
-            priorServerId.current = serverId;
-            retryCountRef.current = 0; // Reset retry count when server changes
+        let cancelled = false;
+        const isCurrent = () =>
+            !cancelled && useAuthStore.getState().currentServer?.id === server.id;
 
-            if (!serverWithAuth) {
-                logger.error('Server authentication error', {
-                    reason: 'Server not found in store',
-                    serverId,
-                });
-                setReady(AuthState.INVALID);
-                return;
-            }
+        if (!background) setReady(AuthState.LOADING);
+        authenticateServer(server, { background, isCurrent }).catch(console.error);
 
-            setReady(AuthState.LOADING);
-            debouncedAuth(serverWithAuth);
-        }
         return () => {
-            debouncedAuth.cancel();
+            cancelled = true;
         };
-    }, [debouncedAuth, serverId]);
+    }, [authenticateServer, serverId]);
 
     return ready;
 };

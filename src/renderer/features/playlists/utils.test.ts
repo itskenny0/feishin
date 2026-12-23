@@ -5,6 +5,7 @@ import {
     convertQueryGroupToNDQuery,
     playlistEntryId,
     playlistSongsToAlbums,
+    reconcilePlaylistItems,
     reorderPlaylistItems,
 } from '/@/renderer/features/playlists/utils';
 import { Song } from '/@/shared/types/domain-types';
@@ -347,5 +348,23 @@ describe('reorderPlaylistItems', () => {
         const result = reorderPlaylistItems(input, ['e1'], 'e2', 'bottom');
         expect(result.map(playlistEntryId)).toEqual(['e2', 'e1', 'e3']);
         expect(ids(result)).toEqual(['B', 'A', 'A']);
+    });
+});
+
+describe('reconcilePlaylistItems', () => {
+    const entry = (id: string, playlistItemId: string) => ({ id, playlistItemId });
+    const ids = (items: { id: string; playlistItemId: string }[]) =>
+        items.map((item) => `${item.id}:${item.playlistItemId}`);
+
+    it('keeps the unsaved order and drops a removed song, taking the new entry ids', () => {
+        const local = [entry('c', '3'), entry('a', '1'), entry('b', '2')];
+        const server = [entry('a', '1'), entry('c', '2')];
+        expect(ids(reconcilePlaylistItems(local, server))).toEqual(['c:2', 'a:1']);
+    });
+
+    it('keeps duplicates of a song and appends songs added elsewhere', () => {
+        const local = [entry('a', '1'), entry('b', '2'), entry('a', '3')];
+        const server = [entry('a', '1'), entry('a', '2'), entry('d', '3')];
+        expect(ids(reconcilePlaylistItems(local, server))).toEqual(['a:1', 'a:2', 'd:3']);
     });
 });

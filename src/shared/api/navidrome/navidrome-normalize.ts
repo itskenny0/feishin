@@ -121,9 +121,9 @@ const getArtists = (
 
                 if (role === 'albumartist') {
                     albumArtists = roleList;
-                } else if (role === 'remixer' && includeRemixers) {
-                    remixers = roleList;
-                    participants['remixer'] = remixers;
+                } else if (role === 'remixer') {
+                    participants['remixer'] = roleList;
+                    if (includeRemixers) remixers = roleList;
                 } else {
                     artists = roleList;
                 }
@@ -503,6 +503,7 @@ const normalizePlaylist = (
         songCount: item.songCount,
         sync: item.sync,
         thumbHash: item.thumbHash || null,
+        updatedAt: item.updatedAt,
         uploadedImage: item.uploadedImage,
     };
 };

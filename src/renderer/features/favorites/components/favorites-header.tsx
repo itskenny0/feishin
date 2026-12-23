@@ -57,14 +57,10 @@ export const FavoritesHeader = ({ itemType }: FavoritesHeaderProps) => {
 
     const handleItemTypeChange = useCallback(
         (type: LibraryItem) => {
-            albumFilters.clear();
-            songFilters.clear();
-            albumArtistFilters.clear();
-
             // Clear all URL search params except 'type'
             navigate(`?type=${type}`, { replace: true });
         },
-        [albumFilters, albumArtistFilters, songFilters, navigate],
+        [navigate],
     );
 
     return (
@@ -81,8 +77,8 @@ export const FavoritesHeader = ({ itemType }: FavoritesHeaderProps) => {
                             <DropdownMenu position="right">
                                 <DropdownMenu.Target>
                                     <Stack gap={0} style={{ cursor: 'pointer' }}>
-                                        <Group>
-                                            <TextTitle isNoSelect order={3}>
+                                        <Group gap="xs" wrap="nowrap">
+                                            <TextTitle isNoSelect order={3} overflow="hidden">
                                                 {t('page.favorites.title')}
                                             </TextTitle>
                                             <Icon icon="dropdown" size="xl" />

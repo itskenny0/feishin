@@ -7,17 +7,15 @@
 // search.ts now maps the handful of hit ids back to payloads with one
 // `bulkGet`.
 
+import type { Table } from 'dexie';
+
 import Fuse from 'fuse.js';
 
-// Minimal chainable view of a Dexie table / collection, so the same reader
-// runs against a dynamic-mode Dexie in the worker and the typed main-thread
-// handle.
-export interface ChunkSource {
-    offset: (offset: number) => { limit: (limit: number) => { toArray: () => Promise<unknown[]> } };
-}
+import { readInBatches } from './read-in-batches';
 
-export interface ChunkTable extends ChunkSource {
-    where: (index: string) => { equals: (value: string) => ChunkSource };
+export interface IndexedRow {
+    Id: string;
+    Payload?: { albumArtists?: { name?: string }[]; name?: string };
 }
 
 export type SearchEntity = 'albums' | 'artists' | 'songs';
@@ -26,11 +24,6 @@ export interface SearchEntry {
     artist: string;
     id: string;
     name: string;
-}
-
-interface IndexedRow {
-    Id: string;
-    Payload?: { albumArtists?: { name?: string }[]; name?: string };
 }
 
 const KEYS = {
@@ -63,34 +56,34 @@ const toEntry = (row: IndexedRow): SearchEntry => ({
     name: row.Payload?.name ?? '',
 });
 
-const CHUNK = 1000;
-
 /**
- * Read every indexable row of `entity` in 1000-row chunks and project each to
- * a slim entry, so at most one chunk of full payloads is alive at a time.
- * `yieldBetweenChunks` lets a main-thread caller keep input and paint
- * responsive between chunk deserializations. Returns null as soon as
+ * Read every indexable row of `entity` in batches and project each to a slim
+ * entry, so at most one batch of full payloads is alive at a time (the few
+ * thousand album artists come in one read, through the Kind index).
+ * `yieldBetweenBatches` lets a main-thread caller keep input and paint
+ * responsive between batch deserializations. Returns null as soon as
  * `isCurrent()` turns false (the DB switched or the index was reset), so a
  * stale build is discarded instead of installed.
  */
 export const readSearchEntries = async (
-    table: ChunkTable,
+    table: Table<IndexedRow, string>,
     entity: SearchEntity,
     isCurrent: () => boolean,
-    yieldBetweenChunks: boolean,
+    yieldBetweenBatches: boolean,
 ): Promise<null | SearchEntry[]> => {
-    const source: ChunkSource =
-        entity === 'artists' ? table.where('Kind').equals('AlbumArtist') : table;
+    const batches =
+        entity === 'artists'
+            ? [await table.where('Kind').equals('AlbumArtist').toArray()]
+            : readInBatches(table);
     const entries: SearchEntry[] = [];
-    for (let offset = 0; ; offset += CHUNK) {
-        const batch = (await source.offset(offset).limit(CHUNK).toArray()) as IndexedRow[];
+    for await (const batch of batches) {
         if (!isCurrent()) return null;
-        for (let i = 0; i < batch.length; i += 1) entries.push(toEntry(batch[i]));
-        if (batch.length < CHUNK) return entries;
-        if (yieldBetweenChunks) {
+        for (const row of batch) entries.push(toEntry(row));
+        if (yieldBetweenBatches) {
             await new Promise<void>((resolve) => {
                 setTimeout(resolve, 0);
             });
         }
     }
+    return entries;
 };

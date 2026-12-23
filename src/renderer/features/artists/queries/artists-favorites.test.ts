@@ -19,6 +19,8 @@ vi.mock('/@/renderer/cache', async () => {
         cacheFavoriteCount,
         filterAlbumArtistsLocal,
         filterArtistsLocal,
+        loadAlbumArtistsRows: (db: any) => db.artists.where('Kind').equals('AlbumArtist').toArray(),
+        loadArtistsRows: (db: any) => db.artists.where('Kind').equals('Artist').toArray(),
         markRowsChangedFromPage: vi.fn(),
         markSearchDirty: vi.fn(),
         pageRefsFromItems: vi.fn(),
@@ -34,10 +36,15 @@ vi.mock('/@/renderer/api', () => ({ api: { controller: {} } }));
 vi.mock('/@/renderer/api/controller', () => ({ controller: {} }));
 vi.mock('/@/renderer/api/utils-list-count', () => ({ getOptimizedListCount: vi.fn() }));
 vi.mock('/@/renderer/lib/react-query', () => ({}));
+vi.mock('/@/renderer/lib/network-status', () => ({ getIsOnline: () => mocks.online }));
 
-const mocks = vi.hoisted(() => ({ db: undefined as unknown }));
+const mocks = vi.hoisted(() => ({ db: undefined as unknown, online: true }));
 
-import { artistsQueries } from '/@/renderer/features/artists/api/artists-api';
+import {
+    artistsQueries,
+    readArtistFavoriteSongsFromCache,
+    readTopSongsFromCache,
+} from '/@/renderer/features/artists/api/artists-api';
 import { useArtistListQuery } from '/@/renderer/features/artists/queries/artists-queries';
 import { ArtistListSort, SortOrder } from '/@/shared/types/domain-types';
 
@@ -127,5 +134,91 @@ describe('favourite-filtered artist list reads the swept favourites bucket', () 
         });
         const queryFn = options.queryFn as unknown as (ctx: unknown) => Promise<number>;
         expect(await queryFn({ client: {}, signal: undefined })).toBe(1);
+    });
+});
+
+const countArtists = async (query: Record<string, unknown>) => {
+    const options = artistsQueries.artistListCount({
+        query: { ...favoriteQuery, favorite: undefined, ...query },
+        serverId: 'server-1',
+    });
+    const queryFn = options.queryFn as unknown as (ctx: unknown) => Promise<number | undefined>;
+    return queryFn({ client: {}, signal: undefined });
+};
+
+describe('artist list count applies the list filters', () => {
+    it('leaves a role or library filter to the server', async () => {
+        expect(await countArtists({ role: 'composer' })).toBeUndefined();
+        expect(await countArtists({ musicFolderId: 'lib' })).toBeUndefined();
+    });
+
+    it('combines the search term with the favourite filter', async () => {
+        expect(await countArtists({ favorite: true, searchTerm: 'a2' })).toBe(1);
+        expect(await countArtists({ favorite: true, searchTerm: 'a3' })).toBe(0);
+    });
+});
+
+const song = (id: string, artists: string[], albumArtists: string[], playCount = 0) => ({
+    Id: id,
+    Payload: {
+        albumArtists: albumArtists.map((a) => ({ id: a })),
+        artists: artists.map((a) => ({ id: a })),
+        id,
+        playCount,
+    },
+});
+
+const songsDb = (rows: ReturnType<typeof song>[], favoriteIds: string[]) =>
+    ({
+        favorites: {
+            where: () => ({
+                equals: () => ({
+                    toArray: async () => favoriteIds.map((id) => favorite(id, 'Song')),
+                }),
+            }),
+        },
+        songs: {
+            bulkGet: async (ids: string[]) => ids.map((id) => rows.find((r) => r.Id === id)),
+            count: async () => rows.length,
+            where: () => ({ equals: () => ({ toArray: async () => rows }) }),
+        },
+    }) as never;
+
+describe('artist favourite songs from the cache', () => {
+    const query = { artistId: 'x', type: 'favorite' as const };
+    const rows = [
+        song('own', ['x'], ['x']),
+        song('featured', ['y', 'x'], ['y']),
+        song('second-album-artist', ['y'], ['y', 'x']),
+        song('other', ['y'], ['y']),
+    ];
+
+    it('includes favourites the artist only appears on', async () => {
+        const db = songsDb(rows, ['own', 'featured', 'second-album-artist', 'other']);
+        const result = await readArtistFavoriteSongsFromCache(db, query);
+        expect(result?.items.map((s) => s.id)).toEqual(['own', 'featured', 'second-album-artist']);
+    });
+
+    it('asks the server when nothing matches and some favourites are not cached', async () => {
+        const db = songsDb(rows, ['other', 'not-cached']);
+        expect(await readArtistFavoriteSongsFromCache(db, query)).toBeUndefined();
+    });
+});
+
+describe('artist top songs from the cache', () => {
+    const rows = [song('a', ['x'], ['x'], 1), song('b', ['x'], ['x'], 5)];
+    const read = (type: 'community' | 'personal') =>
+        readTopSongsFromCache(songsDb(rows, []), { artist: 'X', artistId: 'x', type });
+
+    it('leaves the community ranking to the server while online', async () => {
+        mocks.online = true;
+        expect(await read('community')).toBeUndefined();
+        expect((await read('personal'))?.items.map((s) => s.id)).toEqual(['b', 'a']);
+    });
+
+    it('approximates it by play count when offline', async () => {
+        mocks.online = false;
+        expect((await read('community'))?.items.map((s) => s.id)).toEqual(['b', 'a']);
+        mocks.online = true;
     });
 });

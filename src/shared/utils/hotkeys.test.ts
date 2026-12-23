@@ -49,3 +49,10 @@ describe('withPhysicalKeys', () => {
         expect(result[0][2]).toEqual({ preventDefault: true, usePhysicalKeys: true });
     });
 });
+
+describe('withPhysicalKeys preventDefault opt-out', () => {
+    it('keeps preventDefault: false so the handler can decide', () => {
+        const result = withPhysicalKeys([['Enter', vi.fn(), { preventDefault: false }]]);
+        expect(result[0][2]).toEqual({ preventDefault: false, usePhysicalKeys: true });
+    });
+});

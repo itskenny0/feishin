@@ -1,4 +1,3 @@
-import merge from 'lodash/merge';
 import { nanoid } from 'nanoid';
 import { useMemo } from 'react';
 import { persist, subscribeWithSelector } from 'zustand/middleware';
@@ -15,7 +14,11 @@ import {
     setTimestamp as setTimestampStore,
     useTimestampStoreBase,
 } from '/@/renderer/store/timestamp.store';
-import { migratePlayerStorePersist, playerStoreStorage } from '/@/renderer/store/utils';
+import {
+    flushPlayerStore,
+    migratePlayerStorePersist,
+    playerStoreStorage,
+} from '/@/renderer/store/utils';
 import { shuffleInPlace } from '/@/renderer/utils/shuffle';
 import { PlayerData, QueueData, QueueSong, Song } from '/@/shared/types/domain-types';
 import {
@@ -25,6 +28,7 @@ import {
     PlayerShuffle,
     PlayerStatus,
     PlayerStyle,
+    PlayerType,
 } from '/@/shared/types/types';
 
 export interface PlayerState extends Actions, State {}
@@ -37,6 +41,7 @@ interface Actions {
         edge: 'bottom' | 'top',
         playSongId?: string,
         pinAboveUpNext?: boolean,
+        space?: QueueSpace,
     ) => void;
     clearQueue: () => void;
     clearSelected: (items: QueueSong[]) => void;
@@ -64,9 +69,9 @@ interface Actions {
         uniqueId: string,
         edge: 'bottom' | 'top',
         pinAboveUpNext?: boolean,
-        space?: 'default' | 'visible',
+        space?: QueueSpace,
     ) => void;
-    moveSelectedToBottom: (items: QueueSong[]) => void;
+    moveSelectedToBottom: (items: QueueSong[], space?: QueueSpace) => void;
     moveSelectedToNext: (items: QueueSong[]) => void;
     moveSelectedToTop: (items: QueueSong[]) => void;
     setCrossfadeDuration: (duration: number) => void;
@@ -93,6 +98,11 @@ interface PlaybackPosition {
     player: { index: number; shuffle: PlayerShuffle };
     queue: { shuffled: number[] };
 }
+
+// Which order a queue edit refers to. 'visible' (UI): the order the queue table renders, which is
+// the play order under shuffle with `queueInPlaybackOrder`. 'default' (peer-sync and the phone
+// remote): always the default order, because that is the order exchanged with other devices.
+type QueueSpace = 'default' | 'visible';
 
 interface State {
     hydrated: boolean;
@@ -225,6 +235,9 @@ function calculateNextIndex(
     queueLength: number,
     repeat: PlayerRepeat,
 ): { nextIndex: number; shouldStop: boolean } {
+    // The queue can be cleared while a song is still ending
+    if (queueLength === 0) return { nextIndex: -1, shouldStop: true };
+
     if (repeat === PlayerRepeat.ONE) {
         return { nextIndex: currentIndex, shouldStop: false };
     }
@@ -236,6 +249,17 @@ function calculateNextIndex(
 
     return { nextIndex: currentIndex + 1, shouldStop: false };
 }
+
+// Whether a queue edit in `space` has to reorder the play order instead of the default order.
+function editsPlayOrder(state: Pick<State, 'player' | 'queue'>, space: QueueSpace): boolean {
+    return (
+        space === 'visible' &&
+        isShuffleEnabled(state) &&
+        useSettingsStore.getState().general.queueInPlaybackOrder
+    );
+}
+
+const isRadioActive = () => Boolean(useRadioPlayerStore.getState().currentStreamUrl);
 
 function clearActiveRadio(): void {
     const radioState = useRadioPlayerStore.getState();
@@ -297,6 +321,15 @@ function emitPlayerStop(get: () => PlayerState, reset: boolean): void {
         index: currentIndex >= 0 ? currentIndex : undefined,
         reset,
     });
+}
+
+// Songs were added to a queue without a current song: point at the first one, so that play has
+// something to start. STOPPED makes play/pause emit PLAYER_PLAY, which loads it into the engine.
+function ensureCurrentSong(state: Pick<State, 'player' | 'queue'>): void {
+    if (state.player.index >= 0 || state.queue.default.length === 0) return;
+    state.player.index = 0;
+    setTimestampStore(0);
+    if (!isRadioActive()) state.player.status = PlayerStatus.STOPPED;
 }
 
 // Random play order over a queue of `length` songs. When `firstIndex` is a queue index, that song
@@ -372,11 +405,13 @@ const sameIds = <T>(a: T[], b: T[]) => a.length === b.length && a.every((v, i) =
 
 // After songs are dragged or moved in the queue: Up Next songs moved out of the section become
 // normal queue items, and moved songs dropped inside it (directly after the current song, after
-// a Queue item pinned above the section, or after another Up Next song) join it.
+// a Queue item pinned above the section, or after another Up Next song) join it. `order` is the
+// order the songs were moved in.
 function regroupUpNext(
     state: Pick<State, 'player' | 'queue'>,
     currentId: string | undefined,
     movedIds: string[],
+    order: string[] = state.queue.default,
 ): void {
     if (state.queue.priority.length === 0) return;
 
@@ -387,14 +422,14 @@ function regroupUpNext(
     // bottom of the first Queue section). While sitting there they keep the Up Next run going,
     // so a song dropped just above the section still joins it.
     const lastKeptIndex = [...kept].reduce((last, id) => {
-        const index = state.queue.default.indexOf(id);
+        const index = order.indexOf(id);
         return index > last ? index : last;
     }, -1);
 
     const upNext: string[] = [];
     let previousIsUpNext = false;
 
-    state.queue.default.forEach((id, index) => {
+    order.forEach((id, index) => {
         if (id === currentId) {
             previousIsUpNext = true;
             return;
@@ -424,11 +459,13 @@ function regroupUpNext(
 export const isUpNextQueueBoundaryDrop = (
     targetUniqueId: string,
     edge: 'bottom' | 'top',
+    space: QueueSpace = 'visible',
 ): boolean => {
     if (edge !== 'bottom') return false;
 
     const state = usePlayerStoreBase.getState();
-    const ids = state.queue.default;
+    const { default: defaultIds, shuffled } = state.queue;
+    const ids = editsPlayOrder(state, space) ? shuffled.map((i) => defaultIds[i]) : defaultIds;
     const upNext = state.queue.priority;
     const currentId = state.getCurrentSong()?._uniqueId;
     if (upNext.length === 0 || !currentId) return false;
@@ -610,6 +647,7 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                                         ...shuffleInPlace(newIndexes),
                                     ];
                                 }
+                                ensureCurrentSong(state);
                             });
                             break;
                         }
@@ -655,6 +693,7 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                                         ...adjustedShuffled.slice(currentShuffledIndex + 1),
                                     ];
                                 }
+                                ensureCurrentSong(state);
                             });
                             break;
                         }
@@ -663,9 +702,12 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                             clearActiveRadio();
 
                             set((state) => {
-                                newItems.forEach((item) => {
-                                    state.queue.songs[item._uniqueId] = item;
-                                });
+                                // Only the new songs and Up Next stay in the queue
+                                const { priority, songs } = state.queue;
+                                state.queue.songs = toSongMap(newItems);
+                                for (const id of priority) {
+                                    if (songs[id]) state.queue.songs[id] = songs[id];
+                                }
 
                                 const ids =
                                     playType === Play.SHUFFLE
@@ -698,7 +740,14 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                         }
                     }
                 },
-                addToQueueByUniqueId: (items, uniqueId, edge, playSongId, pinAboveUpNext) => {
+                addToQueueByUniqueId: (
+                    items,
+                    uniqueId,
+                    edge,
+                    playSongId,
+                    pinAboveUpNext,
+                    space = 'visible',
+                ) => {
                     const newItems = items.map(toQueueSong);
                     const newUniqueIds = newItems.map((item) => item._uniqueId);
 
@@ -726,7 +775,21 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
 
                         state.queue.default = newQueue;
 
-                        if (state.player.shuffle === PlayerShuffle.TRACK) {
+                        if (index !== -1 && editsPlayOrder(state, space)) {
+                            // The target row is a play-order position: insert exactly there
+                            state.queue.shuffled = adjustShuffledIndexesForInsertion(
+                                state.queue.shuffled,
+                                insertIndex,
+                                newUniqueIds.length,
+                            );
+                            moveInPlayOrder(
+                                state,
+                                newUniqueIds,
+                                currentSongUniqueId,
+                                edge,
+                                uniqueId,
+                            );
+                        } else if (state.player.shuffle === PlayerShuffle.TRACK) {
                             if (currentSongUniqueId && isShuffleEnabled(state)) {
                                 // Shift the existing indexes past the insertion and shuffle the
                                 // new songs into the not-yet-played part of the play order
@@ -744,6 +807,7 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                                 // No current song or no play order yet: draw a fresh one
                                 reshuffleKeepingCurrent(state, currentSongUniqueId);
                             }
+                            regroupUpNext(state, currentSongUniqueId, newUniqueIds);
                         } else {
                             // Recalculate the player index if we're inserting items above the current index
                             if (insertIndex <= state.player.index) {
@@ -751,17 +815,13 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                             }
 
                             recalculatePlayerIndex(state, newQueue);
+                            regroupUpNext(state, currentSongUniqueId, newUniqueIds);
                         }
-
-                        regroupUpNext(state, currentSongUniqueId, newUniqueIds);
+                        ensureCurrentSong(state);
 
                         // Dropping on the bottom edge of the last row of the first Queue section keeps
                         // the new songs in Queue, so they must not be pulled into the Up Next block.
-                        if (pinAboveUpNext) {
-                            state.queue.priority = state.queue.priority.filter(
-                                (id) => !newUniqueIds.includes(id),
-                            );
-                        }
+                        if (pinAboveUpNext) removeFromUpNext(state, newUniqueIds);
                     });
 
                     // If playSongId is provided, find the song and start playback on it
@@ -779,9 +839,18 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                     });
                 },
                 clearSelected: (items: QueueSong[]) => {
+                    const previousId = get().getCurrentSong()?._uniqueId;
+                    const uniqueIds = new Set(items.map((item) => item._uniqueId));
+                    const isCurrentRemoved = previousId !== undefined && uniqueIds.has(previousId);
+
                     set((state) => {
-                        const uniqueIds = new Set(items.map((item) => item._uniqueId));
                         const oldDefault = [...state.queue.default];
+                        const playOrder = isShuffleEnabled(state)
+                            ? state.queue.shuffled.map((i) => oldDefault[i])
+                            : oldDefault;
+                        const keptBeforeCurrent = playOrder
+                            .slice(0, Math.max(0, state.player.index))
+                            .filter((id) => !uniqueIds.has(id)).length;
 
                         state.queue.default = oldDefault.filter((id) => !uniqueIds.has(id));
 
@@ -793,9 +862,39 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
 
                         cleanupOrphanedSongs(state);
 
-                        recalculatePlayerIndex(state, state.queue.default);
+                        // When the current song was removed, this is the song that follows it in
+                        // the play order (or the new last song); -1 when the queue is now empty.
+                        if (state.player.index >= 0) {
+                            state.player.index = Math.min(
+                                keptBeforeCurrent,
+                                state.queue.default.length - 1,
+                            );
+                        }
+
+                        if (isCurrentRemoved) {
+                            setTimestampStore(0);
+                            // The engine still holds the removed song. While paused, STOPPED makes
+                            // the next play load the new current song instead of resuming it.
+                            if (state.player.status === PlayerStatus.PAUSED && !isRadioActive()) {
+                                state.player.status = PlayerStatus.STOPPED;
+                            }
+                        }
                         syncUpNext(state);
                     });
+
+                    const state = get();
+                    const nextId = state.getCurrentSong()?._uniqueId;
+                    if (
+                        isCurrentRemoved &&
+                        nextId &&
+                        state.player.status === PlayerStatus.PLAYING &&
+                        !isRadioActive()
+                    ) {
+                        eventEmitter.emit('PLAYER_PLAY', {
+                            id: nextId,
+                            index: state.player.index,
+                        });
+                    }
                 },
                 decreaseVolume: (value: number) => {
                     set((state) => {
@@ -916,6 +1015,7 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                     const currentIndex = state.player.index;
                     const repeat = state.player.repeat;
                     const order = getPlaybackOrder(state);
+                    if (order.length === 0) return;
                     const isStopped = state.player.status === PlayerStatus.STOPPED;
 
                     let nextIndex: number;
@@ -1034,6 +1134,7 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                     const state = get();
                     const { index: currentIndex, repeat } = state.player;
                     const order = getPlaybackOrder(state);
+                    if (order.length === 0) return;
                     const isFirstTrack = currentIndex === 0;
 
                     // If timestamp is greater than 10 seconds, restart current song. This also
@@ -1166,24 +1267,12 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                     uniqueId: string,
                     edge: 'bottom' | 'top',
                     pinAboveUpNext = false,
-                    // 'visible' (UI drag): reorder whichever order the queue
-                    // table currently renders. 'default' (peer-sync wire,
-                    // SEV-3): always reorder the default order — remote
-                    // indices are exchanged in default-order space no matter
-                    // how this device displays its queue.
-                    space: 'default' | 'visible' = 'visible',
+                    space: QueueSpace = 'visible',
                 ) => {
                     const itemUniqueIds = items.map((item) => item._uniqueId);
+                    const currentId = get().getCurrentSong()?._uniqueId;
 
                     set((state) => {
-                        const currentId = get().getCurrentSong()?._uniqueId;
-
-                        // Find the index of the drop target
-                        const index = state.queue.default.findIndex((id) => id === uniqueId);
-
-                        // Get the new index based on the edge
-                        const insertIndex = Math.max(0, edge === 'top' ? index : index + 1);
-
                         const existingIds = new Set(Object.keys(state.queue.songs));
 
                         // Add new songs to songs object (avoiding duplicates)
@@ -1193,90 +1282,24 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                             }
                         });
 
-                        const draggingShuffledView =
-                            space === 'visible' &&
-                            isShuffleEnabled(state) &&
-                            useSettingsStore.getState().general.queueInPlaybackOrder;
+                        if (editsPlayOrder(state, space)) {
+                            moveInPlayOrder(state, itemUniqueIds, currentId, edge, uniqueId);
+                        } else {
+                            const oldDefault = [...state.queue.default];
+                            const newQueue = moveIds(oldDefault, itemUniqueIds, edge, uniqueId);
 
-                        if (draggingShuffledView) {
-                            // The queue renders in playback (shuffled) order, so the
-                            // drag reorders queue.shuffled; the default order stays
-                            // untouched. Brand-new songs are appended to the default
-                            // order first so shuffled[] has an index to point at.
-                            itemUniqueIds.forEach((id) => {
-                                if (!state.queue.default.includes(id)) {
-                                    state.queue.default.push(id);
-                                }
-                            });
-
-                            const defaultIndexById = new Map<string, number>();
-                            state.queue.default.forEach((id, idx) => defaultIndexById.set(id, idx));
-
-                            const movedIndexes = itemUniqueIds
-                                .map((id) => defaultIndexById.get(id))
-                                .filter((idx): idx is number => idx !== undefined);
-                            const movedSet = new Set(movedIndexes);
-
-                            const targetIndex = defaultIndexById.get(uniqueId);
-                            const without = state.queue.shuffled.filter(
-                                (idx) => !movedSet.has(idx),
-                            );
-
-                            const targetPosition =
-                                targetIndex === undefined
-                                    ? -1
-                                    : without.findIndex((idx) => idx === targetIndex);
-                            let insertPosition: number;
-                            if (targetPosition === -1) {
-                                insertPosition = edge === 'top' ? 0 : without.length;
-                            } else {
-                                insertPosition =
-                                    edge === 'top' ? targetPosition : targetPosition + 1;
-                            }
-
-                            state.queue.shuffled = [
-                                ...without.slice(0, insertPosition),
-                                ...movedIndexes,
-                                ...without.slice(insertPosition),
-                            ];
-
-                            recalculatePlayerIndex(state, state.queue.default);
-                            if (pinAboveUpNext) {
-                                state.queue.priority = state.queue.priority.filter(
-                                    (id) => !itemUniqueIds.includes(id),
-                                );
-                            }
-                            syncUpNext(state);
-                            return;
+                            remapShuffledAfterReorder(state, oldDefault, newQueue);
+                            state.queue.default = newQueue;
+                            recalculatePlayerIndex(state, newQueue);
+                            regroupUpNext(state, currentId, itemUniqueIds);
                         }
 
-                        const oldDefault = [...state.queue.default];
-
-                        const idsBefore = state.queue.default
-                            .slice(0, insertIndex)
-                            .filter((id) => !itemUniqueIds.includes(id));
-
-                        const idsAfter = state.queue.default
-                            .slice(insertIndex)
-                            .filter((id) => !itemUniqueIds.includes(id));
-
-                        const newQueue = [...idsBefore, ...itemUniqueIds, ...idsAfter];
-
-                        remapShuffledAfterReorder(state, oldDefault, newQueue);
-                        state.queue.default = newQueue;
-                        recalculatePlayerIndex(state, newQueue);
-                        regroupUpNext(state, currentId, itemUniqueIds);
-
-                        if (pinAboveUpNext) {
-                            state.queue.priority = state.queue.priority.filter(
-                                (id) => !itemUniqueIds.includes(id),
-                            );
-                        }
+                        if (pinAboveUpNext) removeFromUpNext(state, itemUniqueIds);
                     });
                 },
-                moveSelectedToBottom: (items: QueueSong[]) => {
+                moveSelectedToBottom: (items: QueueSong[], space: QueueSpace = 'visible') => {
                     const currentId = get().getCurrentSong()?._uniqueId;
-                    set((state) => moveSelectedToEdge(state, items, 'bottom', currentId));
+                    set((state) => moveSelectedToEdge(state, items, 'bottom', currentId, space));
                 },
                 moveSelectedToNext: (items: QueueSong[]) => {
                     set((state) => {
@@ -1287,6 +1310,7 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                             state.queue.songs[item._uniqueId] = item;
                         });
 
+                        const moved = new Set(uniqueIds);
                         const oldDefault = [...state.queue.default];
                         const shuffleOn = isShuffleEnabled(state);
                         const currentTrack = state.getCurrentSong() as QueueSong | undefined;
@@ -1300,7 +1324,7 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
 
                         let beforeCurrent = 0;
                         const filtered = oldDefault.filter((id, idx) => {
-                            const shouldMove = uniqueIds.includes(id);
+                            const shouldMove = moved.has(id);
                             if (shouldMove && idx < currentIndex) {
                                 beforeCurrent++;
                             }
@@ -1365,17 +1389,14 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
                 },
                 moveSelectedToTop: (items: QueueSong[]) => {
                     const currentId = get().getCurrentSong()?._uniqueId;
-                    set((state) => moveSelectedToEdge(state, items, 'top', currentId));
+                    set((state) => moveSelectedToEdge(state, items, 'top', currentId, 'visible'));
                 },
                 setQueue: (items, index, position) => {
                     const newItems = items.map(toQueueSong);
                     const newUniqueIds = newItems.map((item) => item._uniqueId);
 
                     set((state) => {
-                        newItems.forEach((item) => {
-                            state.queue.songs[item._uniqueId] = item;
-                        });
-
+                        state.queue.songs = toSongMap(newItems);
                         state.player.index = index ?? 0;
                         state.player.status = PlayerStatus.PLAYING;
                         state.player.playerNum = 1;
@@ -1545,13 +1566,24 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
         ),
         {
             merge: (persistedState: any, currentState: any) => {
-                const merged = merge(currentState, persistedState);
+                // One level deep per slice: a deep merge would clone every song of the queue.
+                const player = { ...currentState.player, ...persistedState?.player };
+                player.volume = Math.min(100, Math.max(0, player.volume));
+                // The sleep timer that sets this flag does not survive a restart
+                player.pauseOnNextSongEnd = false;
 
-                if (merged.player) {
-                    merged.player.volume = Math.min(100, Math.max(0, merged.player.volume));
-                }
+                // Filled in place: `playerStoreStorage` recognizes the queue it just loaded by
+                // reference and does not write it back.
+                const queue = persistedState?.queue
+                    ? Object.assign(persistedState.queue, {
+                          ...currentState.queue,
+                          ...persistedState.queue,
+                      })
+                    : currentState.queue;
+                // Older versions could store index 0 for an empty queue
+                if (queue.default.length === 0) player.index = -1;
 
-                return merged;
+                return { ...currentState, ...persistedState, player, queue };
             },
             migrate: async (persistedState, oldVersion) => {
                 if (oldVersion < 3) {
@@ -1568,19 +1600,35 @@ export const usePlayerStoreBase = createWithEqualityFn<PlayerState>()(
             name: 'player-store',
             onRehydrateStorage: () => (state) => {
                 if (!state) return;
-                const playback = useSettingsStore.getState().playback;
-                if (playback.previousLocalVolume !== undefined) {
-                    state.player.volume = Math.min(100, Math.max(0, playback.previousLocalVolume));
+                // The app was closed during a DLNA cast: go back to the local volume and engine.
+                const { actions, playback } = useSettingsStore.getState();
+                const { previousLocalVolume, previousPlayerType, type } = playback;
+                const wasCasting = type === PlayerType.DLNA;
+                if (wasCasting && previousLocalVolume !== undefined) {
+                    state.player.volume = Math.min(100, Math.max(0, previousLocalVolume));
+                }
+                if (wasCasting || previousLocalVolume !== undefined) {
+                    const localType =
+                        !previousPlayerType || previousPlayerType === PlayerType.DLNA
+                            ? PlayerType.WEB
+                            : previousPlayerType;
+                    actions.setSettings({
+                        playback: {
+                            previousLocalVolume: undefined,
+                            previousPlayerType: undefined,
+                            type: wasCasting ? localType : type,
+                        },
+                    });
                 }
                 usePlayerStoreBase.setState({ hydrated: true });
             },
             partialize: (state) => {
                 const shouldRestorePlayQueue = useSettingsStore.getState().general.resume;
 
-                // Exclude playerNum and status from stored player object
+                // Exclude playerNum, status and pauseOnNextSongEnd from stored player object
                 // These are not needed to be stored since they are ephemeral properties
                 // Note: timestamp is now in a separate store and doesn't need to be excluded here
-                const excludedPlayerKeys = ['playerNum', 'status'];
+                const excludedPlayerKeys = ['pauseOnNextSongEnd', 'playerNum', 'status'];
 
                 // If we're not restoring the play queue, we don't need the index property
                 // (it is meaningless without the queue)
@@ -1872,12 +1920,6 @@ export const usePlayerProperties = () => {
     );
 };
 
-export const usePlayerDuration = () => {
-    return usePlayerStoreBase(
-        (state) => getSongAtQueueIndex(state, getCurrentQueueIndex(state))?.duration,
-    );
-};
-
 /**
  * O(1) lookup into the song map by default-queue index. Returns undefined for
  * out-of-range indices or missing songs. Used by the selectors below to avoid
@@ -1957,49 +1999,56 @@ export const useActiveSongStatus = (): {
     );
 };
 
-export const updateQueueFavorites = (ids: string[], favorite: boolean) => {
+// Replaces the queued songs that match with their patched copy. The matches are looked up outside
+// immer, which would otherwise create a draft for every song in the queue; without a match nothing
+// is set, so the queue is not written to storage either. `saveNow` is for changes the user makes;
+// the others come with every played song, and their write may wait (see `playerStoreStorage`).
+function patchQueueSongs(
+    matches: (song: QueueSong) => boolean,
+    patch: (song: QueueSong) => QueueSong,
+    saveNow = false,
+): void {
+    const songs = Object.values(usePlayerStoreBase.getState().queue.songs).filter(matches);
+    if (songs.length === 0) return;
+
     usePlayerStoreBase.setState((state) => {
-        Object.values(state.queue.songs).forEach((song) => {
-            if (ids.includes(song.id)) {
-                song.userFavorite = favorite;
-            }
-        });
+        for (const song of songs) state.queue.songs[song._uniqueId] = patch(song);
     });
+    // In a later task: serializing a long queue would delay the click that caused the change
+    if (saveNow) setTimeout(flushPlayerStore);
+}
+
+export const updateQueueFavorites = (ids: string[], favorite: boolean) => {
+    const idSet = new Set(ids);
+    patchQueueSongs(
+        (song) => idSet.has(song.id) && song.userFavorite !== favorite,
+        (song) => ({ ...song, userFavorite: favorite }),
+        true,
+    );
 };
 
 export const updateQueueRatings = (ids: string[], rating: null | number) => {
-    usePlayerStoreBase.setState((state) => {
-        Object.values(state.queue.songs).forEach((song) => {
-            if (ids.includes(song.id)) {
-                song.userRating = rating;
-            }
-        });
-    });
+    const idSet = new Set(ids);
+    patchQueueSongs(
+        (song) => idSet.has(song.id) && song.userRating !== rating,
+        (song) => ({ ...song, userRating: rating }),
+        true,
+    );
 };
 
 export const incrementQueuePlayCount = (ids: string[]) => {
-    usePlayerStoreBase.setState((state) => {
-        Object.values(state.queue.songs).forEach((song) => {
-            if (ids.includes(song.id)) {
-                song.playCount = (song.playCount || 0) + 1;
-            }
-        });
-    });
+    const idSet = new Set(ids);
+    patchQueueSongs(
+        (song) => idSet.has(song.id),
+        (song) => ({ ...song, playCount: (song.playCount || 0) + 1 }),
+    );
 };
 
 export const updateQueueSong = (songId: string, updatedSong: Song) => {
-    usePlayerStoreBase.setState((state) => {
-        Object.values(state.queue.songs).forEach((song) => {
-            if (song.id === songId) {
-                const uniqueId = song._uniqueId;
-                state.queue.songs[song._uniqueId] = {
-                    ...updatedSong,
-                    _contextPlaylistId: song._contextPlaylistId,
-                    _uniqueId: uniqueId,
-                };
-            }
-        });
-    });
+    patchQueueSongs(
+        (song) => song.id === songId,
+        ({ _contextPlaylistId, _uniqueId }) => ({ ...updatedSong, _contextPlaylistId, _uniqueId }),
+    );
 };
 
 export const useCurrentPlaylistContextId = () => {
@@ -2051,7 +2100,14 @@ export const usePlayerSong = () => {
             return (
                 prev?._uniqueId === next?._uniqueId &&
                 prev?.userFavorite === next?.userFavorite &&
-                prev?.userRating === next?.userRating
+                prev?.userRating === next?.userRating &&
+                // Displayed metadata, which updateQueueSong refreshes when the song starts
+                prev?.name === next?.name &&
+                prev?.album === next?.album &&
+                prev?.albumId === next?.albumId &&
+                prev?.artistName === next?.artistName &&
+                prev?.imageId === next?.imageId &&
+                prev?.imageUrl === next?.imageUrl
             );
         },
     );
@@ -2081,30 +2137,11 @@ export const usePlayerNum = () => {
     return usePlayerStoreBase((state) => state.player.playerNum);
 };
 
-export const usePlayerQueue = () => {
-    return usePlayerStoreBase(
-        useShallow((state) => {
-            const songs = state.queue.songs;
-            const queue = state.queue.default;
-            const result: QueueSong[] = [];
-            for (const id of queue) {
-                const song = songs[id];
-                if (song) result.push(song);
-            }
-            return result;
-        }),
-    );
-};
-
 // Drops the songs that left the queue from the song map.
 function cleanupOrphanedSongs(state: Pick<State, 'queue'>): void {
     const queueIds = new Set(state.queue.default);
-    const orphaned = Object.keys(state.queue.songs).filter((id) => !queueIds.has(id));
-
-    if (orphaned.length > 0) {
-        state.queue.songs = Object.fromEntries(
-            Object.entries(state.queue.songs).filter(([id]) => queueIds.has(id)),
-        );
+    for (const id of Object.keys(state.queue.songs)) {
+        if (!queueIds.has(id)) delete state.queue.songs[id];
     }
 }
 
@@ -2122,7 +2159,7 @@ function findIndexWithPreviousAlbum(queueItems: QueueSong[], currentIndex: numbe
     const currentItem = queueItems[currentIndex];
 
     const previousAlbumIdInQueue = queueBeforeCurrent.findLast(
-        (i) => i.albumId !== currentItem.albumId,
+        (i) => i.albumId !== currentItem?.albumId,
     )?.albumId;
 
     let prevIndex = -1;
@@ -2154,13 +2191,53 @@ function getPlaybackOrder(state: Pick<State, 'player' | 'queue'>): QueueSong[] {
     return items;
 }
 
-// Moves songs to the top or bottom of the default order. Under shuffle this only changes the
-// displayed order: the play order keeps pointing at the same songs.
+// Moves `movedIds` within `order` to the `edge` of the target, or of the whole order without one.
+function moveIds(
+    order: string[],
+    movedIds: string[],
+    edge: 'bottom' | 'top',
+    targetId?: string,
+): string[] {
+    const moved = new Set(movedIds);
+    const isKept = (id: string) => !moved.has(id);
+    const target = targetId === undefined ? -1 : order.indexOf(targetId);
+    const end = target === -1 ? order.length : target + 1;
+    const at = edge === 'top' ? Math.max(0, target) : end;
+
+    return [...order.slice(0, at).filter(isKept), ...movedIds, ...order.slice(at).filter(isKept)];
+}
+
+// Moves songs within the shuffled play order. Songs that are new to the queue are appended to the
+// default order, which is otherwise left alone.
+function moveInPlayOrder(
+    state: PlayerState,
+    movedIds: string[],
+    currentId: string | undefined,
+    edge: 'bottom' | 'top',
+    targetId?: string,
+) {
+    const { queue } = state;
+    const known = new Set(queue.default);
+    const added = movedIds.filter((id) => !known.has(id));
+    if (added.length > 0) queue.default = [...queue.default, ...added];
+
+    const oldPlayOrder = queue.shuffled.map((i) => queue.default[i]);
+    const playOrder = moveIds(oldPlayOrder, movedIds, edge, targetId);
+    const indexById = new Map(queue.default.map((id, i) => [id, i]));
+    queue.shuffled = playOrder.map((id) => indexById.get(id)!);
+
+    recalculatePlayerIndex(state, queue.default);
+    regroupUpNext(state, currentId, movedIds, playOrder);
+}
+
+// Moves songs to the top or bottom of the order the user sees. In the default order this leaves
+// the shuffled play order pointing at the same songs.
 function moveSelectedToEdge(
     state: PlayerState,
     items: QueueSong[],
     edge: 'bottom' | 'top',
     currentId: string | undefined,
+    space: QueueSpace,
 ) {
     const uniqueIds = items.map((item) => item._uniqueId);
 
@@ -2169,9 +2246,13 @@ function moveSelectedToEdge(
         state.queue.songs[item._uniqueId] = item;
     });
 
+    if (editsPlayOrder(state, space)) {
+        moveInPlayOrder(state, uniqueIds, currentId, edge);
+        return;
+    }
+
     const oldDefault = [...state.queue.default];
-    const filtered = oldDefault.filter((id) => !uniqueIds.includes(id));
-    const newQueue = edge === 'top' ? [...uniqueIds, ...filtered] : [...filtered, ...uniqueIds];
+    const newQueue = moveIds(oldDefault, uniqueIds, edge);
 
     remapShuffledAfterReorder(state, oldDefault, newQueue);
     state.queue.default = newQueue;
@@ -2240,9 +2321,17 @@ function remapShuffledAfterReorder(state: any, oldDefault: string[], newDefault:
     }
 }
 
+function removeFromUpNext(state: Pick<State, 'queue'>, ids: string[]): void {
+    const removed = new Set(ids);
+    state.queue.priority = state.queue.priority.filter((id) => !removed.has(id));
+}
+
 function toQueueSong(item: Song): QueueSong {
     return {
         ...item,
         _uniqueId: nanoid(),
     };
 }
+
+const toSongMap = (songs: QueueSong[]): Record<string, QueueSong> =>
+    Object.fromEntries(songs.map((song) => [song._uniqueId, song]));

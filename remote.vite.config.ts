@@ -23,10 +23,10 @@ export default defineConfig({
                 assetFileNames: '[name].[ext]',
                 chunkFileNames: '[name].js',
                 entryFileNames: '[name].js',
-                sourcemapExcludeSources: false,
             },
         },
-        sourcemap: true,
+        // The desktop package ships out/remote as is, and the map alone is 18 MB.
+        sourcemap: false,
     },
     css: {
         modules: {

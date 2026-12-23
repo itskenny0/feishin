@@ -2,7 +2,8 @@
 //  - leaving Jellyfin (a Navidrome/Subsonic server, or no server) must clear
 //    the active DB, or the grid resolvers keep serving the old server's rows;
 //  - a cosmetic currentServer replacement (updateServer({ isAdmin }) on every
-//    authenticated launch) must not tear down and re-run the activation.
+//    authenticated launch) must not tear down and re-run the activation;
+//  - an integrity reset must still activate the re-created DB.
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     active: undefined as undefined | { serverId: string },
     dropSnapshotsForServer: vi.fn(),
+    scheduleLibraryResyncOnce: vi.fn(),
     setActiveCacheDb: vi.fn(),
 }));
 
@@ -37,21 +39,26 @@ vi.mock('./db', () => ({
         },
     ),
 }));
-// An integrity "reset" verdict ends the activation right after the open, so
-// the test does not need a real Dexie handle.
+// The mocked handle has no tables: the activation steps that read them are
+// best-effort and only log.
 vi.mock('./integrity', () => ({ runIntegrityCheck: vi.fn(async () => ({ action: 'reset' })) }));
 vi.mock('./backends/active-backend', () => ({
     reconcileVolumeHealth: vi.fn(async () => undefined),
 }));
 vi.mock('./capability', () => ({ isCacheAvailable: vi.fn(async () => true) }));
-vi.mock('./eviction', () => ({ estimateBytes: vi.fn(async () => 0), evict: vi.fn() }));
-vi.mock('./images', () => ({ resolveThumbnail: vi.fn() }));
+vi.mock('./eviction', () => ({ reclaimDbFiles: vi.fn(), scheduleEvict: vi.fn() }));
+vi.mock('./images', () => ({ resetThumbnailSession: vi.fn(), resolveThumbnail: vi.fn() }));
+vi.mock('./library-resync-once', () => ({
+    scheduleLibraryResyncOnce: mocks.scheduleLibraryResyncOnce,
+}));
 vi.mock('./mutations', () => ({ startWorker: vi.fn() }));
 vi.mock('./offline-media', () => ({
     refreshOfflineAvailability: vi.fn(),
     refreshOfflineStats: vi.fn(),
 }));
-vi.mock('./offline/manager', () => ({ offlineManager: { setOnChanged: vi.fn() } }));
+vi.mock('./offline/manager', () => ({
+    offlineManager: { healSongMeta: vi.fn(), resumePersisted: vi.fn(), setOnChanged: vi.fn() },
+}));
 vi.mock('./search', () => ({ resetSearchIndexes: vi.fn() }));
 vi.mock('./snapshot', () => ({
     clearAllSnapshots: vi.fn(),
@@ -65,6 +72,7 @@ vi.mock('/@/shared/components/image/use-native-image', () => ({
 vi.mock('/@/shared/components/toast/toast', () => ({ toast: { error: vi.fn() } }));
 
 import { useCacheLifecycle } from './lifecycle';
+import { useCacheStore } from './store';
 
 import { useAuthStore } from '/@/renderer/store';
 
@@ -79,6 +87,7 @@ const setServer = async (server: null | Record<string, unknown>): Promise<void> 
 afterEach(async () => {
     cleanup();
     await setServer(null);
+    useCacheStore.getState().actions.setActiveServer(undefined);
     vi.clearAllMocks();
     mocks.active = undefined;
 });
@@ -103,5 +112,38 @@ describe('useCacheLifecycle server switching', () => {
 
         expect(mocks.setActiveCacheDb).toHaveBeenCalledTimes(1);
         expect(mocks.dropSnapshotsForServer).not.toHaveBeenCalled();
+    });
+
+    it("forgets the previous server's states and counts on a switch", async () => {
+        await setServer(jellyfin);
+        renderHook(() => useCacheLifecycle());
+        await vi.waitFor(() => expect(useCacheStore.getState().activeServer).toBeDefined());
+        const { setEntityCount, setHydrationState } = useCacheStore.getState().actions;
+        setEntityCount('albums', 40);
+        setHydrationState('albums', 'full');
+
+        // The next server's DB is still opening.
+        mocks.setActiveCacheDb.mockImplementationOnce(() => new Promise(() => {}));
+        await setServer({ ...jellyfin, id: 'jf2' });
+
+        expect(useCacheStore.getState()).toMatchObject({
+            activeServer: undefined,
+            entityCounts: {},
+            hydrationStates: {},
+        });
+    });
+
+    it('activates the re-created DB after an integrity reset', async () => {
+        await setServer(jellyfin);
+        renderHook(() => useCacheLifecycle());
+
+        // Stamped while the tables are empty, or the next launch re-syncs all.
+        await vi.waitFor(() =>
+            expect(mocks.scheduleLibraryResyncOnce).toHaveBeenCalledWith(
+                mocks.active,
+                expect.objectContaining({ id: 'jf' }),
+            ),
+        );
+        expect(useCacheStore.getState().activeServer).toEqual({ serverId: 'jf', userId: 'u1' });
     });
 });

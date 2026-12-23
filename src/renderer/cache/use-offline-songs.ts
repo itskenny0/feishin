@@ -12,7 +12,7 @@
 
 import type { Song } from '/@/shared/types/domain-types';
 
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 
 import { getActiveCacheDb } from './db';
 import { localMediaStore } from './media-store';
@@ -78,11 +78,13 @@ export const loadOfflineSongs = async (): Promise<Song[]> => {
 
 /**
  * React-query wrapper around `loadOfflineSongs`. Keyed by the live offline song
- * count so the list re-fetches when a download lands or is removed.
+ * count so the list re-fetches when a download lands or is removed; the
+ * previous rows stay up meanwhile, so the table keeps its scroll position.
  */
 export const useOfflineSongs = () => {
     const count = useOfflineSongCount();
     return useQuery({
+        placeholderData: keepPreviousData,
         queryFn: loadOfflineSongs,
         queryKey: ['offline-songs', count],
     });

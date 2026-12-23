@@ -33,6 +33,7 @@ export interface MediaElementSnapshot {
     ended: boolean;
     error: unknown;
     paused: boolean;
+    src: string;
 }
 
 const isCandidate = (
@@ -43,6 +44,9 @@ const isCandidate = (
     check.slot === check.activeSlot &&
     !check.isTransitioning &&
     check.element !== null &&
+    // The silent placeholder an empty slot plays until its song URL is loaded.
+    // It ends and rewinds by itself, which looks like a pause by the system.
+    !check.element.src.startsWith('data:') &&
     !check.element.ended &&
     !check.element.error;
 

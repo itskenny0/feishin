@@ -50,21 +50,27 @@ export const PathSettings = memo(
             setLocalPathReplaceWith(pathReplaceWith);
         }, [pathReplaceWith]);
 
-        const debouncedSetPathReplace = useDebouncedCallback((value: string) => {
-            setSettings({
-                general: {
-                    pathReplace: value,
-                },
-            });
-        }, 500);
+        const debouncedSetPathReplace = useDebouncedCallback(
+            (value: string) => {
+                setSettings({
+                    general: {
+                        pathReplace: value,
+                    },
+                });
+            },
+            { delay: 500, flushOnUnmount: true },
+        );
 
-        const debouncedSetPathReplaceWith = useDebouncedCallback((value: string) => {
-            setSettings({
-                general: {
-                    pathReplaceWith: value,
-                },
-            });
-        }, 500);
+        const debouncedSetPathReplaceWith = useDebouncedCallback(
+            (value: string) => {
+                setSettings({
+                    general: {
+                        pathReplaceWith: value,
+                    },
+                });
+            },
+            { delay: 500, flushOnUnmount: true },
+        );
 
         return (
             <Stack>

@@ -13,9 +13,12 @@ import {
     filterAlbumArtistsLocal,
     filterArtistsLocal,
     LibraryCacheDb,
+    loadAlbumArtistsRows,
+    loadArtistsRows,
     markRowsChangedFromPage,
     markSearchDirty,
     pageRefsFromItems,
+    putArtistRows,
     songOwnCoverId,
     useCachedQuery,
 } from '/@/renderer/cache';
@@ -23,6 +26,7 @@ import {
     readArtistFavoriteSongsFromCache,
     readTopSongsFromCache,
 } from '/@/renderer/features/artists/api/artists-api';
+import { orCacheWhenUnreachable } from '/@/renderer/features/shared/api/or-cache-when-unreachable';
 import {
     AlbumArtist,
     AlbumArtistDetailQuery,
@@ -31,8 +35,10 @@ import {
     AlbumArtistInfoResponse,
     AlbumArtistListQuery,
     AlbumArtistListResponse,
+    AlbumArtistListSort,
     ArtistListQuery,
     ArtistListResponse,
+    ArtistListSort,
     FavoriteSongListQuery,
     Song,
     SongListResponse,
@@ -112,9 +118,14 @@ const writeArtistRows = async (
     db: LibraryCacheDb,
     items: AlbumArtist[],
     kind: 'AlbumArtist' | 'Artist',
+    keepKind = false,
 ): Promise<void> => {
     if (items.length === 0) return;
-    await db.artists.bulkPut(items.map((a) => toCachedArtistRow(a, kind)));
+    await putArtistRows(
+        db,
+        items.map((a) => toCachedArtistRow(a, kind)),
+        keepKind,
+    );
     markSearchDirty('artists');
     markRowsChangedFromPage('artists', pageRefsFromItems(items));
 };
@@ -138,10 +149,14 @@ export const useAlbumArtistListQuery = (args: ArtistsQueryArgs<AlbumArtistListQu
         enabled: options?.enabled ?? Boolean(serverId),
         fromCache: async (db) => {
             if (!canServeAlbumArtistFromCache(query)) return undefined;
-            const rows = await db.artists.where('Kind').equals('AlbumArtist').toArray();
+            // The same memoized rows the grid pages read, so opening the list
+            // deserializes the table once.
+            const rows = await loadAlbumArtistsRows(db);
             if (rows.length === 0) return undefined;
             const favoriteArtistIds =
-                query?.favorite !== undefined ? await readFavoriteArtistIds(db) : undefined;
+                query?.favorite !== undefined || query?.sortBy === AlbumArtistListSort.FAVORITED
+                    ? await readFavoriteArtistIds(db)
+                    : undefined;
             return filterAlbumArtistsLocal({
                 favoriteArtistIds,
                 query: query ?? ({} as AlbumArtistListQuery),
@@ -167,7 +182,7 @@ export const useAlbumArtistDetailQuery = (args: ArtistsQueryArgs<AlbumArtistDeta
 
     return useCachedQuery<AlbumArtistDetailResponse>({
         apply: async (db, fresh) => {
-            if (fresh) await writeArtistRows(db, [fresh], 'AlbumArtist');
+            if (fresh) await writeArtistRows(db, [fresh], 'AlbumArtist', true);
         },
         enabled: options?.enabled ?? Boolean(serverId && query?.id),
         fromCache: async (db) => {
@@ -224,10 +239,14 @@ export const useArtistTopSongsQuery = (args: ArtistsQueryArgs<TopSongListQuery>)
         fromCache: (db) => readTopSongsFromCache(db, query),
         queryKey: queryKeys.albumArtists.topSongs(serverId ?? '', query),
         remote: (ctx) =>
-            controller.getTopSongs({
-                apiClientProps: { serverId: serverId ?? '', signal: ctx.signal },
-                query,
-            }) as Promise<TopSongListResponse>,
+            orCacheWhenUnreachable(
+                serverId,
+                controller.getTopSongs({
+                    apiClientProps: { serverId: serverId ?? '', signal: ctx.signal },
+                    query,
+                }) as Promise<TopSongListResponse>,
+                (db) => readTopSongsFromCache(db, query),
+            ),
         staleTime: options?.staleTime,
     });
 };
@@ -269,10 +288,14 @@ export const useArtistListQuery = (args: ArtistsQueryArgs<ArtistListQuery>) => {
         enabled: options?.enabled ?? Boolean(serverId),
         fromCache: async (db) => {
             if (!canServeArtistFromCache(query)) return undefined;
-            const rows = await db.artists.where('Kind').equals('Artist').toArray();
+            // The same memoized rows the grid pages read, so opening the list
+            // deserializes the table once.
+            const rows = await loadArtistsRows(db);
             if (rows.length === 0) return undefined;
             const favoriteArtistIds =
-                query?.favorite !== undefined ? await readFavoriteArtistIds(db) : undefined;
+                query?.favorite !== undefined || query?.sortBy === ArtistListSort.FAVORITED
+                    ? await readFavoriteArtistIds(db)
+                    : undefined;
             return filterArtistsLocal({
                 favoriteArtistIds,
                 query: query ?? ({} as ArtistListQuery),

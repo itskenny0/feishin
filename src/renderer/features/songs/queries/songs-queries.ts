@@ -70,7 +70,7 @@ export const useSongListQuery = (args: SongListHookArgs) => {
                       ? `albumArtist:${query.albumArtistIds[0]}`
                       : 'all';
             const sig = buildListSignature(
-                `songs:list:${scope}`,
+                `${db.name}:songs:list:${scope}`,
                 query as unknown as Record<string, unknown>,
             );
             const sorted = await getOrComputeSorted<Song>('songs', sig, async () => {

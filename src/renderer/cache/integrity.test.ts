@@ -8,8 +8,9 @@ import type { IntegrityInput } from './integrity';
 
 import { openCacheDb, resetCacheDb } from './db';
 import { computeIntegrityVerdict, runIntegrityCheck } from './integrity';
+import { useCacheStore } from './store';
 
-import { useSettingsStore } from '/@/renderer/store';
+import { useAuthStore, useSettingsStore } from '/@/renderer/store';
 
 // hydrate is fired-and-forgotten by the heal branch; stub it so the test stays
 // offline. Only integrity.ts pulls from './sync' in this test graph.
@@ -179,6 +180,36 @@ describe('runIntegrityCheck (side effects)', () => {
         expect(
             useSettingsStore.getState().localCache.firstSyncComplete?.[server.id],
         ).toBeUndefined();
+    });
+
+    it('reset: the gate never sees the cleared flag together with old full states', async () => {
+        const db = await openCacheDb(server.id, server.userId as string);
+        if (!db) throw new Error('db did not open');
+        useSettingsStore.getState().actions.setFirstSyncComplete(server.id, false);
+        useCacheStore.getState().actions.setHydrationState('albums', 'full');
+
+        let stateWhenCleared: unknown;
+        const unsubscribe = useSettingsStore.subscribe((s) => {
+            if (s.localCache.firstSyncComplete?.[server.id]) return;
+            stateWhenCleared ??= useCacheStore.getState().hydrationStates.albums;
+        });
+        await runIntegrityCheck(db, server);
+        unsubscribe();
+
+        expect(stateWhenCleared).toBe('none');
+    });
+
+    it('does nothing once the user has left the server', async () => {
+        const db = await openCacheDb(server.id, server.userId as string);
+        if (!db) throw new Error('db did not open');
+        useSettingsStore.getState().actions.setFirstSyncComplete(server.id, false);
+        useAuthStore.setState({ currentServer: { id: 'other', userId: 'u' } as never });
+
+        const verdict = await runIntegrityCheck(db, server);
+        useAuthStore.setState({ currentServer: null });
+
+        expect(verdict.action).toBe('ok');
+        expect(useSettingsStore.getState().localCache.firstSyncComplete?.[server.id]).toBeDefined();
     });
 
     it('ok: writes the version stamp', async () => {

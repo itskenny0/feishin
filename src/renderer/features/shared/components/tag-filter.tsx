@@ -1,5 +1,5 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
-import { useCallback, useMemo } from 'react';
+import { startTransition, useCallback, useMemo, useOptimistic } from 'react';
 
 import { MultiSelectWithInvalidData } from '/@/renderer/components/select-with-invalid-data';
 import { sharedQueries } from '/@/renderer/features/shared/api/shared-api';
@@ -26,32 +26,36 @@ const TagFilterItem = ({ label, onChange, options, tagValue, value }: TagFilterI
         [options],
     );
 
-    const defaultValue = useMemo(() => {
+    // Controlled, so that Reset filters also clears the chips.
+    const urlValue = useMemo(() => {
         if (!value) return [];
         return Array.isArray(value) ? value : [value];
     }, [value]);
 
+    // The URL, and so `value`, only moves once the filtered list has loaded. A
+    // pick has to show before that, or the next one is built without it.
+    const [selected, setSelected] = useOptimistic(urlValue);
+
     const handleChange = useCallback(
         (e: null | string[]) => {
-            if (e && e.length > 0) {
-                onChange(e);
-            } else {
-                onChange(null);
-            }
+            startTransition(() => {
+                setSelected(e ?? []);
+                onChange(e && e.length > 0 ? e : null);
+            });
         },
-        [onChange],
+        [onChange, setSelected],
     );
 
     return (
         <MultiSelectWithInvalidData
             clearable
             data={selectData}
-            defaultValue={defaultValue}
             key={tagValue}
             label={label}
             limit={100}
             onChange={handleChange}
             searchable
+            value={selected}
         />
     );
 };

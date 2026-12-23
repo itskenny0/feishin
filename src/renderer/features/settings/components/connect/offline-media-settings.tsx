@@ -5,7 +5,6 @@ import {
     ActionIcon,
     Alert,
     Badge,
-    Button,
     Checkbox,
     Divider,
     Group,
@@ -50,6 +49,7 @@ import { useCacheStore } from '/@/renderer/cache/store';
 import { useSmoothOfflineSync } from '/@/renderer/cache/use-smooth-offline-sync';
 import { StorageLocationSettings } from '/@/renderer/features/settings/components/connect/storage-location-settings';
 import { useAuthStore, useSettingsStore } from '/@/renderer/store';
+import { Button } from '/@/shared/components/button/button';
 import { Switch } from '/@/shared/components/switch/switch';
 import { toast } from '/@/shared/components/toast/toast';
 import {
@@ -113,7 +113,9 @@ export const OfflineMediaSettings = () => {
 
     const [targets, setTargets] = useState<OfflineTargetRow[]>([]);
     const [selected, setSelected] = useState<Set<string>>(new Set());
-    const [loadingTargets, setLoadingTargets] = useState(false);
+    // Only the first load shows the spinner; polls refresh in place
+    const [loadingTargets, setLoadingTargets] = useState(true);
+    const refreshingTargets = useRef(false);
     const [sliderValue, setSliderValue] = useState<number>(offlineCfg?.maxBytes ?? 2 * GIB);
     // Free space on the active storage volume (SD card). The cap should scale to
     // it instead of a hardcoded 32 GiB ceiling — a 1 TB card was uselessly
@@ -153,7 +155,7 @@ export const OfflineMediaSettings = () => {
     }, [volumeFreeBytes, stats.bytesUsed]);
 
     const refreshTargets = useCallback(async () => {
-        setLoadingTargets(true);
+        refreshingTargets.current = true;
         try {
             const rows = await localMediaStore.listTargets();
             setTargets(rows);
@@ -161,6 +163,7 @@ export const OfflineMediaSettings = () => {
         } catch (err) {
             console.warn('[offline-media] settings: list failed', err);
         } finally {
+            refreshingTargets.current = false;
             setLoadingTargets(false);
         }
     }, []);
@@ -177,7 +180,12 @@ export const OfflineMediaSettings = () => {
     useEffect(() => {
         if (!cacheEnabled) return undefined;
         void refreshTargets();
-        const interval = isSyncing ? setInterval(() => void refreshTargets(), 1000) : undefined;
+        // Live progress comes from the store; this only re-reads rows and totals
+        const interval = isSyncing
+            ? setInterval(() => {
+                  if (!refreshingTargets.current) void refreshTargets();
+              }, 5000)
+            : undefined;
         return () => {
             if (interval) clearInterval(interval);
         };
@@ -206,6 +214,7 @@ export const OfflineMediaSettings = () => {
                 android: {
                     backgroundSync: checked,
                     blobBackendVersion: androidCfg?.blobBackendVersion ?? 0,
+                    storageOnboarded: androidCfg?.storageOnboarded ?? false,
                     storageRootPath: androidCfg?.storageRootPath ?? null,
                     storageVolumeId: androidCfg?.storageVolumeId ?? null,
                 },
@@ -527,7 +536,7 @@ export const OfflineMediaSettings = () => {
                 <Text c="dimmed">
                     {t('page.setting.offlineMedia.description', {
                         defaultValue:
-                            'Download albums and playlists for offline playback. Songs play from local storage when downloaded — including when the server is unreachable.',
+                            'Download albums and playlists for offline playback. Songs play from local storage when downloaded - including when the server is unreachable.',
                     })}
                 </Text>
             </Stack>
@@ -659,6 +668,7 @@ export const OfflineMediaSettings = () => {
                         disabled={!searchTerm.trim() || !currentServer}
                         leftSection={<RiSearchLine />}
                         onClick={() => void handleSearch()}
+                        variant="filled"
                     >
                         {t('page.setting.offlineMedia.searchButton', { defaultValue: 'Search' })}
                     </Button>
@@ -693,7 +703,7 @@ export const OfflineMediaSettings = () => {
                             defaultValue: 'Offline items',
                         })}
                     </Title>
-                    {loadingTargets && <Loader size="xs" />}
+                    {cacheEnabled && loadingTargets && <Loader size="xs" />}
                 </Group>
 
                 {/* Queue overview */}
@@ -760,7 +770,7 @@ export const OfflineMediaSettings = () => {
                                 <Table.Tr>
                                     <Table.Th w={36}>
                                         <Checkbox
-                                            aria-label="Select all"
+                                            aria-label={t('action.selectAll')}
                                             checked={
                                                 targets.length > 0 &&
                                                 selected.size === targets.length
@@ -822,7 +832,13 @@ export const OfflineMediaSettings = () => {
                                         <Table.Tr key={target.Key}>
                                             <Table.Td>
                                                 <Checkbox
-                                                    aria-label={`Select ${target.Name}`}
+                                                    aria-label={t(
+                                                        'page.setting.offlineMediaSelectRow',
+                                                        {
+                                                            defaultValue: 'Select {{name}}',
+                                                            name: target.Name,
+                                                        },
+                                                    )}
                                                     checked={selected.has(target.Key)}
                                                     onChange={() => toggleSelect(target.Key)}
                                                 />
@@ -892,7 +908,7 @@ export const OfflineMediaSettings = () => {
                                                         {action.icon}
                                                     </ActionIcon>
                                                     <ActionIcon
-                                                        aria-label="Remove"
+                                                        aria-label={t('common.delete')}
                                                         color="red"
                                                         onClick={() => void handleRemoveRow(target)}
                                                         variant="subtle"
@@ -918,10 +934,10 @@ export const OfflineMediaSettings = () => {
                         {t('page.setting.offlineMedia.syncAll', { defaultValue: 'Sync all' })}
                     </Button>
                     <Button
-                        color="red"
                         disabled={targets.length === 0}
                         onClick={() => void handleRemoveAll()}
-                        variant="filled"
+                        // A disabled state-error button is unreadable
+                        variant={targets.length === 0 ? 'default' : 'state-error'}
                     >
                         {t('page.setting.offlineMedia.removeAll', { defaultValue: 'Remove all' })}
                     </Button>

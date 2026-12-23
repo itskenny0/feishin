@@ -20,11 +20,11 @@ import type { LocalCacheImageVariants } from '/@/renderer/store/settings.store';
 import type { ServerListItem } from '/@/shared/types/domain-types';
 
 import { api } from '/@/renderer/api';
-import { getActiveCacheDb } from '/@/renderer/cache/db';
+import { getActiveCacheDb, type LibraryCacheDb } from '/@/renderer/cache/db';
 import { evict } from '/@/renderer/cache/eviction';
 import {
     MAX_CACHE_SIZE,
-    persistThumbnailFields,
+    putThumbnail,
     resolveThumbnailWithBytes,
     rewriteUrlToVariantSize,
 } from '/@/renderer/cache/images';
@@ -45,7 +45,7 @@ import {
     variantConfigHash,
 } from '/@/renderer/cache/variant-config';
 import { downscaleVariantsPooled } from '/@/renderer/cache/variant-downscale-pool';
-import { getIsOnline, subscribeIsOnline } from '/@/renderer/lib/network-status';
+import { getIsOnline, probeReachability, subscribeIsOnline } from '/@/renderer/lib/network-status';
 import { DEFAULT_IMAGE_VARIANTS, useSettingsStore } from '/@/renderer/store';
 import { LibraryItem } from '/@/shared/types/domain-types';
 
@@ -57,6 +57,10 @@ import { LibraryItem } from '/@/shared/types/domain-types';
 const DEFAULT_CONCURRENCY = 24;
 const MIN_CONCURRENCY = 1;
 const MAX_CONCURRENCY = 64;
+
+// Units checked against the cached keys between two yields to the main thread.
+const SKIP_YIELD_EVERY = 2_000;
+const yieldToMain = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 type EntityKind = 'album' | 'artist' | 'playlist' | 'song';
 
@@ -76,6 +80,9 @@ interface PendingThumbnail {
     downscaleVariants?: EnabledVariant[];
     itemId: string;
     itemType: LibraryItem;
+    // download: every variant queued for this item, so one 404 can settle them
+    // all. Shared between items, never mutated.
+    itemVariants?: EnabledVariant[];
     kind: EntityKind;
     // The upstream px to request for THIS unit (download: the variant px;
     // downscale: the largest enabled px so every smaller variant can be
@@ -170,10 +177,14 @@ export const collectPending = async (cfg: LocalCacheImageVariants): Promise<Pend
 
     const out: PendingThumbnail[] = [];
     if (cfg.mode === 'download') {
-        // One unit per (item × enabled variant).
-        for (const item of items) {
-            for (const v of variantsFor(item.kind)) {
-                out.push({ ...item, px: v.px, variant: v.variant });
+        // One unit per (item × enabled variant), one variant at a time across
+        // the library: an item's units then never run side by side, so the 404
+        // for its first one saves the requests for the others.
+        for (const v of enabled) {
+            for (const item of items) {
+                const itemVariants = variantsFor(item.kind);
+                if (!itemVariants.includes(v)) continue;
+                out.push({ ...item, itemVariants, px: v.px, variant: v.variant });
             }
         }
     } else {
@@ -267,6 +278,44 @@ interface UnitResult {
 }
 
 /**
+ * Record a 404 for each of `variants`. A 404 at one px is a 404 at every px, so
+ * callers pass all variants of the item at once. A variant that still has bytes
+ * keeps them. The markers omit __cfgHash like the resolver's do.
+ */
+const writeMissMarkers = async (
+    db: LibraryCacheDb,
+    itemId: string,
+    variants: EnabledVariant[],
+): Promise<void> => {
+    const now = Date.now();
+    // MissCount is a get-then-put increment, so it runs in one rw transaction:
+    // a concurrent 404 for the same item could otherwise read the same count
+    // and lose the promotion to a longer TTL (see miss-ttl.ts).
+    await db
+        .transaction('rw', db.thumbnails, async () => {
+            await Promise.all(
+                variants.map(async (v) => {
+                    const existing = await db.thumbnails.get([itemId, v.variant]);
+                    if (existing?.Blob || existing?.Path) return;
+                    await db.thumbnails.put({
+                        __cachedAt: now,
+                        Blob: undefined,
+                        ByteSize: 0,
+                        Etag: undefined,
+                        ItemId: itemId,
+                        LastUsed: now,
+                        MissAt: now,
+                        MissCount: (existing?.MissCount ?? 0) + 1,
+                        Size: v.px,
+                        Variant: v.variant,
+                    });
+                }),
+            );
+        })
+        .catch(() => undefined);
+};
+
+/**
  * Fetch + persist one DOWNLOAD-mode work unit: request the cover at the
  * variant's px directly from the server and store it under `[itemId, variant]`
  * via the shared resolver (which handles dedup, miss markers, and the write).
@@ -356,10 +405,8 @@ const fetchDownscaleUnit = async (
                 // logs). Mirror the resolver's soft-miss model: suppress the
                 // marker entirely when the server is stressed (or a sibling
                 // variant proves the art exists), otherwise write a SOFT marker
-                // that only promotes to a hard one on a repeat 404. Like the
-                // resolver's markers these intentionally omit __cfgHash — a 404
-                // at one px is a 404 at every px. Deliberately NOT noteOk()
-                // here — a 404 must not reset the 5xx streak isServerStressed()
+                // that only promotes to a hard one on a repeat 404.
+                // Deliberately NOT noteOk() here - a 404 must not reset the 5xx streak isServerStressed()
                 // reads.
                 const stressed = isServerStressed();
                 // Sibling-contradiction guard, only worth the query under
@@ -381,42 +428,7 @@ const fetchDownscaleUnit = async (
                     });
                     return { bytes: 0, outcome: 'transient' };
                 }
-                const now = Date.now();
-                // Atomic read-modify-write (Change 2): MissCount is a get-then-put
-                // increment, and a concurrent 404 for the SAME item (another sweep
-                // worker, or a racing lazy <BaseImage> resolve) could otherwise
-                // both read MissCount=1 and both write MissCount=2 — losing the
-                // promotion to the 7-day hard marker. One rw transaction over the
-                // whole per-variant fan-out serializes the increments so a repeat
-                // 404 always advances the count. Behaviour is otherwise identical.
-                await db
-                    .transaction('rw', db.thumbnails, async () => {
-                        await Promise.all(
-                            variants.map(async (v) => {
-                                // Promote on repeat per variant: a soft miss
-                                // (MissCount 1) ages out in 30 min; a second 404
-                                // (>= 2) holds for 7 days.
-                                const existing = await db.thumbnails.get([
-                                    pending.itemId,
-                                    v.variant,
-                                ]);
-                                const missCount = (existing?.MissCount ?? 0) + 1;
-                                await db.thumbnails.put({
-                                    __cachedAt: now,
-                                    Blob: undefined,
-                                    ByteSize: 0,
-                                    Etag: undefined,
-                                    ItemId: pending.itemId,
-                                    LastUsed: now,
-                                    MissAt: now,
-                                    MissCount: missCount,
-                                    Size: v.px,
-                                    Variant: v.variant,
-                                });
-                            }),
-                        );
-                    })
-                    .catch(() => undefined);
+                await writeMissMarkers(db, pending.itemId, variants);
                 // A soft/hard negative marker now exists for every variant. The
                 // short soft TTL re-checks it on the next sweep.
                 return { bytes: 0, outcome: 'missing' };
@@ -482,22 +494,21 @@ const fetchDownscaleUnit = async (
         [...produced.entries()].map(async ([variant, { blob, format }]) => {
             bytes += blob.size;
             try {
-                const blobFields = await persistThumbnailFields(pending.itemId, variant, blob);
-                await db.thumbnails.put({
-                    __cachedAt: now,
-                    __cfgHash: cfgHash,
-                    // Always present; idb overrides via blobFields, fs sets Path.
-                    Blob: undefined,
-                    ByteSize: blob.size,
-                    Etag: undefined,
-                    Format: format,
-                    ItemId: pending.itemId,
-                    LastUsed: now,
-                    MissAt: undefined,
-                    Size: variantPx.get(variant) ?? 0,
-                    Variant: variant,
-                    ...blobFields,
-                });
+                await putThumbnail(
+                    db,
+                    {
+                        __cachedAt: now,
+                        __cfgHash: cfgHash,
+                        Etag: undefined,
+                        Format: format,
+                        ItemId: pending.itemId,
+                        LastUsed: now,
+                        MissAt: undefined,
+                        Size: variantPx.get(variant) ?? 0,
+                        Variant: variant,
+                    },
+                    blob,
+                );
             } catch (err) {
                 console.warn('[image-variants] sweep: downscale write failed', {
                     error: (err as Error)?.message ?? String(err),
@@ -674,8 +685,7 @@ export const runThumbnailsSweep = async (
         return vs.length > 0 && vs.every((v) => existingKeys.has(skipKey(unit.itemId, v.variant)));
     };
 
-    // Mark a unit's variants cached after a successful fetch so a later unit
-    // for the same item (or a re-scan) skips it.
+    // Mark a unit's variants cached after a successful fetch so a re-scan skips it.
     const markUnitCached = (unit: PendingThumbnail): void => {
         if (cfg.mode === 'download') {
             existingKeys.add(skipKey(unit.itemId, unit.variant ?? 'fullScreen'));
@@ -686,11 +696,34 @@ export const runThumbnailsSweep = async (
         }
     };
 
-    // Seed displayed progress with the units already satisfied by the cache
-    // (uses the per-mode isUnitCached rule, so downscale's all-variants
-    // requirement is honoured — counting existingKeys.size would over-count).
+    // The server has no artwork for this item, so its other variants would 404
+    // too: mark them missing without asking. Returns how many units that settled.
+    const settleSiblingUnits = async (unit: PendingThumbnail): Promise<number> => {
+        const siblings = (unit.itemVariants ?? []).filter(
+            (v) => !existingKeys.has(skipKey(unit.itemId, v.variant)),
+        );
+        if (!db || siblings.length === 0) return 0;
+        for (const v of siblings) existingKeys.add(skipKey(unit.itemId, v.variant));
+        await writeMissMarkers(db, unit.itemId, siblings);
+        return siblings.length;
+    };
+
+    // Work through only the units the cache does not satisfy yet. A warm re-sync
+    // of a large library has tens of thousands that it does, so yield regularly
+    // instead of checking them all in one long task.
+    const todo: PendingThumbnail[] = [];
+    for (let i = 0; i < pending.length; i += 1) {
+        if (i > 0 && i % SKIP_YIELD_EVERY === 0) {
+            await yieldToMain();
+            if (signal.aborted) return;
+        }
+        if (!isUnitCached(pending[i])) todo.push(pending[i]);
+    }
+
+    // Seed displayed progress with the units already satisfied by the cache.
     // First sync: empty cache → 0. Warm resync: ~the whole library.
-    done = pending.reduce((n, u) => n + (isUnitCached(u) ? 1 : 0), 0);
+    done = total - todo.length;
+    skipped = done;
 
     // Connectivity gate. While offline the worker pool parks (no fetches, no
     // failure recording, no queue burn) and resumes from the SAME cursor once
@@ -774,6 +807,9 @@ export const runThumbnailsSweep = async (
     // both on every connectivity transition AND on a 1s safety timer (so we
     // can't miss a transition that landed between the check and the park).
     const waitUntilOnline = async (): Promise<void> => {
+        // A 404 without CORS headers looks like a lost connection: ask the server
+        // now instead of parking every worker until the periodic probe.
+        if (!getIsOnline()) await probeReachability();
         while (!signal.aborted && !getIsOnline()) {
             paused = true;
             flushProgress(true);
@@ -904,7 +940,7 @@ export const runThumbnailsSweep = async (
             done,
             fetched,
             longRunning,
-            queueRemaining: pending.length - cursor,
+            queueRemaining: todo.length - cursor,
             recentLatencyAvgMs: latencyAvg,
             workers: summary,
         });
@@ -913,7 +949,7 @@ export const runThumbnailsSweep = async (
     const workers: Promise<void>[] = [];
 
     const work = async (workerId: number): Promise<void> => {
-        while (cursor < pending.length) {
+        while (cursor < todo.length) {
             if (signal.aborted) return;
             // Connectivity gate: while offline, park here WITHOUT advancing the
             // cursor or recording a failure. The item we would have fetched is
@@ -962,8 +998,8 @@ export const runThumbnailsSweep = async (
             }
             const idx = cursor;
             cursor += 1;
-            if (idx >= pending.length) return;
-            const next = pending[idx];
+            if (idx >= todo.length) return;
+            const next = todo[idx];
             const template = templates[next.itemType];
             if (!template) {
                 // No template for this itemType — can't fetch/cache it. Counts
@@ -974,12 +1010,12 @@ export const runThumbnailsSweep = async (
             }
             const wasCached = isUnitCached(next);
             if (wasCached) {
-                // Every variant this unit would produce is already cached —
-                // skip without a Dexie round-trip or a network request. Already
-                // counted in the seeded `done`; just record it as processed.
+                // Settled since the sweep began, by a 404 for another variant of
+                // the same item. Already counted in `done` then.
                 processed += 1;
                 skipped += 1;
                 flushProgress();
+                if (skipped % SKIP_YIELD_EVERY === 0) await yieldToMain();
                 continue;
             }
             const itemStart = Date.now();
@@ -1040,6 +1076,7 @@ export const runThumbnailsSweep = async (
                     markUnitCached(next);
                     skipped += 1;
                     done += 1; // a fresh negative marker satisfies the unit
+                    done += await settleSiblingUnits(next);
                 } else {
                     // TRANSIENT failure (timeout / unreachable / non-404 HTTP /
                     // decode error). NOTHING authoritative was written — do NOT
@@ -1178,6 +1215,7 @@ export const runThumbnailsSweep = async (
                 db.thumbnails.count(),
                 db.thumbnails.where('MissAt').above(0).count(),
             ]);
+            if (signal.aborted) return;
             actions.setEntityCount('thumbnails', totalThumbs - missThumbs);
         } catch (err) {
             console.warn('[cache] thumbnails sweep: post-count failed', err);

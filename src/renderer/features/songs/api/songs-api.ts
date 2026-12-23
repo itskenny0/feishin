@@ -10,12 +10,17 @@ import {
     filterSongsLocal,
     LibraryCacheDb,
     loadSongsRows,
+    markRowsChangedFromPage,
+    pageRefsFromItems,
     readEntityCountFallback,
     readSnapshot,
     snapshotSwr,
     toCachedSongRow,
 } from '/@/renderer/cache';
+import { getActiveCacheDbFor } from '/@/renderer/cache/db';
+import { isMusicFolderScopeActive } from '/@/renderer/cache/music-folder-scope';
 import { QueryHookArgs } from '/@/renderer/lib/react-query';
+import { logger } from '/@/renderer/utils/logger';
 import {
     AlbumRadioQuery,
     ArtistRadioQuery,
@@ -109,48 +114,88 @@ const readSongCountFromCache = async (
     );
 };
 
+// Picks the cheapest Dexie index available (the shared in-memory rows when
+// there is none), then hands the row set to the shared local-filter pipeline so
+// search/sort/pagination matches what the network would return.
+const readSongListFromCache = async (
+    db: LibraryCacheDb,
+    query: SongListQuery,
+): Promise<SongListResponse | undefined> => {
+    let rows;
+    if (query.albumIds?.length === 1) {
+        rows = await db.songs.where('AlbumId').equals(query.albumIds[0]).toArray();
+    } else if (query.albumArtistIds?.length === 1) {
+        rows = await db.songs.where('AlbumArtistId').equals(query.albumArtistIds[0]).toArray();
+    } else {
+        rows = await loadSongsRows(db);
+    }
+    if (rows.length === 0) return undefined;
+
+    let favoriteSongIds: Set<string> | undefined;
+    if (query.favorite !== undefined || query.sortBy === SongListSort.FAVORITED) {
+        const favs = await db.favorites.where('ItemType').equals('Song').toArray();
+        favoriteSongIds = new Set(favs.filter((f) => f.IsFavorite).map((f) => f.ItemId));
+        // Favourites are swept after songs: none cached yet is a miss, not an empty list.
+        if (query.favorite === true && favoriteSongIds.size === 0) return undefined;
+    }
+    return filterSongsLocal({ favoriteSongIds, query, rows });
+};
+
+/**
+ * Every cached song matching the query in a single pass, or undefined when the
+ * cache can't answer. For callers that need the whole list: paging
+ * `songsQueries.list` filters and sorts the full library again for every page
+ * (and reshuffles it under a random sort).
+ */
+export const readAllSongsFromCache = async (
+    serverId: string,
+    query: Omit<SongListQuery, 'limit' | 'startIndex'>,
+): Promise<Song[] | undefined> => {
+    const db = getActiveCacheDbFor(serverId);
+    if (!db || isMusicFolderScopeActive()) return undefined;
+    try {
+        return (await readSongListFromCache(db, { ...query, limit: undefined, startIndex: 0 }))
+            ?.items;
+    } catch (err) {
+        logger.warn('Reading songs from the cache failed', { error: (err as Error)?.message });
+        return undefined;
+    }
+};
+
 export const songsQueries = {
+    // Radio, random picks and the saved queue must not repeat an earlier answer,
+    // so those four are never cached (no snapshot, no initialData, staleTime 0).
     albumRadio: (args: QueryHookArgs<AlbumRadioQuery>) => {
         const key = queryKeys.songs.albumRadio(args.serverId, args.query);
         return queryOptions({
-            initialData: (() => readSnapshot(key)) as never,
-            initialDataUpdatedAt: 0,
-            queryFn: (ctx) =>
-                snapshotSwr<Song[]>({
-                    ctx,
-                    queryKey: key,
-                    remote: ({ signal }) =>
-                        api.controller.getAlbumRadio({
-                            apiClientProps: { serverId: args.serverId, signal },
-                            query: {
-                                albumId: args.query.albumId,
-                                count: args.query.count ?? 20,
-                            },
-                        }) as Promise<Song[]>,
-                }),
+            queryFn: ({ signal }) =>
+                api.controller.getAlbumRadio({
+                    apiClientProps: { serverId: args.serverId, signal },
+                    query: {
+                        albumId: args.query.albumId,
+                        count: args.query.count ?? 20,
+                    },
+                }) as Promise<Song[]>,
             queryKey: key,
+            retry: false,
+            staleTime: 0,
             ...args.options,
         });
     },
     artistRadio: (args: QueryHookArgs<ArtistRadioQuery>) => {
         const key = queryKeys.songs.artistRadio(args.serverId, args.query);
         return queryOptions({
-            initialData: (() => readSnapshot(key)) as never,
-            initialDataUpdatedAt: 0,
-            queryFn: (ctx) =>
-                snapshotSwr<Song[]>({
-                    ctx,
-                    queryKey: key,
-                    remote: ({ signal }) =>
-                        api.controller.getArtistRadio({
-                            apiClientProps: { serverId: args.serverId, signal },
-                            query: {
-                                artistId: args.query.artistId,
-                                count: args.query.count ?? 20,
-                            },
-                        }) as Promise<Song[]>,
-                }),
+            queryFn: ({ signal }) =>
+                api.controller.getArtistRadio({
+                    apiClientProps: { serverId: args.serverId, signal },
+                    query: {
+                        artistId: args.query.artistId,
+                        count: args.query.count ?? 20,
+                    },
+                }) as Promise<Song[]>,
             queryKey: key,
+            retry: false,
+            staleTime: 0,
             ...args.options,
         });
     },
@@ -183,20 +228,15 @@ export const songsQueries = {
         });
     },
     getQueue: (args: QueryHookArgs<GetQueueQuery>) => {
-        const key = queryKeys.player.fetch({ type: 'queue' });
+        const key = queryKeys.player.fetch({ serverId: args.serverId, type: 'queue' });
         return queryOptions({
-            initialData: (() => readSnapshot(key)) as never,
-            initialDataUpdatedAt: 0,
-            queryFn: (ctx) =>
-                snapshotSwr({
-                    ctx,
-                    queryKey: key,
-                    remote: ({ signal }) =>
-                        api.controller.getPlayQueue({
-                            apiClientProps: { serverId: args.serverId, signal },
-                        }),
+            queryFn: ({ signal }) =>
+                api.controller.getPlayQueue({
+                    apiClientProps: { serverId: args.serverId, signal },
                 }),
             queryKey: key,
+            retry: false,
+            staleTime: 0,
         });
     },
     list: (args: QueryHookArgs<SongListQuery>, imageSize?: number) => {
@@ -210,52 +250,11 @@ export const songsQueries = {
                         const items = fresh?.items ?? [];
                         if (items.length > 0) {
                             await db.songs.bulkPut(items.map(toCachedSongRow));
+                            markRowsChangedFromPage('songs', pageRefsFromItems(items));
                         }
                     },
                     ctx,
-                    fromCache: async (db) => {
-                        // Mirror the album-list cache reader: pick the cheapest
-                        // Dexie index available, then hand the row set to the
-                        // shared local-filter pipeline so search/sort/pagination
-                        // matches what the network would return.
-                        let rows;
-                        if (args.query?.albumIds && args.query.albumIds.length === 1) {
-                            rows = await db.songs
-                                .where('AlbumId')
-                                .equals(args.query.albumIds[0])
-                                .toArray();
-                        } else if (
-                            args.query?.albumArtistIds &&
-                            args.query.albumArtistIds.length === 1
-                        ) {
-                            rows = await db.songs
-                                .where('AlbumArtistId')
-                                .equals(args.query.albumArtistIds[0])
-                                .toArray();
-                        } else {
-                            rows = await db.songs.toArray();
-                        }
-                        if (rows.length === 0) return undefined;
-                        let favoriteSongIds: Set<string> | undefined;
-                        const needsFavorites =
-                            args.query?.favorite !== undefined ||
-                            args.query?.sortBy === SongListSort.FAVORITED;
-                        if (needsFavorites) {
-                            const favs = await db.favorites
-                                .where('ItemType')
-                                .equals('Song')
-                                .toArray();
-                            favoriteSongIds = new Set(
-                                favs.filter((f) => f.IsFavorite).map((f) => f.ItemId),
-                            );
-                        }
-                        const out = filterSongsLocal({
-                            favoriteSongIds,
-                            query: args.query,
-                            rows,
-                        });
-                        return out as SongListResponse | undefined;
-                    },
+                    fromCache: (db) => readSongListFromCache(db, args.query),
                     queryKey: key,
                     remote: ({ signal }) =>
                         controller.getSongList({
@@ -321,23 +320,14 @@ export const songsQueries = {
     random: (args: QueryHookArgs<RandomSongListQuery>) => {
         const key = queryKeys.songs.randomSongList(args.serverId, args.query);
         return queryOptions({
-            initialData: (() => readSnapshot(key)) as never,
-            initialDataUpdatedAt: 0,
-            queryFn: (ctx) =>
-                // Random results are server-side state with no faithful
-                // Dexie reproduction. snapshotSwr preserves the previous
-                // pick offline and prevents the queryFn from throwing on
-                // network failure.
-                snapshotSwr<SongListResponse>({
-                    ctx,
-                    queryKey: key,
-                    remote: ({ signal }) =>
-                        api.controller.getRandomSongList({
-                            apiClientProps: { serverId: args.serverId, signal },
-                            query: args.query,
-                        }) as Promise<SongListResponse>,
-                }),
+            queryFn: ({ signal }) =>
+                api.controller.getRandomSongList({
+                    apiClientProps: { serverId: args.serverId, signal },
+                    query: args.query,
+                }) as Promise<SongListResponse>,
             queryKey: key,
+            retry: false,
+            staleTime: 0,
             ...args.options,
         });
     },

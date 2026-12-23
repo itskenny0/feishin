@@ -73,6 +73,31 @@ describe('resolveSongsByItemTypeLocal', () => {
         expect(songs?.map((s) => s.id)).toEqual(['s1', 's2', 's3']);
     });
 
+    it('keeps the albums of an artist together', async () => {
+        const inAlbum = (id: string, album: string, track: number) => {
+            const row = songRow(id, album, 1, track);
+            return {
+                ...row,
+                IndexNumber: track,
+                ParentIndexNumber: 1,
+                Payload: { ...row.Payload, album },
+            };
+        };
+        mocks.songsRows.push(
+            inAlbum('b1', 'B', 1),
+            inAlbum('a1', 'A', 1),
+            inAlbum('b2', 'B', 2),
+            inAlbum('a2', 'A', 2),
+        );
+
+        const songs = await resolveSongsByItemTypeLocal({
+            id: ['artist-1'],
+            itemType: LibraryItem.ARTIST,
+        });
+
+        expect(songs?.map((s) => s.id)).toEqual(['a1', 'a2', 'b1', 'b2']);
+    });
+
     it('resolves playlist songs in list order', async () => {
         mocks.playlistSongsRows.push(
             { ListOrder: 2, PlaylistId: 'pl1', SongPayload: { id: 'p2' } },
@@ -85,6 +110,22 @@ describe('resolveSongsByItemTypeLocal', () => {
         });
 
         expect(songs?.map((s) => s.id)).toEqual(['p1', 'p2']);
+    });
+
+    it('keeps several playlists apart, in the requested order', async () => {
+        mocks.playlistSongsRows.push(
+            { ListOrder: 0, PlaylistId: 'a', SongPayload: { id: 'a0' } },
+            { ListOrder: 1, PlaylistId: 'a', SongPayload: { id: 'a1' } },
+            { ListOrder: 0, PlaylistId: 'b', SongPayload: { id: 'b0' } },
+            { ListOrder: 1, PlaylistId: 'b', SongPayload: { id: 'b1' } },
+        );
+
+        const songs = await resolveSongsByItemTypeLocal({
+            id: ['b', 'a'],
+            itemType: LibraryItem.PLAYLIST,
+        });
+
+        expect(songs?.map((s) => s.id)).toEqual(['b0', 'b1', 'a0', 'a1']);
     });
 
     // Pinned songs on the homepage play via addToQueueByFetch(serverId, [id],

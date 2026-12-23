@@ -20,7 +20,7 @@ import type { ServerListItem } from '/@/shared/types/domain-types';
 
 import packageJson from '../../../package.json';
 import { FS_BACKEND_VERSION } from './backends/active-backend';
-import { type LibraryCacheDb, resetCacheDb, setActiveCacheDb } from './db';
+import { getActiveCacheDb, type LibraryCacheDb, resetCacheDb, setActiveCacheDb } from './db';
 import { useCacheStore } from './store';
 import { hydrate } from './sync';
 import { enabledGateEntities, GATE_ENTITIES, type GateEntity } from './sync-gate/gate-state';
@@ -30,7 +30,7 @@ import { useSettingsStore } from '/@/renderer/store';
 const TAG = '[integrity]';
 
 export interface IntegrityInput {
-    /** Row counts of the two core metadata tables. */
+    /** Rows in the two core metadata tables; only zero vs. non-zero matters. */
     coreCounts: { albums: number; songs: number };
     /** Current (appVersion, schemaVersion = db.verno, fsBackendVersion). */
     current: VersionStamp;
@@ -38,7 +38,7 @@ export interface IntegrityInput {
     enabled: boolean;
     /** Enabled gate entities (from enabledGateEntities). */
     enabledEntities: GateEntity[];
-    /** Per-entity table.count(). */
+    /** Rows per entity; only zero vs. non-zero matters. */
     entityCounts: Partial<Record<GateEntity, number>>;
     /** Per-entity syncMeta.hydrationState === 'full'. */
     entityFull: Partial<Record<GateEntity, boolean>>;
@@ -135,8 +135,10 @@ const currentStamp = (db: LibraryCacheDb): VersionStamp => ({
     schemaVersion: db.verno,
 });
 
-const tableFor = (db: LibraryCacheDb, e: GateEntity): { count: () => Promise<number> } =>
-    (db as unknown as Record<string, { count: () => Promise<number> }>)[e];
+// 1 when the table has any row, else 0. A full count() of a large table takes
+// hundreds of ms on a phone and would hold up the first cover lookups.
+const probeRows = async (db: LibraryCacheDb, e: GateEntity): Promise<number> =>
+    (await db.table(e).toCollection().limit(1).primaryKeys()).length;
 
 /**
  * Gather the facts the verdict needs from Dexie + settings, compute the verdict,
@@ -156,13 +158,13 @@ export const runIntegrityCheck = async (
     const lastSeen = settings.localCache?.integrity?.lastSeen;
     const current = currentStamp(db);
 
-    const [albums, songs] = await Promise.all([db.albums.count(), db.songs.count()]);
+    const [albums, songs] = await Promise.all([probeRows(db, 'albums'), probeRows(db, 'songs')]);
     const metas = await db.syncMeta.toArray();
     const metaByEntity = new Map(metas.map((m) => [m.EntityType as string, m]));
     const entityCounts: Partial<Record<GateEntity, number>> = {};
     const entityFull: Partial<Record<GateEntity, boolean>> = {};
     for (const e of enabledEntities) {
-        entityCounts[e] = await tableFor(db, e).count();
+        entityCounts[e] = await probeRows(db, e);
         // A sweep that saw an empty server list (no favourites / playlists /
         // genres) legitimately leaves its table empty - that is not drift.
         const meta = metaByEntity.get(e);
@@ -190,6 +192,9 @@ export const runIntegrityCheck = async (
         runDeep: verdict.runDeep,
         serverId: server.id,
     });
+
+    // The user left this server meanwhile. The next activation checks it again.
+    if (db !== getActiveCacheDb()) return { ...verdict, action: 'ok' };
 
     const cacheActions = useCacheStore.getState().actions;
 
@@ -222,12 +227,13 @@ export const runIntegrityCheck = async (
 
     if (verdict.action === 'reset') {
         console.warn(`${TAG} hard reset`, { reasons: verdict.reasons, serverId: server.id });
+        // Before the flag is cleared: the gate judges these states again then.
+        for (const e of GATE_ENTITIES) cacheActions.setHydrationState(e, 'none');
         settings.actions.clearFirstSyncComplete(server.id);
         if (server.userId) {
             await resetCacheDb(server.id, server.userId);
             await setActiveCacheDb(server.id, server.userId);
         }
-        for (const e of GATE_ENTITIES) cacheActions.setHydrationState(e, 'none');
         settings.actions.setIntegrityLastSeen(current);
         return verdict;
     }

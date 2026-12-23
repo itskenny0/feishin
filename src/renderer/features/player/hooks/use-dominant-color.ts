@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+
+import { useCachedItemImageUrl } from '/@/renderer/components/item-image/item-image';
+import { useActiveNowPlayingItem } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
+import { LibraryItem } from '/@/shared/types/domain-types';
+import { songCoverId } from '/@/shared/utils/song-cover-id';
 
 // Bounded, insertion-order LRU keyed by album-art URL. This is a render
 // optimization for the now-playing hero gradient, not a correctness
@@ -62,7 +67,6 @@ export const useDominantColor = (url?: null | string): UseDominantColorResult =>
     const [color, setColor] = useState<null | string>(() =>
         url ? (cache.get(url) ?? null) : null,
     );
-    const lastUrlRef = useRef<null | string>(null);
 
     useEffect(() => {
         if (!url) {
@@ -82,9 +86,6 @@ export const useDominantColor = (url?: null | string): UseDominantColorResult =>
             }
             transientFailAt.delete(url);
         }
-        if (lastUrlRef.current === url) return;
-        lastUrlRef.current = url;
-
         let cancelled = false;
         const img = new Image();
         img.crossOrigin = 'anonymous';
@@ -144,11 +145,9 @@ export const useDominantColor = (url?: null | string): UseDominantColorResult =>
             }
         };
         img.onerror = () => {
-            // Don't poison the permanent cache — the cover may load later.
-            // Record a cooldown and clear lastUrlRef so a re-render past the
-            // TTL can re-attempt extraction.
+            // Don't poison the permanent cache - the cover may load later.
+            // Record a cooldown so a view past the TTL re-attempts extraction.
             recordTransientFail(url, Date.now());
-            lastUrlRef.current = null;
             if (!cancelled) setColor(null);
         };
         img.src = url;
@@ -159,4 +158,19 @@ export const useDominantColor = (url?: null | string): UseDominantColorResult =>
     }, [url]);
 
     return { color };
+};
+
+/**
+ * Dominant colour of the playing song's cover. Reads the cached thumbnail (same
+ * key and variant as the player bar art), so it never fetches from the server.
+ */
+export const useCurrentSongColor = (): UseDominantColorResult => {
+    const song = useActiveNowPlayingItem();
+    const url = useCachedItemImageUrl({
+        id: songCoverId(song),
+        itemType: LibraryItem.SONG,
+        serverId: song?._serverId,
+        type: 'table',
+    });
+    return useDominantColor(url);
 };

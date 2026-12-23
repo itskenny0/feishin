@@ -95,8 +95,13 @@ afterEach(() => {
 });
 
 describe('downscale sweep __cfgHash stamping', () => {
-    it('stamps every produced variant row with the live config hash', async () => {
+    it('stamps and announces every produced variant row', async () => {
         const signal = new AbortController().signal;
+        const writtenBytes: number[] = [];
+        const onWritten = (event: Event): void => {
+            writtenBytes.push((event as CustomEvent<{ bytes: number }>).detail.bytes);
+        };
+        window.addEventListener('feishin:thumbnail-written', onWritten);
 
         await __thumbnailsSweepInternals.fetchDownscaleUnit(PENDING, TEMPLATE, CFG, signal);
 
@@ -107,5 +112,9 @@ describe('downscale sweep __cfgHash stamping', () => {
         expect(cardRow).toBeTruthy();
         expect(tableRow.__cfgHash).toBe(expected);
         expect(cardRow.__cfgHash).toBe(expected);
+
+        // Eviction learns about these rows from the event alone.
+        window.removeEventListener('feishin:thumbnail-written', onWritten);
+        expect(writtenBytes).toEqual([64, 64]);
     });
 });

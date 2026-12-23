@@ -1,22 +1,10 @@
-import { useMediaQuery } from '@mantine/hooks';
 import { lazy, Suspense, useRef } from 'react';
 
 import styles from './left-sidebar.module.css';
 
 import { ResizeHandle } from '/@/renderer/features/shared/components/resize-handle';
+import { useIsBigTablet, useIsTabletShell } from '/@/renderer/hooks/use-breakpoint';
 import { useAppStore } from '/@/renderer/store';
-
-/*
- * Force-collapse band for the desktop shell. The desktop shell renders for
- * the whole 768–1199px "tablet" tier, but the stored expanded sidebar
- * (260px+, clamped to 240px by CSS at 835–1280) starves the main content —
- * at 835–960px the library grid drops to 2 oversized columns purely because
- * the sidebar ate the width. Forcing the 80px rail across the entire tablet
- * tier (not just 768–834 as before) keeps the content area wide enough for a
- * sensible 3–4 column grid. Above 1199px (desktop tier) the stored sidebar
- * comes back. Kept identical in main-content.tsx.
- */
-const TABLET_SHELL_QUERY = '(min-width: 768px) and (max-width: 1199px)';
 
 const CollapsedSidebar = lazy(() =>
     import('/@/renderer/features/sidebar/components/collapsed-sidebar').then((module) => ({
@@ -47,12 +35,15 @@ export const LeftSidebar = ({ isResizing, startResizing }: LeftSidebarProps) => 
      *
      * Mirrors the same override in main-content.tsx.
      */
-    const isTabletShell = useMediaQuery(TABLET_SHELL_QUERY);
+    const isTabletShell = useIsTabletShell();
     const collapsed = isTabletShell ? true : storedCollapsed;
+    // main-content.module.css caps the expanded sidebar at 240px up to 1280px, below
+    // the narrowest width a drag can set, so the handle only works from the rail.
+    const isWidthCapped = useIsBigTablet();
 
     return (
         <aside className={styles.container} id="sidebar">
-            {!isTabletShell && (
+            {!isTabletShell && (collapsed || !isWidthCapped) && (
                 <ResizeHandle
                     isResizing={isResizing}
                     // pointerdown (not mousedown) so the gesture fires on touch

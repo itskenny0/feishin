@@ -290,7 +290,12 @@ const PlaylistPropertyMapping: ItemDetailRow<Playlist>[] = [
         render: (playlist) => playlist.size && formatSizeString(playlist.size),
     },
     { key: 'owner', label: 'common.owner' },
-    { key: 'public', label: 'form.createPlaylist.input_public' },
+    {
+        key: 'public',
+        label: 'form.createPlaylist.input_public',
+        render: (playlist) =>
+            typeof playlist.public === 'boolean' ? BoolField(playlist.public) : null,
+    },
     {
         label: 'entity.smartPlaylist',
         render: (playlist) => (playlist.rules ? BoolField(true) : null),

@@ -2,6 +2,7 @@ import {
     Accordion as MantineAccordion,
     AccordionProps as MantineAccordionProps,
 } from '@mantine/core';
+import { KeyboardEvent } from 'react';
 
 import styles from './accordion.module.css';
 
@@ -32,6 +33,22 @@ export const Accordion = ({ children, classNames, ...props }: AccordionProps) =>
         </MantineAccordion>
     );
 };
+
+// For a section header that contains its own buttons, so it cannot be a <button>
+// itself: restores the focus and Enter / Space activation a button would have.
+export const DIV_CONTROL_PROPS = {
+    component: 'div',
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+        // Keys pressed on a nested button must not also toggle the section.
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.currentTarget.click();
+    },
+    role: 'button',
+    style: { userSelect: 'none' },
+    tabIndex: 0,
+} as const;
 
 Accordion.Control = MantineAccordion.Control;
 Accordion.Item = MantineAccordion.Item;

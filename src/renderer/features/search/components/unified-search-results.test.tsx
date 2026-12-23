@@ -16,7 +16,7 @@ const section = (
     data: { pages: Array.from({ length: pageCount }, () => ({})) },
     fetchNextPage: vi.fn(),
     hasNextPage: true,
-    isFetchingNextPage: false,
+    isFetching: false,
     isFetchNextPageError: false,
     ...overrides,
 });
@@ -30,6 +30,12 @@ describe('useFillSection', () => {
 
     it('stops once the section is full even though more pages exist', () => {
         const query = section(2);
+        renderHook(() => useFillSection(query));
+        expect(query.fetchNextPage).not.toHaveBeenCalled();
+    });
+
+    it('waits while a request is in flight so it cannot cancel it', () => {
+        const query = section(1, { isFetching: true });
         renderHook(() => useFillSection(query));
         expect(query.fetchNextPage).not.toHaveBeenCalled();
     });

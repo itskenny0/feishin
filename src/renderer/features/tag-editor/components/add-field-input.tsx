@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { KNOWN_TAG_MAP, resolveTagKey } from '../utils/known-tags';
+import { hasHighlightedOption } from '../utils/utils';
 
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Autocomplete } from '/@/shared/components/autocomplete/autocomplete';
@@ -19,7 +20,6 @@ export const AddFieldInput = ({
     onAddField,
 }: AddFieldInputProps) => {
     const { t } = useTranslation();
-    const skipNextEnterRef = useRef(false);
     const skipNextOnChangeResetRef = useRef(false);
     const [input, setInput] = useState('');
     const [duplicateAttempted, setDuplicateAttempted] = useState(false);
@@ -30,16 +30,16 @@ export const AddFieldInput = ({
     const customKeyError =
         trimmedInput && !isKnownTag
             ? trimmedInput.includes('=')
-                ? "Tag key cannot contain '='"
+                ? t('page.itemDetail.tagKeyNoEquals')
                 : // eslint-disable-next-line no-control-regex
                   /[^\x00-\x7F]/.test(trimmedInput)
-                  ? 'Tag key must use ASCII characters only'
+                  ? t('page.itemDetail.tagKeyAsciiOnly')
                   : null
             : null;
 
     const duplicateError =
         trimmedInput && !customKeyError && existingFieldKeys.includes(resolvedInputKey)
-            ? 'Field already exists'
+            ? t('page.itemDetail.fieldAlreadyExists')
             : null;
     const fieldError = customKeyError ?? (duplicateAttempted ? duplicateError : null);
 
@@ -82,16 +82,11 @@ export const AddFieldInput = ({
                     }
                 }}
                 onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                        if (skipNextEnterRef.current) {
-                            skipNextEnterRef.current = false;
-                            return;
-                        }
+                    if (event.key === 'Enter' && !hasHighlightedOption(event.currentTarget)) {
                         addField(input);
                     }
                 }}
                 onOptionSubmit={(value) => {
-                    skipNextEnterRef.current = true;
                     skipNextOnChangeResetRef.current = true;
                     const added = addField(value);
                     if (added) {
@@ -102,6 +97,7 @@ export const AddFieldInput = ({
                 value={input}
             />
             <ActionIcon
+                aria-label={t('common.add')}
                 disabled={!!fieldError}
                 icon="add"
                 onClick={() => addField(input)}

@@ -114,6 +114,70 @@ describe('SubsonicController.getSongListCount', () => {
     });
 });
 
+describe('SubsonicController.getSongList for an artist', () => {
+    // The server returns all songs at once. Pagers rely on an empty or short
+    // page to stop, so an artist with exactly one page of songs must end.
+    it('serves the requested page of the expanded songs', async () => {
+        mockClient({
+            getAlbum: vi.fn(async () => ({
+                body: { album: { song: ['s1', 's2', 's3', 's4'].map(songEntry) } },
+                status: 200,
+            })),
+            getArtist: vi.fn(async () => ({
+                body: { artist: { album: [{ id: 'al1' }] } },
+                status: 200,
+            })),
+        });
+        const page = async (startIndex: number, limit?: number) => {
+            const res = await SubsonicController.getSongList({
+                apiClientProps,
+                query: {
+                    artistIds: ['ar1'],
+                    limit,
+                    sortBy: SongListSort.ALBUM,
+                    sortOrder: SortOrder.ASC,
+                    startIndex,
+                },
+            });
+            expect(res.totalRecordCount).toBe(4);
+            return res.items.map((song) => song.id);
+        };
+
+        expect(await page(0, 2)).toEqual(['s1', 's2']);
+        expect(await page(2, 2)).toEqual(['s3', 's4']);
+        expect(await page(4, 2)).toEqual([]);
+        expect(await page(0)).toEqual(['s1', 's2', 's3', 's4']);
+    });
+
+    it('can pick any song for a random page', async () => {
+        const ids = Array.from({ length: 200 }, (_, i) => `s${i}`);
+        mockClient({
+            getAlbum: vi.fn(async () => ({
+                body: { album: { song: ids.map(songEntry) } },
+                status: 200,
+            })),
+            getArtist: vi.fn(async () => ({
+                body: { artist: { album: [{ id: 'al1' }] } },
+                status: 200,
+            })),
+        });
+
+        const { items } = await SubsonicController.getSongList({
+            apiClientProps,
+            query: {
+                albumArtistIds: ['ar1'],
+                limit: 50,
+                sortBy: SongListSort.RANDOM,
+                sortOrder: SortOrder.ASC,
+                startIndex: 0,
+            },
+        });
+
+        expect(new Set(items.map((song) => song.id)).size).toBe(50);
+        expect(items.some((song) => ids.indexOf(song.id) >= 50)).toBe(true);
+    });
+});
+
 describe('SubsonicController.replacePlaylist', () => {
     beforeEach(() => vi.mocked(ssApiClient).mockReset());
 

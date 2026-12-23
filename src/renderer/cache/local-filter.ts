@@ -92,11 +92,14 @@ const applyDirection = <T>(rows: T[], order: SortOrder | undefined): T[] => {
 // "Beyoncé"). NFKD decomposes accented letters into base + combining marks, which
 // \p{Diacritic} strips. Without this the cache returns a SMALLER result set than
 // the network for accented queries (a visible cache/network divergence).
+// Plain ASCII, the common case, has nothing to decompose.
 const foldText = (s: string): string =>
-    s
-        .normalize('NFKD')
-        .replace(/\p{Diacritic}/gu, '')
-        .toLowerCase();
+    /[^ -~]/.test(s)
+        ? s
+              .normalize('NFKD')
+              .replace(/\p{Diacritic}/gu, '')
+              .toLowerCase()
+        : s.toLowerCase();
 
 // FAVORITED sort, matching the server's convention: DESC (the dropdown default
 // for "Favorited") puts favourites FIRST, ASC puts them last. This must NOT be
@@ -156,10 +159,20 @@ const hasUnsupportedAlbumFilter = (query: AlbumListQuery | undefined): boolean =
     if (query.isRecentlyPlayed !== undefined) return true;
     if (query.musicFolderId) return true;
     if (query._custom && Object.keys(query._custom).length > 0) return true;
+    // Jellyfin rows carry neither value, so these sorts would keep id order.
+    if (
+        query.sortBy === AlbumListSort.COMMUNITY_RATING ||
+        query.sortBy === AlbumListSort.CRITIC_RATING ||
+        query.sortBy === AlbumListSort.RECENTLY_PLAYED
+    ) {
+        return true;
+    }
     return false;
 };
 
 const hasUnsupportedSongFilter = (query: SongListQuery): boolean => {
+    // Jellyfin rows carry no last-played date.
+    if (query.sortBy === SongListSort.RECENTLY_PLAYED) return true;
     if (query.musicFolderId) return true;
     if (query._custom && Object.keys(query._custom).length > 0) return true;
     return false;
@@ -190,11 +203,6 @@ const sortAlbums = (rows: CachedAlbum[], sortBy: AlbumListSort | undefined): Cac
         case AlbumListSort.ARTIST:
             rows.sort((a, b) => cmpStr(a.Payload.albumArtistName, b.Payload.albumArtistName));
             break;
-        case AlbumListSort.COMMUNITY_RATING:
-        case AlbumListSort.CRITIC_RATING:
-        case AlbumListSort.RATING:
-            rows.sort((a, b) => cmpNum(a.Payload.userRating, b.Payload.userRating));
-            break;
         case AlbumListSort.DURATION:
             rows.sort((a, b) => cmpNum(a.Payload.duration, b.Payload.duration));
             break;
@@ -204,18 +212,25 @@ const sortAlbums = (rows: CachedAlbum[], sortBy: AlbumListSort | undefined): Cac
         case AlbumListSort.RANDOM:
             shuffleInPlace(rows);
             break;
+        case AlbumListSort.RATING:
+            rows.sort((a, b) => cmpNum(a.Payload.userRating, b.Payload.userRating));
+            break;
         case AlbumListSort.RECENTLY_ADDED:
             rows.sort((a, b) => cmpDate(a.Payload.createdAt, b.Payload.createdAt));
             break;
-        case AlbumListSort.RECENTLY_PLAYED:
-            rows.sort((a, b) => cmpDate(a.Payload.lastPlayedAt, b.Payload.lastPlayedAt));
-            break;
         case AlbumListSort.RELEASE_DATE:
-        case AlbumListSort.YEAR:
-            rows.sort((a, b) => cmpNum(a.ProductionYear, b.ProductionYear));
+            rows.sort(
+                (a, b) =>
+                    cmpNum(a.ProductionYear, b.ProductionYear) ||
+                    cmpDate(a.Payload.releaseDate, b.Payload.releaseDate) ||
+                    cmpStr(a.SortName, b.SortName),
+            );
             break;
         case AlbumListSort.SONG_COUNT:
             rows.sort((a, b) => cmpNum(a.Payload.songCount, b.Payload.songCount));
+            break;
+        case AlbumListSort.YEAR:
+            rows.sort((a, b) => cmpNum(a.ProductionYear, b.ProductionYear));
             break;
         case AlbumListSort.NAME:
         case AlbumListSort.SORT_NAME:
@@ -239,9 +254,7 @@ export interface FilterAlbumsArgs {
 
 /**
  * Apply genre / year / favorite / artist filters to a CachedAlbum row
- * set, then sort and paginate. The caller is responsible for any cheap
- * pre-filtering it can do via Dexie indexes (e.g. `.where('AlbumArtistId')`)
- * before handing the rows over.
+ * set, then sort and paginate.
  *
  * Returns `undefined` when the query contains filters the cache can't
  * answer authoritatively (musicFolderId, compilation, _custom, …) so the
@@ -275,11 +288,13 @@ export const filterAlbumsLocal = (args: FilterAlbumsArgs): AlbumListResponse | u
     if (query.artistIds && query.artistIds.length > 0) {
         const set = new Set(query.artistIds);
         out = out.filter((r) => {
-            // Primary album-artist matches the indexed column. Fall back
-            // to scanning the full albumArtists array for compilations
-            // and multi-artist albums.
+            // Every credit counts, like the server's ArtistIds filter: the
+            // artist page builds "Appears on" from guest credits.
             if (set.has(r.AlbumArtistId)) return true;
-            return r.Payload.albumArtists?.some((a) => set.has(a.id));
+            return (
+                r.Payload.albumArtists?.some((a) => set.has(a.id)) ||
+                r.Payload.artists?.some((a) => set.has(a.id))
+            );
         });
     }
 
@@ -489,23 +504,25 @@ export const filterArtistsLocal = (args: FilterSongArtistsArgs): ArtistListRespo
 // Song filter / sort
 // ---------------------------------------------------------------------------
 
+// Album by album, each in disc + track order. The id keeps two albums with the
+// same name apart.
+export const cmpByAlbum = (a: CachedSong, b: CachedSong): number =>
+    cmpStr(a.Payload.album ?? '', b.Payload.album ?? '') ||
+    cmpDate(a.AlbumId, b.AlbumId) ||
+    cmpNum(a.ParentIndexNumber, b.ParentIndexNumber) ||
+    cmpNum(a.IndexNumber, b.IndexNumber);
+
+const cmpByAlbumArtist = (a: CachedSong, b: CachedSong): number =>
+    cmpStr(a.Payload.albumArtistName ?? '', b.Payload.albumArtistName ?? '') || cmpByAlbum(a, b);
+
 const sortSongs = (rows: CachedSong[], sortBy: SongListSort | undefined): CachedSong[] => {
     switch (sortBy) {
         case SongListSort.ALBUM:
-        case SongListSort.RELEASE_DATE:
-            rows.sort((a, b) => {
-                const c = cmpStr(a.Payload.album ?? '', b.Payload.album ?? '');
-                if (c !== 0) return c;
-                const disc = cmpNum(a.ParentIndexNumber, b.ParentIndexNumber);
-                if (disc !== 0) return disc;
-                return cmpNum(a.IndexNumber, b.IndexNumber);
-            });
+            rows.sort(cmpByAlbum);
             break;
         case SongListSort.ALBUM_ARTIST:
         case SongListSort.ARTIST:
-            rows.sort((a, b) =>
-                cmpStr(a.Payload.albumArtistName ?? '', b.Payload.albumArtistName ?? ''),
-            );
+            rows.sort(cmpByAlbumArtist);
             break;
         case SongListSort.BPM:
             rows.sort((a, b) => cmpNum(a.Payload.bpm, b.Payload.bpm));
@@ -536,8 +553,11 @@ const sortSongs = (rows: CachedSong[], sortBy: SongListSort | undefined): Cached
         case SongListSort.RECENTLY_ADDED:
             rows.sort((a, b) => cmpDate(a.Payload.createdAt, b.Payload.createdAt));
             break;
-        case SongListSort.RECENTLY_PLAYED:
-            rows.sort((a, b) => cmpDate(a.Payload.lastPlayedAt, b.Payload.lastPlayedAt));
+        case SongListSort.RELEASE_DATE:
+            rows.sort(
+                (a, b) =>
+                    cmpDate(a.Payload.releaseDate, b.Payload.releaseDate) || cmpByAlbumArtist(a, b),
+            );
             break;
         case SongListSort.YEAR:
             rows.sort((a, b) => cmpNum(a.Payload.releaseYear, b.Payload.releaseYear));
@@ -668,20 +688,22 @@ export interface FilterPlaylistsArgs {
 
 /**
  * Filter, sort, and paginate a set of cached playlist rows. Returns
- * `undefined` when the query contains server-only flags (`_custom`,
- * `excludeSmartPlaylists`) that the cache cannot answer.
+ * `undefined` when the query contains server-only flags (`_custom`) that the
+ * cache cannot answer.
  */
 export const filterPlaylistsLocal = (
     args: FilterPlaylistsArgs,
 ): PlaylistListResponse | undefined => {
     const { query, rows } = args;
-    if (query.excludeSmartPlaylists) return undefined;
     if (query._custom && Object.keys(query._custom).length > 0) return undefined;
 
     const start = performance.now();
     const fromCount = rows.length;
 
     let out = rows.slice();
+
+    // Only Navidrome smart playlists carry rules.
+    if (query.excludeSmartPlaylists) out = out.filter((r) => !r.Payload?.rules);
 
     if (query.searchTerm) {
         const needle = foldText(query.searchTerm);

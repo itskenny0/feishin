@@ -294,6 +294,30 @@ export const peerStateToMirrored = (state: PeerState, oneWayOffsetMs = 0): Remot
 };
 
 /**
+ * Last state frame per peer. The broker sends a peer's retained state once, when
+ * we subscribe - usually before the user picks that peer - and a paused peer
+ * publishes nothing new, so the frame has to be kept for the pick.
+ */
+const lastPeerStates = new Map<string, { from: PeerAddress; state: PeerState }>();
+
+/** Drop the kept frame of a peer that went offline, or of all peers. */
+export const forgetPeerState = (peerId?: string): void => {
+    if (peerId === undefined) lastPeerStates.clear();
+    else lastPeerStates.delete(peerId);
+};
+
+/** Apply the picked target's last known state, if it is an MQTT peer. */
+export const replayTargetState = (): void => {
+    const { targetDeviceId } = useRemoteTargetStore.getState();
+    if (!targetDeviceId) return;
+    const peerId = getPeerIdForJellyfinDeviceId(targetDeviceId) ?? getFreshPeerIds()[0];
+    const last = peerId ? lastPeerStates.get(peerId) : undefined;
+    if (last && pickTransport(last.from.peerId) === 'mqtt') {
+        applyPeerStateToStore(last.from, last.state);
+    }
+};
+
+/**
  * Push an incoming MQTT state frame into the store. Gates, in order:
  *
  *   1. We must have a target picked. The mirror represents the *current*
@@ -312,6 +336,7 @@ export const peerStateToMirrored = (state: PeerState, oneWayOffsetMs = 0): Remot
  *      migration path while closing that clobber hole.
  */
 export const applyPeerStateToStore = (from: PeerAddress, state: PeerState): void => {
+    lastPeerStates.set(from.peerId, { from, state });
     const { actions, targetDeviceId } = useRemoteTargetStore.getState();
     if (!targetDeviceId) return;
 

@@ -48,7 +48,13 @@
 /* On very wide screens the wash ended in hard vertical edges; fade them out. */
 @media (width >= 1900px) {
     .library-header[data-layout='desktop'] .hero-gradient {
-        mask-image: linear-gradient(90deg, transparent, #000 160px, #000 calc(100% - 160px), transparent);
+        mask-image: linear-gradient(
+            90deg,
+            transparent,
+            #000 160px,
+            #000 calc(100% - 160px),
+            transparent
+        );
     }
 }
 
@@ -179,6 +185,7 @@
     gap: var(--theme-spacing-sm);
     justify-content: flex-end;
     width: 100%;
+    container-type: inline-size;
 }
 
 .item-type {
@@ -254,7 +261,10 @@
     flex-shrink: 0;
 }
 
+/* With the queue open beside a page the row can be narrower than its buttons:
+   it wraps then, so that no button is squeezed or cut off. */
 .library-header[data-layout='desktop'] .library-header-menu {
+    flex-wrap: wrap;
     gap: var(--theme-spacing-md);
     justify-content: flex-start;
     margin-top: var(--theme-spacing-sm);
@@ -281,6 +291,7 @@
 /* Desktop reads as a control bar: filled Play first, then shuffle, then the
    secondary cluster. (DOM order is shuffle→play for the mobile right-cluster.) */
 .library-header[data-layout='desktop'] .menu-primary {
+    flex-shrink: 0;
     flex-direction: row-reverse;
     order: -1;
 }

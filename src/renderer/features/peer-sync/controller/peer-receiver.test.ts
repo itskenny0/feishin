@@ -612,6 +612,24 @@ describe('applyPeerCommand queueReorder', () => {
         expect(ids).toEqual(['song-0', 'song-2', 'song-3', 'song-1']);
     });
 
+    it('moves past the end of the default order while shuffle shows the play order', () => {
+        seedQueue(4);
+        const store = usePlayerStoreBase.getState();
+        store.setShuffle(PlayerShuffle.TRACK);
+        const playOrder = store.getVisibleQueue().items.map((s) => s.id);
+
+        applyPeerCommand(SENDER, buildCommand('queueReorder', { from: 1, to: 99 }));
+
+        expect(store.getQueueOrder().items.map((s) => s.id)).toEqual([
+            'song-0',
+            'song-2',
+            'song-3',
+            'song-1',
+        ]);
+        expect(store.getVisibleQueue().items.map((s) => s.id)).toEqual(playOrder);
+        store.setShuffle(PlayerShuffle.NONE);
+    });
+
     it('drops a no-op reorder where from === to as validation', () => {
         seedQueue(3);
         const r = applyPeerCommand(SENDER, buildCommand('queueReorder', { from: 1, to: 1 }));

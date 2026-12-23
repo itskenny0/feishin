@@ -10,9 +10,7 @@ import {
 import { CustomPlayerbarSlider } from '/@/renderer/features/player/components/playerbar-slider';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { useIsAndroidNative } from '/@/renderer/hooks/use-breakpoint';
-import { usePlayerMuted } from '/@/renderer/store';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
-import { useThrottledValue } from '/@/shared/hooks/use-throttled-value';
 
 /**
  * Volume control for the mobile full-screen player.
@@ -20,36 +18,31 @@ import { useThrottledValue } from '/@/shared/hooks/use-throttled-value';
  * Mirrors the desktop right-controls VolumeButton + slider pair, but laid
  * out as a single horizontal row that fits between the seek bar and the
  * transport controls. Tap the icon to mute/unmute, drag the slider to set
- * volume. Throttles outgoing setVolume calls to 100ms so a rapid drag
- * doesn't spam the audio backend or remote Jellyfin transport.
+ * volume. Only a drag sends setVolume: volume changes that arrive from the
+ * player or a Connect target update the slider and are never sent back.
  */
 export const MobileFullscreenPlayerVolume = memo(() => {
     const { t } = useTranslation();
     const source = useActivePlayerSource();
     const canSetVolume = useTransportEnabled('SetVolume');
-    const localMuted = usePlayerMuted();
     const volume = source.volume;
     const isAndroidNative = useIsAndroidNative();
-    // Remote mode treats volume === 0 as muted (no separate mute channel);
-    // local player keeps a dedicated muted flag so the user can mute without
-    // losing their pre-mute volume level.
-    const muted = source.mode === 'remote' ? source.volume === 0 : localMuted;
+    const muted = source.isMuted;
     const { mediaToggleMute, setVolume } = usePlayer();
 
     const [sliderValue, setSliderValue] = useState(volume);
-    const throttledVolume = useThrottledValue(sliderValue, 100);
-
-    useEffect(() => {
-        setVolume(throttledVolume);
-    }, [throttledVolume, setVolume]);
 
     useEffect(() => {
         setSliderValue(volume);
     }, [volume]);
 
-    const handleSliderChange = useCallback((value: number) => {
-        setSliderValue(value);
-    }, []);
+    const handleSliderChange = useCallback(
+        (value: number) => {
+            setSliderValue(value);
+            setVolume(value);
+        },
+        [setVolume],
+    );
 
     const handleMute = useCallback(() => {
         mediaToggleMute();

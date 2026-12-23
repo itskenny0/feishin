@@ -1,4 +1,5 @@
 import { ChangeEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import {
     SettingOption,
@@ -14,6 +15,7 @@ import { Switch } from '/@/shared/components/switch/switch';
  * the Spotify-style touch UI on a wide display.
  */
 export const MobileOverridesSettings = () => {
+    const { t } = useTranslation();
     const settings = useSettingsStore((state) => state.general);
     const { setSettings } = useSettingsStoreActions();
 
@@ -29,16 +31,15 @@ export const MobileOverridesSettings = () => {
         {
             control: (
                 <Switch
-                    aria-label="Force mobile view"
+                    aria-label={t('setting.forceMobileShell')}
                     checked={settings.mobileShellForce}
                     onChange={handleSetMobileShellForce}
                 />
             ),
-            description:
-                'Render the touch-first Spotify-style UI regardless of viewport size. Useful on tablets in landscape or on small laptops where you want the mobile shell despite having a pointer. Refresh after toggling.',
-            title: 'Force mobile view',
+            description: t('setting.forceMobileShell', { context: 'description' }),
+            title: t('setting.forceMobileShell'),
         },
     ];
 
-    return <SettingsSection options={options} title="Mobile overrides" />;
+    return <SettingsSection options={options} title={t('page.setting.mobileOverrides')} />;
 };

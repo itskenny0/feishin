@@ -209,6 +209,8 @@ export function MobileSearchPalette({
     // rAF defers past the route transition's first paint; preventScroll keeps
     // the header from jumping under the keyboard animation.
     useEffect(() => {
+        // Back from a result restores the query: the keyboard would cover it.
+        if (query) return undefined;
         // Immediately, then again next frame — the page-transition animation
         // can steal focus right after mount on the Android WebView.
         searchInputRef.current?.focus({ preventScroll: true });
@@ -591,11 +593,7 @@ function MobileResults({ debouncedQuery, onSelectResult, query }: ResultsSection
             {!anyLoading && debouncedQuery === query && totalResults === 0 ? (
                 <div className={styles.empty}>
                     <Icon className={styles.emptyIcon} icon="search" size="2xl" />
-                    <Text isMuted>
-                        {t('page.globalSearch.noResults', {
-                            defaultValue: 'No results found',
-                        })}
-                    </Text>
+                    <Text isMuted>{t('emptyState.searchTitle')}</Text>
                 </div>
             ) : null}
         </>

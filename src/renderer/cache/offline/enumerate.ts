@@ -5,10 +5,10 @@
 //
 // Error policy: a FIRST-page error throws (nothing was enumerated — the target
 // fails). A later-page error ends the stream cleanly (the pages already yielded
-// remain queued — the target ends `partial`, not `error`). Every server call is
-// retried with bounded exponential backoff first, so a transient 502 from an
-// overloaded server doesn't fail a wanted target — but a sustained outage still
-// surfaces as an error instead of looping forever.
+// remain queued - the target ends `partial`, not `error`). Unless the caller
+// opts out, a failing call is retried with bounded exponential backoff first, so
+// a transient 502 from an overloaded server doesn't fail a wanted target - but a
+// sustained outage still surfaces as an error instead of looping forever.
 
 import type { Song } from '/@/shared/types/domain-types';
 
@@ -137,16 +137,15 @@ const fetchPage = async (
 export async function* streamTargetSongs(
     target: Pick<OfflineTargetRow, 'EntityId' | 'EntityType' | 'ServerId'>,
     signal?: AbortSignal,
+    { retry = true }: { retry?: boolean } = {},
 ): AsyncGenerator<Song[]> {
     const { EntityId: entityId, EntityType: entityType, ServerId: serverId } = target;
     const apiClientProps = { serverId, signal };
 
     if (entityType === 'song') {
-        const song = await withRetry(
-            () => api.controller.getSongDetail({ apiClientProps, query: { id: entityId } }),
-            signal,
-            'song',
-        );
+        const getSong = () =>
+            api.controller.getSongDetail({ apiClientProps, query: { id: entityId } });
+        const song = await (retry ? withRetry(getSong, signal, 'song') : getSong());
         if (song) yield [song];
         return;
     }
@@ -181,7 +180,7 @@ export async function* streamTargetSongs(
             // a more effective response to an overloaded server than hammering the
             // same oversized query three times.
             items =
-                pageSize <= ENUMERATE_MIN_PAGE
+                retry && pageSize <= ENUMERATE_MIN_PAGE
                     ? await withRetry(attempt, signal, entityType)
                     : await attempt();
         } catch (err) {

@@ -1,9 +1,11 @@
-import { Alert, Button, Group } from '@mantine/core';
+import { Alert, Group } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { getActiveCacheDb, hydrate, useCacheStore } from '/@/renderer/cache';
+import { getActiveCacheDb, useCacheStore } from '/@/renderer/cache';
+import { hydrate } from '/@/renderer/cache/sync/hydrate';
 import { useAuthStore, useSettingsStore } from '/@/renderer/store';
+import { Button } from '/@/shared/components/button/button';
 
 const DISMISS_KEY_PREFIX = 'feishin:hydration-banner-dismissed:';
 
@@ -134,7 +136,7 @@ export const HydrationBanner = () => {
                 })}
             </p>
             <Group>
-                <Button color="blue" onClick={handleAccept}>
+                <Button onClick={handleAccept} variant="filled">
                     {t('page.setting.librarySyncBannerYes', { defaultValue: 'Sync now' })}
                 </Button>
                 <Button onClick={handleDecline} variant="default">

@@ -27,7 +27,7 @@ export const VolumeUnavailableBanner = () => {
     if (!enabled || available) return null;
 
     const message = t('page.setting.storageLocation.volumeUnavailable', {
-        defaultValue: 'SD card not available — reinsert it to access your downloads.',
+        defaultValue: 'SD card not available - reinsert it to access your downloads.',
     });
 
     return (

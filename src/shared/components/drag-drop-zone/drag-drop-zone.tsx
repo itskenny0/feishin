@@ -96,10 +96,15 @@ const DragDropZoneText = ({ icon, onItemSelected, validateItem }: DragDropZoneTe
         (event: ChangeEvent<HTMLInputElement>) => {
             const { files } = event.target;
 
-            if (!files || files.length > 1) {
+            if (!files?.length) return;
+            if (files.length > 1) {
                 setError(t('dragDropZone.error_oneFileOnly'));
                 return;
             }
+
+            const file = files[0];
+            // Without this, picking the same (now fixed) file again fires no change event.
+            event.target.value = '';
 
             const reader = new FileReader();
             reader.addEventListener('load', (event) => {
@@ -112,7 +117,7 @@ const DragDropZoneText = ({ icon, onItemSelected, validateItem }: DragDropZoneTe
                 processItem(contents.toString());
             });
 
-            reader.readAsText(files[0]);
+            reader.readAsText(file);
         },
         [processItem],
     );

@@ -26,6 +26,7 @@
 // rebuilding on every write would dominate the wall-clock budget.
 
 import type { Album, AlbumArtist, Song } from '/@/shared/types/domain-types';
+import type { Table } from 'dexie';
 import type Fuse from 'fuse.js';
 
 import type { LibraryCacheDb } from './db';
@@ -35,8 +36,8 @@ import { isCacheAvailableSync } from './capability';
 import { getActiveCacheDb } from './db';
 import { markRowsChanged } from './local-cache';
 import {
-    type ChunkTable,
     createSearchFuse,
+    type IndexedRow,
     readSearchEntries,
     type SearchEntity,
     type SearchEntry,
@@ -188,7 +189,7 @@ const createIndex = <P>(entity: IndexedEntity) => {
 
     const buildOnMainThread = async (db: LibraryCacheDb): Promise<Built> => {
         const entries = await readSearchEntries(
-            db[entity] as unknown as ChunkTable,
+            db[entity] as unknown as Table<IndexedRow, string>,
             entity,
             () => db === getActiveCacheDb(),
             true,
@@ -225,7 +226,7 @@ const createIndex = <P>(entity: IndexedEntity) => {
     };
 
     const ensure = (): Promise<IndexHandle | undefined> => {
-        if (index && !dirty) return Promise.resolve(index);
+        if (index && !dirty && index.db === getActiveCacheDb()) return Promise.resolve(index);
         building ??= build().finally(() => {
             building = undefined;
         });
@@ -235,7 +236,8 @@ const createIndex = <P>(entity: IndexedEntity) => {
     const search = async (query: string, limit: number): Promise<P[]> => {
         const trimmed = (query ?? '').trim();
         if (!trimmed) return [];
-        const handle = await ensure();
+        // The second try: the build it joined was the previous server's.
+        const handle = (await ensure()) ?? (await ensure());
         if (!handle) return [];
         const ids = handle.fuse
             ? handle.fuse.search(trimmed, { limit }).map((r) => r.item.id)
@@ -280,7 +282,12 @@ let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
 const runPrewarm = (): void => {
     for (const entity of INDEXED_ENTITIES) void indexes[entity].ensure();
 };
-const schedulePrewarm = (): void => {
+const PREWARM_DELAY_MS = 3_000;
+// At launch the home screen's covers and lists read the same database, so the
+// full-table index reads wait until those are done. A search before then still
+// builds its index on demand.
+const LAUNCH_PREWARM_DELAY_MS = 30_000;
+const schedulePrewarm = (delayMs: number = PREWARM_DELAY_MS): void => {
     if (!isCacheAvailableSync()) return;
     if (prewarmTimer) clearTimeout(prewarmTimer);
     prewarmTimer = setTimeout(() => {
@@ -290,7 +297,7 @@ const schedulePrewarm = (): void => {
         } else {
             runPrewarm();
         }
-    }, 3000);
+    }, delayMs);
 };
 
 /**
@@ -360,7 +367,8 @@ export const searchSongsLocal = (query: string, limit = DEFAULT_LIMIT): Promise<
 //      and schedule an idle rebuild so the first user search after a sweep
 //      is instant rather than paying a 1-4s build cost. The sweep also left
 //      the grid row cache + sorted LRU genuinely stale: drop them via
-//      markRowsChanged (markSearchDirty alone is fuse-only).
+//      markRowsChanged (markSearchDirty alone is fuse-only). A sweep that
+//      reports it wrote no rows invalidates nothing.
 //
 // Both subscriptions only fire on the renderer; in the main process the
 // store is never instantiated and these lines are dead code.
@@ -372,11 +380,15 @@ if (typeof window !== 'undefined') {
         if (state.activeServer !== prevServer) {
             prevServer = state.activeServer;
             resetSearchIndexes();
-            if (state.activeServer && getWorker()) schedulePrewarm();
+            if (state.activeServer && getWorker()) schedulePrewarm(LAUNCH_PREWARM_DELAY_MS);
         }
         const next = state.sweep;
         const entity = prevSweep?.entity;
-        if (!next && (entity === 'albums' || entity === 'artists' || entity === 'songs')) {
+        if (
+            !next &&
+            (entity === 'albums' || entity === 'artists' || entity === 'songs') &&
+            prevSweep?.progress.rowsWritten !== 0
+        ) {
             markSearchDirty(entity);
             markRowsChanged(entity);
             const { ensure } = indexes[entity];

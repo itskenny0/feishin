@@ -134,8 +134,10 @@
 
 .equalizer span {
     width: 3px;
+    height: 14px;
     background-color: var(--theme-colors-primary);
     border-radius: 1px;
+    transform-origin: bottom;
     animation: device-eq 0.9s ease-in-out infinite;
 }
 
@@ -150,11 +152,11 @@
 @keyframes device-eq {
     0%,
     100% {
-        height: 4px;
+        transform: scaleY(0.286);
     }
 
     50% {
-        height: 14px;
+        transform: scaleY(1);
     }
 }
 

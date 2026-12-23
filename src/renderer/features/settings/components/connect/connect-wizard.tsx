@@ -72,7 +72,7 @@ const StepIntro = ({ onNext }: { onNext: () => void }): React.JSX.Element => {
             <Text isMuted size="sm">
                 {t('page.setting.wizardIntroNote', {
                     defaultValue:
-                        'You can stop at any step — nothing is saved until you finish. You can also re-run this wizard later from Settings -> Sync & Connect -> Setup wizard.',
+                        'You can stop at any step - nothing is saved until you finish. You can also re-run this wizard later from Settings -> Sync & Connect -> Setup wizard.',
                 })}
             </Text>
             <Group justify="flex-end">
@@ -217,7 +217,7 @@ const StepConfigure = ({
                     <Text>
                         {t('page.setting.wizardConfigurePublicIntro', {
                             defaultValue:
-                                'Pick one of the public brokers below. Anyone with access can see your room key and playback state — treat the room key like a password and avoid this option for sensitive content.',
+                                'Pick one of the public brokers below. Anyone with access can see your room key and playback state - treat the room key like a password and avoid this option for sensitive content.',
                         })}
                     </Text>
                     <Radio.Group onChange={(v) => onBrokerUrl(v)} value={brokerUrl}>
@@ -453,7 +453,7 @@ const StepFinish = ({
                     description={t('page.setting.wizardHomeAssistant', {
                         context: 'description',
                         defaultValue:
-                            'Publish this player to Home Assistant over the same broker, using autodiscovery. A controllable device appears automatically — no Home Assistant configuration required. You can change this later in Sync & Connect.',
+                            'Publish this player to Home Assistant over the same broker, using autodiscovery. A controllable device appears automatically - no Home Assistant configuration required. You can change this later in Sync & Connect.',
                     })}
                     label={t('page.setting.wizardHomeAssistant', {
                         defaultValue: 'Also expose this player to Home Assistant',
@@ -618,7 +618,7 @@ export const ConnectWizard = memo(() => {
                 toast.warn({
                     message: t('error.embeddedBrokerNeedsServer', {
                         defaultValue:
-                            'Sign in to a Jellyfin server before starting the embedded broker — the room key is derived from your username.',
+                            'Sign in to a Jellyfin server before starting the embedded broker - the room key is derived from your username.',
                     }),
                 });
                 return;

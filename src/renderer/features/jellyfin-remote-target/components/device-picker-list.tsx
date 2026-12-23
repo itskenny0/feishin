@@ -141,7 +141,7 @@ export const DevicePickerList = ({ onClose, variant = 'desktop' }: DevicePickerL
             toast.warn({
                 message: t('page.remoteTarget.beingControlled', {
                     defaultValue:
-                        'This device is being remote-controlled right now — it cannot control another player.',
+                        'This device is being remote-controlled right now - it cannot control another player.',
                 }),
             });
             return;

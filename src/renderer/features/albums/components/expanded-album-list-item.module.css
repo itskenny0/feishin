@@ -6,6 +6,7 @@
     container-type: inline-size;
     background-color: var(--theme-colors-surface);
     border-radius: var(--theme-radius-md);
+    transition: background-color 0.2s ease-in-out;
 }
 
 .loading {

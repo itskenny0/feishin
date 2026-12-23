@@ -9,7 +9,7 @@
 }
 
 .row-active {
-    background-color: var(--theme-colors-surface);
+    background-color: var(--mantine-color-default-hover, rgb(255 255 255 / 6%));
 }
 
 .row-link {

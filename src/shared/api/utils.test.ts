@@ -174,6 +174,18 @@ describe('sortSongsByFetchedOrder', () => {
         const result = sortSongsByFetchedOrder(songs, ['c', 'a', 'b'], LibraryItem.SONG);
         expect(result.map((s) => s.id)).toEqual(['c', 'a', 'b']);
     });
+
+    it('keeps the albums of an artist together', () => {
+        const byArtist = (id: string, track: number) => ({
+            ...song(id, track),
+            artists: [{ id: 'artist-1' }] as Song['artists'],
+        });
+        const songs = [byArtist('a1', 1), byArtist('a2', 2), byArtist('b1', 1), byArtist('b2', 2)];
+        for (const itemType of [LibraryItem.ARTIST, LibraryItem.ALBUM_ARTIST]) {
+            const result = sortSongsByFetchedOrder(songs, ['artist-1'], itemType);
+            expect(result.map((s) => s.id)).toEqual(['a1', 'a2', 'b1', 'b2']);
+        }
+    });
 });
 
 // Client-side sorts used by the Subsonic controller and the artist discography.

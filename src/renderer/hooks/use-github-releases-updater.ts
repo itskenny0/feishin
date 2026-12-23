@@ -8,6 +8,9 @@ import { useTranslation } from 'react-i18next';
 
 import packageJson from '../../../package.json';
 
+import { GITHUB_REPO, parseVersionFromTag } from '/@/renderer/hooks/use-github-releases';
+import { useAppStore } from '/@/renderer/store';
+import { isNewerVersion } from '/@/renderer/utils/is-newer-version';
 import { toast } from '/@/shared/components/toast/toast';
 
 /**
@@ -24,13 +27,6 @@ import { toast } from '/@/shared/components/toast/toast';
  * Versions look like:
  *   - package.json after CI rewrite: "1.11.0-itskenny0-2026-05-21bb"
  *   - git tag for the same release:  "v1.11.0-itskenny0-2026.05.21bb"
- *
- * Comparison splits the version at the first `-`: the `MAJOR.MINOR.PATCH`
- * head is compared NUMERICALLY per segment (a plain string compare gets
- * `1.13.0` vs `1.9.0` wrong — `'1' < '9'` — so a genuinely newer release
- * looks older and the update is never offered), and the fork-suffix tail
- * (`itskenny0-YYYY.MM.DD-HHMM`, a zero-padded ISO date) is compared
- * lexicographically, where alphabetical and chronological order agree.
  */
 
 const REPO = 'itskenny0/feishin';
@@ -61,38 +57,6 @@ const fetchLatestRelease = async (): Promise<GithubRelease | null> => {
     } catch {
         return null;
     }
-};
-
-interface ParsedVersion {
-    // MAJOR.MINOR.PATCH as integers.
-    head: number[];
-    // Everything after the first '-' (the fork suffix + ISO date), dots
-    // normalised to dashes so the git-tag and package.json forms line up.
-    tail: string;
-}
-
-const parseVersion = (raw: string): ParsedVersion => {
-    const s = raw.replace(/^v/, '');
-    const dash = s.indexOf('-');
-    const headStr = dash >= 0 ? s.slice(0, dash) : s;
-    const tail = dash >= 0 ? s.slice(dash + 1).replace(/\./g, '-') : '';
-    const head = headStr.split('.').map((n) => Number.parseInt(n, 10) || 0);
-    return { head, tail };
-};
-
-export const isNewerVersion = (latestTag: string, current: string): boolean => {
-    const a = parseVersion(latestTag);
-    const b = parseVersion(current);
-    // MAJOR.MINOR.PATCH compared numerically per segment.
-    const len = Math.max(a.head.length, b.head.length);
-    for (let i = 0; i < len; i += 1) {
-        const av = a.head[i] ?? 0;
-        const bv = b.head[i] ?? 0;
-        if (av !== bv) return av > bv;
-    }
-    // Equal head — fall back to the dated fork suffix (lexicographic == chrono).
-    if (a.tail === b.tail) return false;
-    return a.tail > b.tail;
 };
 
 const isAndroidWebView = (): boolean => {
@@ -147,25 +111,20 @@ const showUpdateToast = (t: TFunction, release: GithubRelease) => {
         // for id'd toasts). Short message so the toast stays small - the long
         // version tag used to wrap to half the screen.
         id: 'github-update-available',
-        message: t('common.updateAvailableBody', {
-            defaultValue: target.isApk
-                ? 'A new version is available. Tap to install.'
-                : 'A new version is available. Tap to open the release page.',
-        }),
+        message: target.isApk
+            ? t('common.updateAvailableBodyApk')
+            : t('common.updateAvailableBodyRelease'),
         onClick: () => {
             // Confirm before downloading: tapping the toast body used to
             // launch the OS installer immediately, so a mis-tap (aiming for
             // the ✕) yanked the user out of the app. Gate it behind an
             // explicit Install/Later choice.
             openConfirmModal({
-                children: t('common.updateConfirmBody', {
-                    defaultValue: target.isApk
-                        ? 'Download {{tag}} and install it now? The system installer will take over.'
-                        : 'Open the release page for {{tag}} in your browser?',
-                    tag: latestTag,
-                }),
+                children: target.isApk
+                    ? t('common.updateConfirmBodyApk', { tag: latestTag })
+                    : t('common.updateConfirmBodyRelease', { tag: latestTag }),
                 labels: {
-                    cancel: t('common.later', { defaultValue: 'Later' }),
+                    cancel: t('common.later'),
                     confirm: target.isApk ? t('common.install') : t('common.open'),
                 },
                 onConfirm: () => {
@@ -188,6 +147,7 @@ export const useGithubReleasesUpdater = () => {
     const { t } = useTranslation();
     const currentVersion = packageJson.version;
     const shownForRef = useRef<null | string>(null);
+    const setLatestVersion = useAppStore((state) => state.actions.setLatestVersion);
 
     // Skip in Vite dev mode (the bare package.json version is always older
     // than any release tag) and in Electron (electron-updater handles it).
@@ -212,6 +172,10 @@ export const useGithubReleasesUpdater = () => {
     useEffect(() => {
         if (!data || !isEnabled) return;
         const latestTag = data.tag_name;
+        // Feeds the "new version available" button, which links to GITHUB_REPO.
+        // On a self-built version without the fork suffix that is upstream,
+        // where this tag does not exist.
+        if (GITHUB_REPO === REPO) setLatestVersion(parseVersionFromTag(latestTag));
         if (!isNewerVersion(latestTag, currentVersion)) return;
         if (shownForRef.current === latestTag) return;
         shownForRef.current = latestTag;
@@ -222,7 +186,7 @@ export const useGithubReleasesUpdater = () => {
         }
 
         showUpdateToast(t, data);
-    }, [data, currentVersion, isEnabled, t]);
+    }, [data, currentVersion, isEnabled, setLatestVersion, t]);
 };
 
 /**
@@ -288,11 +252,9 @@ export const useGithubReleasesUpdaterControls = () => {
         const target = pickDownloadTarget(release);
         triggerDownload(target.url, target.filename);
         toast.info({
-            message: t('common.installStarted', {
-                defaultValue: target.isApk
-                    ? 'Downloading APK — the OS installer will prompt to install.'
-                    : 'Opening release page in your browser.',
-            }),
+            message: target.isApk
+                ? t('common.installStartedApk')
+                : t('common.installStartedRelease'),
         });
     }, [t]);
 

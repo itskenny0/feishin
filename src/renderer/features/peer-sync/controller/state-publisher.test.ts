@@ -44,6 +44,7 @@ import {
     __isStatePublisherRunning,
     deriveUpcomingTrackIds,
     PUBLISH_THROTTLE_MS,
+    republishState,
     startStatePublisher,
     stopStatePublisher,
 } from '/@/renderer/features/peer-sync/controller/state-publisher';
@@ -118,6 +119,16 @@ describe('state-publisher', () => {
         // A second start does not re-subscribe / double-publish.
         startStatePublisher();
         expect(publishedFrames.length).toBe(1);
+    });
+
+    it('republishState sends the unchanged state of a paused player again', () => {
+        seedQueue(PlayerStatus.PAUSED);
+        startStatePublisher();
+        republishState();
+        expect(publishedFrames.map((f) => [f.paused, f.track?.id])).toEqual([
+            [true, 'song-1'],
+            [true, 'song-1'],
+        ]);
     });
 
     it('emits qIds/qIdx in DEFAULT order (SEV-3)', () => {

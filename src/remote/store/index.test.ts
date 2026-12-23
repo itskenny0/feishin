@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('/@/shared/components/toast/toast', () => ({
-    toast: { error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    toast: { error: vi.fn(), hide: vi.fn(), info: vi.fn(), warn: vi.fn() },
 }));
 
 import { useRemoteStore } from './index';
@@ -88,6 +88,13 @@ describe('remote store reconnect', () => {
         socket.listeners.open();
         socket.listeners.close({ code: 1006 });
         expect(toast.error).toHaveBeenCalledTimes(1);
+
+        // The sticky toast goes away again once the retry gets through.
+        const [{ id }] = vi.mocked(toast.error).mock.calls[0];
+        vi.mocked(toast.hide).mockClear();
+        vi.advanceTimersByTime(2_000);
+        (await nextSocket()).listeners.open();
+        expect(toast.hide).toHaveBeenCalledWith(id);
 
         vi.clearAllTimers();
         vi.useRealTimers();

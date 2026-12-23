@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import i18n from '/@/i18n/i18n';
 import { normalizeLyrics } from '/@/renderer/features/lyrics/api/lyrics-utils';
+import { saveTextFile } from '/@/renderer/utils/save-text-file';
 import { Button } from '/@/shared/components/button/button';
 import { Checkbox } from '/@/shared/components/checkbox/checkbox';
 import { Code } from '/@/shared/components/code/code';
@@ -56,23 +57,15 @@ export const LyricsExportForm = ({ lyrics, offsetMs, synced }: LyricsExportFormP
         },
     });
 
+    const { offsetMs: formOffsetMs, synced: formSynced } = form.values;
     const displayedLyrics = useMemo(() => {
-        return lyricsMetadataToLrc(lyrics, offsetMs, synced);
-    }, [lyrics, offsetMs, synced]);
+        // A cleared NumberInput holds '', which would concatenate with the lyric's own offset.
+        return lyricsMetadataToLrc(lyrics, Number(formOffsetMs) || 0, formSynced);
+    }, [lyrics, formOffsetMs, formSynced]);
 
     const exportLyrics = useCallback(() => {
         const extension = form.values.synced ? '.lrc' : '.txt';
-        const lyricFile = new File([displayedLyrics], lyrics.name + extension, {
-            type: 'text/plain',
-        });
-
-        const lyricsFileLink = document.createElement('a');
-        const lyricsFileUrl = URL.createObjectURL(lyricFile);
-        lyricsFileLink.href = lyricsFileUrl;
-        lyricsFileLink.download = lyricFile.name;
-        lyricsFileLink.click();
-
-        URL.revokeObjectURL(lyricsFileUrl);
+        void saveTextFile(lyrics.name + extension, displayedLyrics, 'text/plain');
 
         closeAllModals();
     }, [displayedLyrics, form.values.synced, lyrics.name]);

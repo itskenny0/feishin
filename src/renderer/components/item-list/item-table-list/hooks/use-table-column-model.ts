@@ -3,6 +3,13 @@ import { useMemo } from 'react';
 import { parseTableColumns } from '/@/renderer/components/item-list/helpers/parse-table-columns';
 import { ItemTableListColumnConfig } from '/@/renderer/components/item-list/types';
 import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
+import { TableColumn } from '/@/shared/types/types';
+
+const TITLE_COLUMNS: ReadonlySet<TableColumn> = new Set([
+    TableColumn.TITLE,
+    TableColumn.TITLE_ARTIST,
+    TableColumn.TITLE_COMBINED,
+]);
 
 export const useTableColumnModel = ({
     autoFitColumns,
@@ -35,9 +42,7 @@ export const useTableColumnModel = ({
 
         // When autoSizeColumns is enabled, treat unpinned widths as proportions and scale to fit container.
         // Pinned columns keep their base width so they don't get squeezed.
-        // The mobile shell always fits the table to the screen: a phone cannot
-        // usefully scroll a table sideways.
-        if (autoFitColumns || isMobileShell) {
+        if (autoFitColumns) {
             const pinnedWidth = parsedColumns.reduce(
                 (sum, col, idx) => (col.pinned !== null ? sum + baseWidths[idx] : sum),
                 0,
@@ -73,11 +78,34 @@ export const useTableColumnModel = ({
             }
 
             const scaleFactor = availableForUnpinned / unpinnedReferenceWidth;
+
+            // Shrinking: a title column also holds the cover, so an equal share
+            // leaves only a few letters. Keep a readable minimum for titles (up
+            // to 40% of the space) and shrink the other columns further.
+            const titleIdx = unpinnedIndices.filter((idx) =>
+                TITLE_COLUMNS.has(parsedColumns[idx].id),
+            );
+            const titleShare = (0.4 * availableForUnpinned) / titleIdx.length;
+            const titleFloors = new Map(
+                titleIdx
+                    .map((idx) => [idx, Math.min(baseWidths[idx], 220, titleShare)] as const)
+                    .filter(([idx, floor]) => floor > baseWidths[idx] * scaleFactor),
+            );
+            let flooredWidth = 0;
+            let flooredReferenceWidth = 0;
+            titleFloors.forEach((floor, idx) => {
+                flooredWidth += floor;
+                flooredReferenceWidth += baseWidths[idx];
+            });
+            const restScaleFactor =
+                (availableForUnpinned - flooredWidth) /
+                (unpinnedReferenceWidth - flooredReferenceWidth);
+
             const scaledWidths = baseWidths.map((width, idx) => {
                 if (parsedColumns[idx].pinned !== null) {
                     return Math.round(width);
                 }
-                return Math.round(width * scaleFactor);
+                return Math.round(titleFloors.get(idx) ?? width * restScaleFactor);
             });
 
             // Adjust for rounding errors on unpinned columns only
@@ -130,7 +158,7 @@ export const useTableColumnModel = ({
         });
 
         return distributed.map((width) => Math.round(width));
-    }, [autoFitColumns, centerContainerWidth, isMobileShell, parsedColumns, totalContainerWidth]);
+    }, [autoFitColumns, centerContainerWidth, parsedColumns, totalContainerWidth]);
 
     const pinnedLeftColumnCount = useMemo(
         () => parsedColumns.filter((col) => col.pinned === 'left').length,

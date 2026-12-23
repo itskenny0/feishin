@@ -5,7 +5,7 @@ import styles from './action-bar.module.css';
 
 import { useScanStatus } from '/@/renderer/features/shared/hooks/use-scan-status';
 import { AppMenu } from '/@/renderer/features/titlebar/components/app-menu';
-import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
+import { useIsBigTablet, useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import { AppRoute } from '/@/renderer/router/routes';
 import { useCommandPalette, useHotkeySettings } from '/@/renderer/store';
 import { Button } from '/@/shared/components/button/button';
@@ -22,6 +22,8 @@ export const ActionBar = () => {
     const { open } = useCommandPalette();
     const searchHotkey = useHotkeySettings().bindings.globalSearch?.hotkey;
     const isMobileShell = useIsMobileShell();
+    // The sidebar is clamped to 240px here; the hint would clip the placeholder.
+    const showHotkeyHint = !useIsBigTablet() && Boolean(searchHotkey);
     const navigate = useNavigate();
     const { isScanning } = useScanStatus();
     // Desktop opens the Mod+K overlay; the mobile shell has no overlay palette —
@@ -43,7 +45,7 @@ export const ActionBar = () => {
                     },
                 }}
             >
-                <Grid.Col span={8}>
+                <Grid.Col span={7}>
                     <TextInput
                         aria-label={t('common.search')}
                         leftSection={<Icon icon="search" />}
@@ -68,15 +70,15 @@ export const ActionBar = () => {
                         // Built from the (rebindable) binding, with the
                         // library's "mod" shown as Ctrl or ⌘.
                         rightSection={
-                            searchHotkey ? (
-                                <Kbd size="xs">{formatHotkeyForDisplay(searchHotkey)}</Kbd>
+                            showHotkeyHint ? (
+                                <Kbd size="xs">{formatHotkeyForDisplay(searchHotkey!)}</Kbd>
                             ) : undefined
                         }
-                        rightSectionWidth={52}
+                        rightSectionWidth={showHotkeyHint ? 52 : undefined}
                         size="sm"
                     />
                 </Grid.Col>
-                <Grid.Col span={4}>
+                <Grid.Col span={5}>
                     <Group gap="xs" grow wrap="nowrap">
                         <DropdownMenu position="bottom-start">
                             <DropdownMenu.Target>

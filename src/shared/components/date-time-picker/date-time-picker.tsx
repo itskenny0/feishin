@@ -2,6 +2,7 @@ import type { DateTimePickerProps as MantineDateTimePickerProps } from '@mantine
 
 import { DateTimePicker as MantineDateTimePicker } from '@mantine/dates';
 import clsx from 'clsx';
+import '@mantine/dates/styles.css';
 
 import styles from './date-time-picker.module.css';
 

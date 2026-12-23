@@ -20,6 +20,7 @@
 
 .title {
     font-size: var(--theme-font-size-md);
+    line-height: var(--theme-line-height-md);
 }
 
 .body {
@@ -32,6 +33,8 @@
 
 .description {
     font-size: var(--theme-font-size-md);
+    line-height: var(--theme-line-height-md);
+    color: var(--theme-colors-foreground);
 }
 
 .close-button {

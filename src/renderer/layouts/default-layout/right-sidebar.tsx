@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import { forwardRef, Ref } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import styles from './right-sidebar.module.css';
 
@@ -64,12 +65,12 @@ export const RightSidebar = forwardRef(
         { isResizing: isResizingRight, startResizing }: RightSidebarProps,
         ref: Ref<HTMLDivElement>,
     ) => {
+        const { t } = useTranslation();
         const rightExpanded = useAppStore((state) => state.sidebar.rightExpanded);
         const { setSideBar } = useAppStoreActions();
         const sideQueueType = useSideQueueType();
         const sideQueueLayout = useSideQueueLayout();
         const sidebarPanels = useSidebarPanels();
-        const isVerticalLayout = sideQueueLayout === 'vertical';
         // On big-tablet (835–1280) the sidebar floats over the main content
         // as an overlay — see right-sidebar.module.css's `position: fixed`
         // override. Render a dim backdrop alongside it so the user can
@@ -77,6 +78,8 @@ export const RightSidebar = forwardRef(
         // drawer pattern.
         const isBigTablet = useIsBigTablet();
         const isOverlay = isBigTablet;
+        // The overlay is always docked to the right edge, whatever the setting says.
+        const isVerticalLayout = !isOverlay && sideQueueLayout === 'vertical';
 
         const dismiss = () => setSideBar({ rightExpanded: false });
 
@@ -89,7 +92,7 @@ export const RightSidebar = forwardRef(
                     <>
                         {isOverlay && (
                             <div
-                                aria-label="Close queue"
+                                aria-label={t('player.closeQueue')}
                                 className={styles.overlayBackdrop}
                                 onClick={dismiss}
                                 role="button"

@@ -59,7 +59,7 @@ export const CacheStatsWidget = () => {
                 }),
             },
             onConfirm: () => resetStats(),
-            title: t('page.setting.librarySyncDashboard.statsResetTitle', {
+            title: t('page.setting.librarySyncDashboard.statsReset', {
                 defaultValue: 'Reset stats',
             }),
         });

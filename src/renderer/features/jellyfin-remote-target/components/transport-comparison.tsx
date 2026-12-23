@@ -22,11 +22,11 @@ const TransportComparisonContent = () => {
     const rows: ComparisonRow[] = [
         {
             jellyfin: t('page.remoteTarget.compare.latencyJellyfin', {
-                defaultValue: 'Polls the server every few seconds — controls feel delayed.',
+                defaultValue: 'Polls the server every few seconds - controls feel delayed.',
             }),
             mqtt: t('page.remoteTarget.compare.latencyMqtt', {
                 defaultValue:
-                    'Pushes instantly over a live connection — controls react in milliseconds.',
+                    'Pushes instantly over a live connection - controls react in milliseconds.',
             }),
             topic: t('page.remoteTarget.compare.latency', { defaultValue: 'Speed & latency' }),
         },
@@ -47,7 +47,7 @@ const TransportComparisonContent = () => {
             }),
             mqtt: t('page.remoteTarget.compare.controlMqtt', {
                 defaultValue:
-                    'Full two-way control: transport, volume, queue edits, shuffle/repeat — and the remote device reports back immediately.',
+                    'Full two-way control: transport, volume, queue edits, shuffle/repeat - and the remote device reports back immediately.',
             }),
             topic: t('page.remoteTarget.compare.control', { defaultValue: 'Control depth' }),
         },
@@ -57,7 +57,7 @@ const TransportComparisonContent = () => {
             }),
             mqtt: t('page.remoteTarget.compare.loadMqtt', {
                 defaultValue:
-                    'Devices talk peer-to-peer through the broker — no extra load on the media server.',
+                    'Devices talk peer-to-peer through the broker - no extra load on the media server.',
             }),
             topic: t('page.remoteTarget.compare.load', { defaultValue: 'Server load' }),
         },
@@ -104,7 +104,7 @@ const TransportComparisonContent = () => {
                 <Icon icon="info" size="sm" />{' '}
                 {t('page.remoteTarget.compare.hideHint', {
                     defaultValue:
-                        "With Sync & Connect configured, Jellyfin-only clients are hidden from this picker by default — switch off 'Hide devices without MQTT' in Settings to show them.",
+                        "With Sync & Connect configured, Jellyfin-only clients are hidden from this picker by default - switch off 'Hide devices without MQTT' in Settings to show them.",
                 })}
             </Text>
         </Stack>

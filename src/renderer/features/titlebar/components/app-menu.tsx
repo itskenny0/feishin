@@ -11,6 +11,7 @@ import { ServerList } from '/@/renderer/features/servers/components/server-list'
 import { UpdateAvailableButton } from '/@/renderer/features/settings/components/update-available-button';
 import { openSettingsModal } from '/@/renderer/features/settings/utils/open-settings-modal';
 import { ServerSelector } from '/@/renderer/features/sidebar/components/server-selector';
+import { useIsTabletShell } from '/@/renderer/hooks/use-breakpoint';
 import { useGithubReleasesUpdaterControls } from '/@/renderer/hooks/use-github-releases-updater';
 import { openReleaseNotesModal } from '/@/renderer/release-notes-modal';
 import {
@@ -86,7 +87,10 @@ interface RegularMenuItem extends BaseMenuItem {
 export const AppMenu = () => {
     const { t } = useTranslation();
     const navigate = useNavigate();
-    const collapsed = useAppStore((state) => state.sidebar.collapsed);
+    const storedCollapsed = useAppStore((state) => state.sidebar.collapsed);
+    // The tablet tier forces the rail, so there is nothing to collapse or expand.
+    const isTabletShell = useIsTabletShell();
+    const collapsed = isTabletShell || storedCollapsed;
     const privateMode = useAppStore((state) => state.privateMode);
     const { setPrivateMode, setSideBar } = useAppStoreActions();
     const { setSettings } = useSettingsStoreActions();
@@ -191,6 +195,8 @@ export const AppMenu = () => {
                 label: t('page.appMenu.folderPlaylistMigration'),
                 onClick: () => {
                     openContextModal({
+                        // A stray click would stop a running migration.
+                        closeOnClickOutside: false,
                         innerProps: {},
                         modal: 'folderPlaylistMigration',
                         size: 'xl',
@@ -235,11 +241,16 @@ export const AppMenu = () => {
                   type: 'item',
               },
               {
-                  icon: 'panelRightOpen',
-                  id: 'expand-sidebar',
-                  label: t('page.appMenu.expandSidebar'),
-                  onClick: handleExpandSidebar,
-                  type: 'item',
+                  condition: !isTabletShell,
+                  id: 'sidebar-expand',
+                  item: {
+                      icon: 'panelRightOpen',
+                      id: 'expand-sidebar',
+                      label: t('page.appMenu.expandSidebar'),
+                      onClick: handleExpandSidebar,
+                      type: 'item',
+                  },
+                  type: 'conditional-item',
               },
           ]
         : [

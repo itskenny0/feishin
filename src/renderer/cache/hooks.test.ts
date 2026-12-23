@@ -1,13 +1,14 @@
 import type { LibraryCacheDb } from '/@/renderer/cache/db';
 import type { QueryFunctionContext, QueryKey } from '@tanstack/react-query';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     cachedSwr,
     isColdFetchPending,
     readEntityCountFallback,
     snapshotSwr,
+    waitForActiveDb,
 } from '/@/renderer/cache/hooks';
 import { readSnapshot, writeSnapshot } from '/@/renderer/cache/snapshot';
 import { useCacheStore } from '/@/renderer/cache/store';
@@ -19,8 +20,19 @@ const makeCtx = (queryKey: QueryKey): QueryFunctionContext =>
 // cachedSwr takes the fromCache path. The handle is only forwarded to the
 // fromCache callback, which ignores it here.
 const FAKE_DB = { table: () => ({}) } as unknown as LibraryCacheDb;
+const dbState = vi.hoisted(() => ({
+    active: undefined as unknown,
+    opened: Promise.resolve() as Promise<unknown>,
+}));
 vi.mock('/@/renderer/cache/db', () => ({
-    getActiveCacheDb: () => FAKE_DB,
+    awaitActiveCacheDb: () => dbState.opened,
+    getActiveCacheDbFor: (serverId: string) =>
+        serverId === (authState.currentServer as { id: string }).id ? dbState.active : undefined,
+}));
+
+const authState = vi.hoisted(() => ({ currentServer: undefined as unknown }));
+vi.mock('/@/renderer/store/auth.store', () => ({
+    useAuthStore: { getState: () => authState },
 }));
 
 // hooks.ts → sync-first.ts reads the settings store for the sync-first
@@ -32,6 +44,12 @@ vi.mock('/@/renderer/store/settings.store', () => ({
         getState: () => ({ localCache: { enabled: false } }),
     },
 }));
+
+beforeEach(() => {
+    dbState.active = FAKE_DB;
+    dbState.opened = Promise.resolve();
+    authState.currentServer = { id: 'test', type: 'jellyfin', userId: 'user-1' };
+});
 
 afterEach(() => {
     vi.useRealTimers();
@@ -73,9 +91,125 @@ describe('snapshotSwr', () => {
     });
 });
 
+describe('cachedSwr while the DB is not open', () => {
+    const run = (fromCache: () => Promise<unknown>) => {
+        const queryKey: QueryKey = ['test', 'no-db', Math.random()];
+        return cachedSwr({
+            ctx: makeCtx(queryKey),
+            fromCache,
+            queryKey,
+            remote: async () => 'network',
+        });
+    };
+
+    it('goes straight to the network for a server that never opens one', async () => {
+        vi.useFakeTimers();
+        useCacheStore.setState((s) => ({ ...s, cacheAvailable: true }) as never);
+        dbState.active = undefined;
+        authState.currentServer = { id: 'test', type: 'navidrome', userId: 'user-1' };
+
+        const settled = vi.fn();
+        void run(async () => 'cache').then(settled);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(settled).toHaveBeenCalledWith('network');
+    });
+
+    it('reads the cache once the DB opens, without waiting for a store write', async () => {
+        vi.useFakeTimers();
+        useCacheStore.setState((s) => ({ ...s, cacheAvailable: true }) as never);
+        dbState.active = undefined;
+        let open: () => void = () => {};
+        dbState.opened = new Promise<void>((resolve) => (open = resolve));
+
+        const settled = vi.fn();
+        void run(async () => 'cache').then(settled);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(settled).not.toHaveBeenCalled();
+
+        dbState.active = FAKE_DB;
+        open();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toHaveBeenCalledWith('cache');
+    });
+});
+
+describe('cached queries around a server switch', () => {
+    it("keeps the current server's DB away from a query for another server", async () => {
+        useCacheStore.setState((s) => ({ ...s, cacheAvailable: true }) as never);
+        const queryKey: QueryKey = ['server-a', 'songs', Math.random()];
+        const apply = vi.fn(async () => {});
+        const result = await cachedSwr({
+            apply,
+            ctx: makeCtx(queryKey),
+            fromCache: async () => 'rows of the current server',
+            queryKey,
+            remote: async () => 'answer of server a',
+        });
+        expect(result).toBe('answer of server a');
+        expect(apply).not.toHaveBeenCalled();
+    });
+
+    it('gives up on a DB when the user leaves the server while it opens', async () => {
+        useCacheStore.setState((s) => ({ ...s, cacheAvailable: true }) as never);
+        dbState.active = undefined;
+        let open: () => void = () => {};
+        dbState.opened = new Promise<void>((resolve) => (open = resolve));
+        vi.useFakeTimers();
+        const settled = vi.fn();
+        void waitForActiveDb('test').then(settled);
+
+        // Back to the first server, whose DB opens instead.
+        authState.currentServer = { id: 'server-a', type: 'jellyfin', userId: 'user-1' };
+        dbState.active = FAKE_DB;
+        open();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(settled).toHaveBeenCalledWith(undefined);
+    });
+});
+
+describe('waitForActiveDb while no DB is open', () => {
+    const settleWithoutDb = async () => {
+        vi.useFakeTimers();
+        useCacheStore.setState((s) => ({ ...s, cacheAvailable: true }) as never);
+        dbState.active = undefined;
+        const settled = vi.fn();
+        void waitForActiveDb('test').then(settled);
+        await vi.advanceTimersByTimeAsync(0);
+        return settled;
+    };
+
+    it('does not wait on a server that never opens one', async () => {
+        authState.currentServer = { id: 'test', type: 'navidrome', userId: 'user-1' };
+        expect(await settleWithoutDb()).toHaveBeenCalledWith(undefined);
+    });
+
+    it('waits on a Jellyfin server and returns the DB once it is open', async () => {
+        const settled = await settleWithoutDb();
+        expect(settled).not.toHaveBeenCalled();
+
+        dbState.active = FAKE_DB;
+        useCacheStore.setState((s) => ({ ...s }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toHaveBeenCalledWith(FAKE_DB);
+    });
+});
+
 describe('readEntityCountFallback — synchronous count seeding (perf fix #3)', () => {
+    beforeEach(() => {
+        useCacheStore.setState((s) => ({ ...s, cacheAvailable: true }) as never);
+    });
+
+    it("does not seed the previous server's count while the next DB opens", () => {
+        useCacheStore.setState((s) => ({ ...s, entityCounts: { albums: 40 } }));
+        dbState.active = undefined;
+        expect(
+            readEntityCountFallback(['test', 'albums', 'count', Math.random()], 'albums'),
+        ).toBeUndefined();
+    });
+
     it('returns the in-memory store count when no snapshot exists (no DB read)', () => {
-        const key: QueryKey = ['srv', 'albums', 'count', Math.random()];
+        const key: QueryKey = ['test', 'albums', 'count', Math.random()];
         // No snapshot written for this key.
         useCacheStore.setState((s) => ({
             ...s,
@@ -87,7 +221,7 @@ describe('readEntityCountFallback — synchronous count seeding (perf fix #3)', 
     });
 
     it('prefers a snapshot over the store count when both exist', () => {
-        const key: QueryKey = ['srv', 'albums', 'count', Math.random()];
+        const key: QueryKey = ['test', 'albums', 'count', Math.random()];
         writeSnapshot(key, 7);
         useCacheStore.setState((s) => ({
             ...s,
@@ -98,7 +232,7 @@ describe('readEntityCountFallback — synchronous count seeding (perf fix #3)', 
     });
 
     it('returns undefined when neither snapshot nor store has a usable count', () => {
-        const key: QueryKey = ['srv', 'albums', 'count', Math.random()];
+        const key: QueryKey = ['test', 'albums', 'count', Math.random()];
         useCacheStore.setState((s) => ({
             ...s,
             entityCounts: { ...s.entityCounts, albums: 0 },
@@ -157,6 +291,54 @@ describe('cachedSwr — lock-starvation fallback (perf fix #2)', () => {
         expect(result).toEqual(networkValue);
         expect(remote).toHaveBeenCalled();
     });
+
+    // The first artist page after launch reads the whole albums table, which
+    // takes longer than the deadline on a slow phone.
+    const coldRead = (cacheMs: number, remote: () => Promise<unknown>) => {
+        vi.useFakeTimers();
+        useCacheStore.setState((s) => ({ ...s, cacheAvailable: true }) as never);
+        const queryKey: QueryKey = ['test', 'late-cache', Math.random()];
+        const fromCache = () => new Promise((r) => setTimeout(() => r('from-cache'), cacheMs));
+        const result = cachedSwr({ ctx: makeCtx(queryKey), fromCache, queryKey, remote });
+        return { queryKey, result };
+    };
+
+    it.each([
+        ['fails', () => Promise.reject(new TypeError('Failed to fetch'))],
+        ['has nothing', async () => null],
+        ['hangs', () => new Promise(() => {})],
+    ])('serves a cache read that missed the deadline when the network %s', async (_, remote) => {
+        const { queryKey, result } = coldRead(2_400, remote);
+        await vi.advanceTimersByTimeAsync(2_400);
+        await expect(result).resolves.toBe('from-cache');
+        expect(readSnapshot(queryKey)).toBe('from-cache');
+    });
+
+    it('lets a newer network answer replace a late cache read', async () => {
+        const { queryKey, result } = coldRead(
+            2_400,
+            () => new Promise((r) => setTimeout(() => r('from-network'), 3_000)),
+        );
+        await vi.advanceTimersByTimeAsync(2_400);
+        await expect(result).resolves.toBe('from-cache');
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(readSnapshot(queryKey)).toBe('from-network');
+    });
+
+    it.each([
+        ['fails', () => Promise.reject(new TypeError('Failed to fetch'))],
+        ['hangs', () => new Promise(() => {})],
+    ])(
+        'gives up on a very slow cache read, and adopts it later (network %s)',
+        async (_, remote) => {
+            const { queryKey, result } = coldRead(12_000, remote);
+            await vi.advanceTimersByTimeAsync(10_000);
+            await expect(result).resolves.toBeNull();
+            expect(isColdFetchPending(queryKey)).toBe(true);
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(readSnapshot(queryKey)).toBe('from-cache');
+        },
+    );
 });
 
 describe('cold-timeout late adoption', () => {

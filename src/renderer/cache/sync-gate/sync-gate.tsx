@@ -17,14 +17,18 @@ import { useCacheStore } from '../store';
 import { computeGateState, isLiveCompleteVerdict } from './gate-state';
 import { StorageChoiceStep } from './storage-choice-step';
 import { SyncDashboard } from './sync-dashboard';
+import styles from './sync-gate.module.css';
 import { useSyncRunner } from './use-sync-runner';
 
 import { isAndroidNative } from '/@/renderer/cache/backends/volumes';
 import { useKeepAwakeWhile } from '/@/renderer/hooks/use-android-native';
+import { WindowBar } from '/@/renderer/layouts/window-bar';
 import { useCurrentServerWithCredential } from '/@/renderer/store/auth.store';
-import { useSettingsStore } from '/@/renderer/store/settings.store';
+import { useSettingsStore, useWindowBarStyle } from '/@/renderer/store/settings.store';
+import { Platform } from '/@/shared/types/types';
 
 const TAG = '[sync-gate]';
+const NO_STATES = {};
 
 interface SyncGateProps {
     children: ReactNode;
@@ -37,9 +41,15 @@ export const SyncGate = ({ children }: SyncGateProps) => {
     const firstSyncComplete = useSettingsStore((s) => s.localCache?.firstSyncComplete);
     const setFirstSyncComplete = useSettingsStore((s) => s.actions.setFirstSyncComplete);
     const cacheAvailable = useCacheStore((s) => s.cacheAvailable);
-    const hydrationStates = useCacheStore((s) => s.hydrationStates);
+    const activeServer = useCacheStore((s) => s.activeServer);
+    const storedStates = useCacheStore((s) => s.hydrationStates);
 
     const serverId = server?.id;
+    // Right after a server switch the store still describes the previous server.
+    const hydrationStates =
+        activeServer?.serverId === serverId && activeServer?.userId === server?.userId
+            ? storedStates
+            : NO_STATES;
     const persistedComplete = serverId ? firstSyncComplete?.[serverId] : undefined;
 
     const verdict = useMemo(
@@ -82,11 +92,32 @@ export const SyncGate = ({ children }: SyncGateProps) => {
 
     if (verdict.show === 'dashboard' && server) {
         return (
-            <BlockingFlow onEscape={() => setFirstSyncComplete(server.id, true)} server={server} />
+            <BlockingFlow
+                key={server.id}
+                onEscape={() => setFirstSyncComplete(server.id, true)}
+                server={server}
+            />
         );
     }
 
-    return <>{children}</>;
+    // Released through "Continue anyway": keep working on the sync behind the
+    // app, now and on later launches, until it is complete.
+    const resumeInBackground =
+        verdict.show === 'app' &&
+        verdict.reason === 'persisted-complete' &&
+        persistedComplete?.partial === true;
+
+    return (
+        <>
+            {children}
+            {resumeInBackground && server && <BackgroundResume key={server.id} server={server} />}
+        </>
+    );
+};
+
+const BackgroundResume = ({ server }: { server: Parameters<typeof useSyncRunner>[0] }) => {
+    useSyncRunner(server, true);
+    return null;
 };
 
 // On Android, offer a storage-location choice BEFORE the sync starts. The sync
@@ -104,17 +135,28 @@ const BlockingFlow = ({
     const androidSlice = useSettingsStore((s) => s.localCache?.android);
     const setLocalCache = useSettingsStore((s) => s.actions.setLocalCache);
     const needsStorageChoice = isAndroidNative() && androidSlice?.storageOnboarded !== true;
+    const windowBarStyle = useWindowBarStyle();
 
-    if (needsStorageChoice) {
-        return (
-            <StorageChoiceStep
-                onStart={() =>
-                    setLocalCache({ android: { ...androidSlice, storageOnboarded: true } })
-                }
-            />
-        );
-    }
-    return <BlockingDashboard onEscape={onEscape} server={server} />;
+    return (
+        <>
+            {/* The app layout, which normally holds the window controls, is not
+                mounted yet, and a custom window bar means a frameless window. */}
+            {(windowBarStyle === Platform.WINDOWS || windowBarStyle === Platform.MACOS) && (
+                <div className={styles.windowBar}>
+                    <WindowBar />
+                </div>
+            )}
+            {needsStorageChoice ? (
+                <StorageChoiceStep
+                    onStart={() =>
+                        setLocalCache({ android: { ...androidSlice, storageOnboarded: true } })
+                    }
+                />
+            ) : (
+                <BlockingDashboard onEscape={onEscape} server={server} />
+            )}
+        </>
+    );
 };
 
 // Inner component so `useSyncRunner` (which kicks off hydration + retries) only

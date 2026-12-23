@@ -1,3 +1,9 @@
-import { useLocalStorage as useMantineLocalStorage } from '@mantine/hooks';
+import { useLocalStorage as useMantineLocalStorage, type UseStorageOptions } from '@mantine/hooks';
 
-export const useLocalStorage = useMantineLocalStorage;
+// Read storage on the first render: there is no SSR here, and Mantine's default
+// returns defaultValue first, which form initial values then keep forever.
+export const useLocalStorage = ((props: UseStorageOptions<any>) =>
+    useMantineLocalStorage({
+        getInitialValueInEffect: false,
+        ...props,
+    })) as typeof useMantineLocalStorage;

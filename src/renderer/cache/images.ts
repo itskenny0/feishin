@@ -6,12 +6,16 @@
 
 import type { ImageRequest } from '/@/shared/types/domain-types';
 
+import type { BlobRef } from './backends/types';
+import type { LibraryCacheDb } from './db';
 import type { CachedThumbnail } from './types';
 
 import { backendForRef, getActiveBackend } from './backends/active-backend';
-import { refForRow, rowFieldsForRef } from './backends/types';
-import { awaitActiveCacheDb, getActiveCacheDb } from './db';
+import { pathFor } from './backends/capacitor-fs-backend';
+import { imageStorageKey, refForRow, rowFieldsForRef } from './backends/types';
+import { awaitActiveCacheDb, dbName, getActiveCacheDb } from './db';
 import { recordStat } from './stats';
+import { useCacheStore } from './store';
 import { missTtlMs } from './sync/miss-ttl';
 import { isServerStressed, noteOk, noteRateLimit } from './sync/rate-limit-cooldown';
 import {
@@ -27,17 +31,20 @@ import {
     markServerUnreachable,
     subscribeIsOnline,
 } from '/@/renderer/lib/network-status';
+import { useAuthStore } from '/@/renderer/store/auth.store';
 import {
     DEFAULT_IMAGE_VARIANTS,
     type LocalCacheImageVariants,
     useSettingsStore,
 } from '/@/renderer/store/settings.store';
+import { logger } from '/@/renderer/utils/logger';
 import {
     NO_ARTWORK_URL,
     PENDING_SYNC_URL,
     registerThumbnailDegradedProbe,
     registerThumbnailUrlCache,
 } from '/@/shared/components/image/use-native-image';
+import { ServerType } from '/@/shared/types/domain-types';
 
 // Single cache size for every blob. Covers any reasonable mobile / tablet
 // / desktop full-screen player display; on lower-DPR display surfaces the
@@ -234,19 +241,66 @@ const rehydrateRow = async <T extends CachedThumbnail | undefined>(row: T): Prom
     return row;
 };
 
-const rehydrateRows = async (
-    rows: (CachedThumbnail | undefined)[],
-): Promise<(CachedThumbnail | undefined)[]> => Promise.all(rows.map((r) => rehydrateRow(r)));
+/**
+ * The file to delete along with a cover row, if any. Names written before they
+ * carried the owning DB are shared by every account on the device, so such a
+ * file is only given up when no other account is left that may still show it.
+ */
+export const reclaimableCoverFile = (
+    db: LibraryCacheDb,
+    row: CachedThumbnail,
+): BlobRef | undefined => {
+    if (!row.Path) return undefined;
+    const ref = refForRow(row);
+    const ownName = pathFor('', 'image', imageStorageKey(db.name, row.ItemId, row.Variant));
+    if (row.Path.endsWith(ownName)) return ref;
+    const otherAccount = Object.values(useAuthStore.getState().serverList).some(
+        ({ id, userId }) => userId && dbName(id, userId) !== db.name,
+    );
+    return otherAccount ? undefined : ref;
+};
 
-// Persist thumbnail bytes through the active backend and return the row fields
-// (Blob | Path/VolumeId/Backend) that encode where they landed.
-export const persistThumbnailFields = async (
-    itemId: string,
-    variant: string,
+/**
+ * Store a cover: its bytes through the active backend, then the row that points
+ * at them. Every cover write goes through here, so eviction sees its size and
+ * the file of a replaced row is removed - but only once nothing references it.
+ */
+export const putThumbnail = async (
+    db: LibraryCacheDb,
+    row: Omit<CachedThumbnail, 'Blob' | 'ByteSize'>,
     blob: Blob,
-): Promise<Partial<CachedThumbnail>> => {
-    const ref = await getActiveBackend().store('image', variantKey(itemId, variant), blob);
-    return rowFieldsForRef(ref) as Partial<CachedThumbnail>;
+): Promise<void> => {
+    const { ItemId, Variant } = row;
+    const key = imageStorageKey(db.name, ItemId, Variant);
+    const ref = await getActiveBackend().store('image', key, blob);
+    const previous = ref.kind === 'fs' ? await db.thumbnails.get([ItemId, Variant]) : undefined;
+    await db.thumbnails.put({
+        ...row,
+        // Always present (CachedThumbnail requires the key); idb overrides it.
+        Blob: undefined,
+        ByteSize: blob.size,
+        ...rowFieldsForRef(ref),
+    });
+    emitWritten(blob.size);
+    if (ref.kind !== 'fs') return;
+    sharedFileUrls.delete(variantKey(ItemId, Variant));
+    if (!previous) return;
+    if (previous.Path === ref.path) {
+        bumpFileRevision(ref.path);
+        return;
+    }
+    const replaced = reclaimableCoverFile(db, previous);
+    if (replaced) await backendForRef(replaced).remove(replaced);
+};
+
+/** Delete a cover's row, file and remembered URL, so that the next resolve fetches it again. */
+export const dropThumbnail = async (db: LibraryCacheDb, row: CachedThumbnail): Promise<void> => {
+    await db.thumbnails.delete([row.ItemId, row.Variant]);
+    sharedFileUrls.delete(variantKey(row.ItemId, row.Variant));
+    const file = reclaimableCoverFile(db, row);
+    if (file?.kind !== 'fs') return;
+    bumpFileRevision(file.path);
+    await backendForRef(file).remove(file);
 };
 
 // ---------------------------------------------------------------------------
@@ -277,6 +331,40 @@ interface SharedObjectUrl {
     url: string;
 }
 const sharedObjectUrls = new Map<string, SharedObjectUrl>();
+
+// File-backed covers (Android) render from a stable native file URL, so there
+// is no blob to hold and nothing to refcount or revoke: remembering the string
+// is enough to paint a re-mounted cell synchronously. Only exact, fresh rows
+// are recorded - a substitute here would keep the exact cover from loading.
+const FILE_URL_CAP = 1_000;
+const sharedFileUrls = new Map<string, string>();
+
+const rememberFileUrl = (key: string, url: string): void => {
+    sharedFileUrls.delete(key);
+    sharedFileUrls.set(key, url);
+    if (sharedFileUrls.size > FILE_URL_CAP) {
+        sharedFileUrls.delete(sharedFileUrls.keys().next().value as string);
+    }
+};
+
+// A rewritten cover keeps its file name, and a WebView does not repaint a URL it
+// already shows, so each rewrite in this session gets a new URL. The native file
+// servers look at the path only.
+const fileRevisions = new Map<string, number>();
+
+const bumpFileRevision = (path: string): void => {
+    fileRevisions.set(path, (fileRevisions.get(path) ?? 0) + 1);
+};
+
+const nativeFileUrl = (ref: BlobRef | undefined): string | undefined => {
+    if (ref?.kind !== 'fs') return undefined;
+    const url = backendForRef(ref).resolveUrl?.(ref);
+    const revision = fileRevisions.get(ref.path);
+    return url && revision ? `${url}?v=${revision}` : url;
+};
+
+/** Forget all file URLs; call after cover files were deleted or moved. */
+export const clearThumbnailFileUrls = (): void => sharedFileUrls.clear();
 
 // Zero-ref keep-alive. When the last consumer releases a shared URL we do
 // NOT revoke immediately: scrolling a grid unmounts cells constantly, and an
@@ -345,9 +433,9 @@ const settleZeroRefQueue = (): void => {
 /**
  * Bulk-prime the shared URL cache for a page of items: ONE Dexie bulkGet for
  * every [itemId, variant] pair instead of N independent gets racing per cell.
- * Cache hits are minted as zero-ref shared URLs parked in the grace window,
- * so cells that mount afterwards adopt them SYNCHRONOUSLY via
- * `peekThumbnailUrl` — no per-cell IndexedDB roundtrip, no skeleton frame.
+ * Cache hits are minted as zero-ref shared URLs parked in the grace window
+ * (file-backed rows just record their file URL), so cells that mount afterwards
+ * adopt them SYNCHRONOUSLY - no per-cell IndexedDB roundtrip, no skeleton frame.
  * Misses and stale rows are left to the per-cell resolver (fetch/fallback).
  * Fire-and-forget; failures are swallowed (rendering never depends on this).
  */
@@ -363,7 +451,7 @@ export const preloadThumbnailUrls = async (
 
     const resolvedVariant = normaliseVariant(variant);
     const wanted = [...new Set(itemIds.filter((id): id is string => Boolean(id)))].filter(
-        (id) => !sharedObjectUrls.has(variantKey(id, resolvedVariant)),
+        (id) => !isHeldInMemory(variantKey(id, resolvedVariant)),
     );
     if (wanted.length === 0) return;
 
@@ -375,8 +463,7 @@ export const preloadThumbnailUrls = async (
         // off disk just to mint a shared blob: URL the cover never uses — and
         // worse, that blob then shadowed the file URL through the synchronous
         // seed/peek, so album/artist grids rendered base64 blobs instead of
-        // file URLs. Raw fs rows carry no inline Blob, so the guard below skips
-        // them; only idb (inline-Blob) rows fall through to the mint.
+        // file URLs. Only idb (inline-Blob) rows fall through to the mint.
         rows = await db.thumbnails.bulkGet(
             wanted.map((id) => [id, resolvedVariant] as [string, string]),
         );
@@ -387,6 +474,12 @@ export const preloadThumbnailUrls = async (
     const now = Date.now();
     let minted = 0;
     for (const row of rows ?? []) {
+        const file = fsFileUrlForRow(row);
+        if (row && file && !file.stale) {
+            rememberFileUrl(variantKey(row.ItemId, resolvedVariant), file.fileUrl);
+            touchLastUsed(row);
+            continue;
+        }
         if (!row?.Blob || isStaleRow(row)) continue;
         const key = variantKey(row.ItemId, resolvedVariant);
         // A concurrent acquire may have landed while the bulkGet was in
@@ -413,6 +506,7 @@ export const __resetSharedThumbnailUrls = (): void => {
         clearTimeout(zeroRefSweepTimer);
         zeroRefSweepTimer = null;
     }
+    sharedFileUrls.clear();
 };
 
 // In-flight dedup for `acquireThumbnailUrl`. Concurrent acquires for the
@@ -630,20 +724,50 @@ export const releaseThumbnailUrl = (
  * `releaseThumbnailUrl(itemId, variant)`.
  */
 export const peekThumbnailUrl = (itemId: string, variant?: number | string): string | undefined => {
-    const key = variantKey(itemId, normaliseVariant(variant));
+    return takeInMemoryUrl(variantKey(itemId, normaliseVariant(variant)));
+};
+
+const isHeldInMemory = (key: string): boolean =>
+    sharedObjectUrls.has(key) || sharedFileUrls.has(key);
+
+// The in-memory URL for a key, taking a reference when it is a refcounted blob:
+// URL. Releasing a file URL is a no-op, so callers treat both alike.
+const takeInMemoryUrl = (key: string): string | undefined => {
     const entry = sharedObjectUrls.get(key);
-    if (!entry) return undefined;
+    if (!entry) return sharedFileUrls.get(key);
     entry.refCount += 1;
     cancelZeroRefEviction(key);
     return entry.url;
 };
 
-// Sampled-logging counters. Hits fire on every render; logging each one
-// would flood devtools, so we sample. Misses are interesting and always log.
+// `LastUsed` only orders LRU eviction, so an hour's precision is plenty. The
+// bumps are collected and written in one late batch: a write queued in front of
+// the cover lookups of a cold start makes every one of them wait for it.
+const TOUCH_INTERVAL_MS = 3_600_000;
+const TOUCH_FLUSH_MS = 15_000;
+const pendingTouches = new Map<string, [string, string]>();
+
+const touchLastUsed = (row: CachedThumbnail): void => {
+    if (Date.now() - (row.LastUsed ?? 0) <= TOUCH_INTERVAL_MS) return;
+    if (pendingTouches.size === 0) {
+        setTimeout(() => {
+            const changes = { LastUsed: Date.now() };
+            const updates = [...pendingTouches.values()].map((key) => ({ changes, key }));
+            pendingTouches.clear();
+            getActiveCacheDb()
+                ?.thumbnails.bulkUpdate(updates as never)
+                .catch((err) => logger.warn('[cache] LastUsed update failed', { error: err }));
+        }, TOUCH_FLUSH_MS);
+    }
+    pendingTouches.set(variantKey(row.ItemId, row.Variant), [row.ItemId, row.Variant]);
+};
+
+// Sampled-logging counters. Hits fire on every render and a sweep fetches tens
+// of thousands of covers; logging each one would flood the log.
 let hitCount = 0;
 let missCount = 0;
 
-const HIT_LOG_SAMPLE = 50;
+const LOG_SAMPLE = 50;
 
 // Lookup-attempt diagnostic counter. Logs the first N resolver calls
 // from anywhere (sweep + BaseImage) with hit / miss / no-id outcome
@@ -653,9 +777,9 @@ const HIT_LOG_SAMPLE = 50;
 let lookupAttempts = 0;
 const LOOKUP_LOG_LIMIT = 25;
 
-const emitWritten = (): void => {
+const emitWritten = (bytes: number): void => {
     if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('feishin:thumbnail-written'));
+        window.dispatchEvent(new CustomEvent('feishin:thumbnail-written', { detail: { bytes } }));
     }
 };
 
@@ -730,6 +854,7 @@ const releaseOrphanedUrl = (url: string): void => {
 // now holds OUTDATED bytes. Displace it so the next peek/acquire mints from
 // the fresh row; outstanding consumer references move to the orphan map.
 const invalidateSharedThumbnail = (key: string): void => {
+    sharedFileUrls.delete(key);
     const entry = sharedObjectUrls.get(key);
     if (!entry) return;
     sharedObjectUrls.delete(key);
@@ -802,11 +927,15 @@ export interface ResolveThumbnailOptions {
 const formatFromContentType = (contentType: string): 'jpeg' | 'webp' =>
     contentType.toLowerCase().includes('webp') ? 'webp' : 'jpeg';
 
-// Whether the local-cache subsystem is opted in. Gates the boot-race wait in
-// `resolveThumbnail` — when disabled the DB never opens, so waiting for it
-// would just delay the network fallback.
+// Whether the local cache can serve covers here. Gates the boot-race wait in
+// `resolveThumbnail` and the cache-only placeholder. Only Jellyfin servers have
+// a cache DB (and a sweep to fill it), and it needs IndexedDB; elsewhere the DB
+// never opens and covers load straight from the server.
 const isLocalCacheEnabled = (): boolean => {
     try {
+        const server = useAuthStore.getState().currentServer;
+        if (server && server.type !== ServerType.JELLYFIN) return false;
+        if (useCacheStore.getState().cacheAvailable === false) return false;
         return useSettingsStore.getState().localCache?.enabled === true;
     } catch {
         return false;
@@ -868,8 +997,7 @@ const fsFileUrlForRow = (
     rawRow: CachedThumbnail | undefined,
 ): undefined | { fileUrl: string; stale: boolean } => {
     if (!rawRow?.Path || rawRow.Blob) return undefined;
-    const ref = refForRow(rawRow);
-    const fileUrl = ref ? backendForRef(ref).resolveUrl?.(ref) : undefined;
+    const fileUrl = nativeFileUrl(refForRow(rawRow));
     return fileUrl ? { fileUrl, stale: isStaleRow(rawRow) } : undefined;
 };
 
@@ -894,6 +1022,55 @@ const resolveTargetPx = (resolvedVariant: string, options?: ResolveThumbnailOpti
 // for the same (item, variant) collapse into a single pending generate.
 const GENERATE_DEBOUNCE_MS = 750;
 const pendingGenerate = new Map<string, ReturnType<typeof setTimeout>>();
+
+// Generates bypass the display gate (they must not compete with visible
+// covers), so they get their own small FIFO: a reconnect replays every degraded
+// serve of the session at once.
+const GENERATE_CONCURRENCY = 3;
+let generateQueue: DegradedServe[] = [];
+let generatesRunning = 0;
+
+const runGenerate = async ({ itemId, request, variant }: DegradedServe): Promise<void> => {
+    // The exact cover may be cached already (an in-memory sibling was served
+    // without asking the DB): then the surface only has to pick it up.
+    const row = await getActiveCacheDb()?.thumbnails.get([itemId, variant]);
+    if (row && (row.Blob || row.Path) && !isStaleRow(row)) {
+        finishUpgrade(itemId, variant);
+        return;
+    }
+    // Still recorded in `degradedServes`, so the next reconnect retries it.
+    if (!getIsOnline()) return;
+    console.info('[image-variants] background generate (fallback)', { itemId, variant });
+    await resolveThumbnail(itemId, variant, request, { _skipBlobUrl: true });
+};
+
+const pumpGenerates = (): void => {
+    while (generatesRunning < GENERATE_CONCURRENCY) {
+        const job = generateQueue.shift();
+        if (!job) return;
+        generatesRunning += 1;
+        void runGenerate(job)
+            .catch((err) =>
+                logger.warn('[image-variants] background generate failed', { error: err }),
+            )
+            .finally(() => {
+                generatesRunning -= 1;
+                pumpGenerates();
+            });
+    }
+};
+
+/**
+ * Forget everything tied to the current server's covers. Called when the cache
+ * switches servers, so queued regenerates aren't written into another DB.
+ */
+export const resetThumbnailSession = (): void => {
+    for (const timer of pendingGenerate.values()) clearTimeout(timer);
+    pendingGenerate.clear();
+    generateQueue = [];
+    degradedServes.clear();
+    sharedFileUrls.clear();
+};
 
 /**
  * Schedule a background generate of the EXACT requested variant after a
@@ -920,8 +1097,8 @@ export const scheduleVariantGenerate = (
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
         pendingGenerate.delete(key);
-        console.info('[image-variants] background generate (fallback)', { itemId, variant });
-        void resolveThumbnail(itemId, variant, request, { _skipBlobUrl: true });
+        generateQueue.push({ itemId, request, variant });
+        pumpGenerates();
     }, GENERATE_DEBOUNCE_MS);
     pendingGenerate.set(key, timer);
 };
@@ -978,27 +1155,23 @@ export const getCachedThumbnailDataUrl = async (itemId: string): Promise<null | 
     const db = getActiveCacheDb();
     if (!db) return null;
     try {
-        const rows = await rehydrateRows(
-            await db.thumbnails.where('ItemId').equals(itemId).toArray(),
-        );
-        let bestUnderCap: Blob | undefined;
-        let bestUnderCapSize = -1;
-        let smallest: Blob | undefined;
-        let smallestSize = Number.POSITIVE_INFINITY;
-        for (const row of rows) {
-            if (!row?.Blob) continue;
-            // Byte size: `row.Size` is the stored PIXEL size, not bytes.
-            const size = row.Blob.size;
-            if (size <= MAX_PREFERRED_BYTES && size > bestUnderCapSize) {
-                bestUnderCap = row.Blob;
-                bestUnderCapSize = size;
-            }
-            if (size < smallestSize) {
-                smallest = row.Blob;
-                smallestSize = size;
-            }
+        // Pick by stored byte size (`row.Size` is PIXELS) so only the chosen
+        // file is read over the native bridge: the largest cover under the cap,
+        // else the smallest one. An unreadable file falls through to the next.
+        const candidates = (await db.thumbnails.where('ItemId').equals(itemId).toArray())
+            .filter((row) => row.Blob || row.Path)
+            .map((row) => ({ bytes: row.Blob?.size ?? row.ByteSize, row }))
+            .sort((a, b) => {
+                const aFits = a.bytes <= MAX_PREFERRED_BYTES;
+                const bFits = b.bytes <= MAX_PREFERRED_BYTES;
+                if (aFits !== bFits) return aFits ? -1 : 1;
+                return aFits ? b.bytes - a.bytes : a.bytes - b.bytes;
+            });
+        let blob: Blob | undefined;
+        for (const { row } of candidates) {
+            blob = (await rehydrateRow(row)).Blob;
+            if (blob) break;
         }
-        const blob = bestUnderCap ?? smallest;
         if (!blob) return null;
         return await new Promise<string>((resolve, reject) => {
             const reader = new FileReader();
@@ -1070,11 +1243,8 @@ const resolveFallbackPick = async (
             imageVariantsInternals.scheduleVariantGenerate(itemId, requestedVariant, request);
         }
         // fs sibling → native file URL (no base64 file read); idb → inline Blob.
-        const ref = refForRow(pickedRow);
         const fileUrl =
-            pickedRow.Path && !pickedRow.Blob && ref
-                ? backendForRef(ref).resolveUrl?.(ref)
-                : undefined;
+            pickedRow.Path && !pickedRow.Blob ? nativeFileUrl(refForRow(pickedRow)) : undefined;
         if (fileUrl) return { fileUrl, stale, sufficient };
         if (pickedRow.Blob) return { blob: pickedRow.Blob, stale, sufficient };
         return undefined;
@@ -1184,11 +1354,19 @@ export const resolveThumbnail = async (
         db = await awaitActiveCacheDb();
     }
     const dbWaitMs = wantsTiming ? Math.round(performance.now() - tStart) : 0;
-    if (!db) return url;
-
     const resolvedVariant = normaliseVariant(variant);
     const dbKey: [string, string] = [itemId, resolvedVariant];
     const dedupKey = variantKey(itemId, resolvedVariant);
+    if (!db) {
+        if (options?._skipBlobUrl || !isLocalCacheEnabled()) return url;
+        // Still opening: a placeholder, never the network. openCacheDb announces
+        // the DB and waiting surfaces resolve again.
+        if (options?._wantBlob) {
+            lastResolvedPending.add(dedupKey);
+            return url;
+        }
+        return PENDING_SYNC_URL;
+    }
 
     const signal = options?.signal;
     if (signal?.aborted) return url;
@@ -1228,6 +1406,8 @@ export const resolveThumbnail = async (
                             request,
                         );
                     }
+                } else {
+                    rememberFileUrl(dedupKey, fileInfo.fileUrl);
                 }
                 if (options?._wantBlob) {
                     lastResolvedFileUrl.set(dedupKey, fileInfo.fileUrl);
@@ -1338,10 +1518,8 @@ export const resolveThumbnail = async (
                         );
                     }
                 } else {
-                    const nowFs = Date.now();
-                    if (nowFs - (fastRow?.LastUsed ?? 0) > 3_600_000) {
-                        void db.thumbnails.update(dbKey, { LastUsed: nowFs });
-                    }
+                    rememberFileUrl(dedupKey, fast.fileUrl);
+                    if (fastRow) touchLastUsed(fastRow);
                 }
                 recordStat('blobHit');
                 return { blob: undefined, bytes: 0, fileUrl: fast.fileUrl };
@@ -1407,21 +1585,10 @@ export const resolveThumbnail = async (
                         variant: resolvedVariant,
                     });
                 } else if (row.Blob) {
-                    // Throttle LastUsed writes to once per hour per
-                    // item. Without this, every cache HIT issues an
-                    // IndexedDB write — under a 24-worker sweep that
-                    // means hundreds of writes/sec just to bump a
-                    // timestamp, all serialized against the sweep's
-                    // own put()s. LRU eviction only consults LastUsed
-                    // during a (rare) sweep pass; per-render precision
-                    // is overkill.
-                    const now = Date.now();
-                    if (now - (row.LastUsed ?? 0) > 3_600_000) {
-                        void db.thumbnails.update(dbKey, { LastUsed: now });
-                    }
+                    touchLastUsed(row);
                     hitCount += 1;
                     recordStat('blobHit');
-                    if (hitCount % HIT_LOG_SAMPLE === 0) {
+                    if (hitCount % LOG_SAMPLE === 0) {
                         console.info('[image-variants] thumbnail hits', { total: hitCount });
                     }
                     return { blob: row.Blob, bytes: 0 };
@@ -1457,9 +1624,7 @@ export const resolveThumbnail = async (
                         // Fall through to refetch (success replaces the
                         // marker; a genuine re-404 rewrites it).
                     } else {
-                        if (nowMs - (row.LastUsed ?? 0) > 3_600_000) {
-                            void db.thumbnails.update(dbKey, { LastUsed: nowMs });
-                        }
+                        touchLastUsed(row);
                         recordStat('missMarkerHit');
                         return { blob: undefined, bytes: 0, noArtwork: true };
                     }
@@ -1713,13 +1878,12 @@ export const resolveThumbnail = async (
             if (signal?.aborted) return { blob: undefined, bytes: 0 };
             if (db !== getActiveCacheDb()) return { blob: undefined, bytes: 0 };
 
-            // Diagnostic: log content-type + size + URL host for every
-            // fresh fetch where the result looks suspiciously small.
-            // Real 1024px JPEG album art is usually 50-200 KB; anything
-            // under 4 KB is almost certainly either a placeholder, an
-            // error page being read as a blob, or the server ignoring
-            // the requested size and returning a tiny default.
-            if (blob.size < 4096) {
+            // Diagnostic: a large cover under 1 KB is almost certainly a
+            // placeholder, an error page read as a blob, or the server ignoring
+            // the requested size. Small variants are legitimately tiny (an 80px
+            // table cover is 2-3 KB), so only large requests are checked;
+            // targetPx 0 means the original.
+            if ((targetPx === 0 || targetPx >= 300) && blob.size < 1024) {
                 console.warn('[cache] suspiciously small thumbnail', {
                     blobBytes: blob.size,
                     contentLengthHeader,
@@ -1744,33 +1908,32 @@ export const resolveThumbnail = async (
                 });
             }
 
-            const blobFields = await persistThumbnailFields(itemId, resolvedVariant, blob);
-            await db.thumbnails.put({
-                __cachedAt: Date.now(),
-                __cfgHash: currentConfigHash(),
-                // Always present (idb backend overrides via blobFields; fs leaves
-                // it undefined and sets Path). CachedThumbnail requires the key.
-                Blob: undefined,
-                ByteSize: blob.size,
-                Etag: res.headers.get('etag') ?? undefined,
-                Format: formatFromContentType(contentType),
-                ItemId: itemId,
-                LastUsed: Date.now(),
-                MissAt: undefined,
-                Size: targetPx,
-                Variant: resolvedVariant,
-                ...blobFields,
-            });
-            emitWritten();
+            await putThumbnail(
+                db,
+                {
+                    __cachedAt: Date.now(),
+                    __cfgHash: currentConfigHash(),
+                    Etag: res.headers.get('etag') ?? undefined,
+                    Format: formatFromContentType(contentType),
+                    ItemId: itemId,
+                    LastUsed: Date.now(),
+                    MissAt: undefined,
+                    Size: targetPx,
+                    Variant: resolvedVariant,
+                },
+                blob,
+            );
             finishUpgrade(itemId, resolvedVariant);
             missCount += 1;
             recordStat('fetched', blob.size);
-            console.info('[image-variants] thumbnail fetched', {
-                bytes: blob.size,
-                itemId,
-                missesSoFar: missCount,
-                variant: resolvedVariant,
-            });
+            if (missCount % LOG_SAMPLE === 1) {
+                console.info('[image-variants] thumbnail fetched', {
+                    bytes: blob.size,
+                    itemId,
+                    missesSoFar: missCount,
+                    variant: resolvedVariant,
+                });
+            }
             return { blob, bytes: blob.size };
         } catch (err) {
             if ((err as Error)?.name === 'AbortError') return { blob: undefined, bytes: 0 };
@@ -1929,6 +2092,8 @@ export const resolveThumbnailWithBytes = async (
 // can be served SYNCHRONOUSLY with no Dexie round-trip. This is what makes the
 // fullScreen now-playing cover (never bulk-swept → always an exact miss) paint
 // instantly from the album's already-in-memory itemCard cover.
+// Remembered file URLs (Android) are left out: a list would put its 80px covers
+// under every page header, while the async lookup finds the best file at once.
 const pickInMemorySiblingVariant = (
     itemId: string,
     requestedVariant: string,
@@ -1973,27 +2138,18 @@ export const peekBestSharedThumbnailUrl = (
     request: ImageRequest | string,
 ): undefined | { url: string; variant: string } => {
     const want = normaliseVariant(variant);
-    const exactKey = variantKey(itemId, want);
-    const exact = sharedObjectUrls.get(exactKey);
-    if (exact) {
-        exact.refCount += 1;
-        cancelZeroRefEviction(exactKey);
-        return { url: exact.url, variant: want };
-    }
+    const exact = takeInMemoryUrl(variantKey(itemId, want));
+    if (exact) return { url: exact, variant: want };
     const sibling = pickInMemorySiblingVariant(itemId, want);
     if (!sibling) return undefined;
-    const sibKey = variantKey(itemId, sibling);
-    const entry = sharedObjectUrls.get(sibKey);
-    if (!entry) return undefined;
-    entry.refCount += 1;
-    cancelZeroRefEviction(sibKey);
+    const url = takeInMemoryUrl(variantKey(itemId, sibling));
+    if (!url) return undefined;
     // A cross-variant serve is degraded: remember it and generate the exact
     // bucket so the surface upgrades AND the bucket is cached for next time.
+    // Scheduled offline too: the exact row may simply not be in memory yet.
     recordDegradedServe(itemId, want, request);
-    if (getIsOnline()) {
-        imageVariantsInternals.scheduleVariantGenerate(itemId, want, request);
-    }
-    return { url: entry.url, variant: sibling };
+    imageVariantsInternals.scheduleVariantGenerate(itemId, want, request);
+    return { url, variant: sibling };
 };
 
 /**
@@ -2007,13 +2163,13 @@ export const probeBestSharedThumbnailUrl = (
     variant?: number | string,
 ): undefined | { url: string; variant: string } => {
     const want = normaliseVariant(variant);
-    const exact = sharedObjectUrls.get(variantKey(itemId, want));
-    if (exact) return { url: exact.url, variant: want };
-    const sibling = pickInMemorySiblingVariant(itemId, want);
-    if (!sibling) return undefined;
-    const entry = sharedObjectUrls.get(variantKey(itemId, sibling));
-    if (!entry) return undefined;
-    return { url: entry.url, variant: sibling };
+    const variantHeld = isHeldInMemory(variantKey(itemId, want))
+        ? want
+        : pickInMemorySiblingVariant(itemId, want);
+    if (!variantHeld) return undefined;
+    const key = variantKey(itemId, variantHeld);
+    const url = sharedObjectUrls.get(key)?.url ?? sharedFileUrls.get(key);
+    return url ? { url, variant: variantHeld } : undefined;
 };
 
 // The probe is the non-acquiring membership check used by `<BaseImage>` to
@@ -2021,7 +2177,7 @@ export const probeBestSharedThumbnailUrl = (
 // Cross-variant aware: an in-memory sibling makes the cover peekable too.
 const hasThumbnailUrl = (itemId: string, variant?: number | string): boolean => {
     const want = normaliseVariant(variant);
-    if (sharedObjectUrls.has(variantKey(itemId, want))) return true;
+    if (isHeldInMemory(variantKey(itemId, want))) return true;
     return pickInMemorySiblingVariant(itemId, want) !== undefined;
 };
 

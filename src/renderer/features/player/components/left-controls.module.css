@@ -110,6 +110,11 @@
     background: var(--theme-colors-surface);
     border: 1px solid var(--theme-colors-border);
     border-radius: 999px;
+
+    /* The narrow bar has no room for both the chip and the title. */
+    @media (width < 900px) {
+        display: none;
+    }
 }
 
 /* Idle state shown in the metadata stack when no song is loaded — single
@@ -140,6 +145,18 @@
     @media (width < 640px) {
         .image-wrapper {
             display: none;
+        }
+    }
+
+    /*
+     * The playerbar gives every button a 44px hit area on touch. In the title
+     * row that leaves no room for the title itself, so this one stays smaller
+     * (long-press on the title opens the same menu).
+     */
+    @media (pointer: coarse) {
+        button.more-button {
+            min-width: 28px;
+            min-height: 28px;
         }
     }
 }

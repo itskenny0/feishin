@@ -17,9 +17,8 @@
  * (Bluetooth / OTG keyboards on tablets) still need a focus ring.
  *
  * The selectors target Mantine's root component classes (the data-*
- * attrs Mantine ships on its primitives) plus the shared bare HTML
- * elements. Anything else with custom :hover styling will need its own
- * `@media (hover: hover)` wrapper.
+ * attrs Mantine ships on its primitives). Anything else with custom
+ * :hover styling will need its own `@media (hover: hover)` wrapper.
  */
 @media (hover: none) {
     /*
@@ -31,27 +30,6 @@
     [class*='mantine-ActionIcon-root']:hover {
         background-color: transparent;
         transform: none;
-    }
-
-    /*
-     * Mantine Button (used by the "Play / Next / Last" pills in the
-     * library-header action row, the playlist detail "Add / Edit /
-     * Name & details" pills, etc.). Hover normally darkens the fill
-     * or lightens the outline.
-     */
-    [class*='mantine-Button-root']:hover {
-        background-color: revert;
-        transform: none;
-    }
-
-    /*
-     * Plain anchors that act as buttons (sidebar nav links, breadcrumb
-     * buttons, etc.). The router applies background highlights via
-     * :hover on these.
-     */
-    a:hover {
-        text-decoration: revert;
-        background-color: revert;
     }
 
     /*

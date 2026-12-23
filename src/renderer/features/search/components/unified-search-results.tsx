@@ -31,21 +31,21 @@ export const useFillSection = (query: {
     data?: { pages: unknown[] };
     fetchNextPage: () => unknown;
     hasNextPage: boolean;
-    isFetchingNextPage: boolean;
+    isFetching: boolean;
     isFetchNextPageError: boolean;
 }) => {
-    const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError } = query;
+    const { data, fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = query;
     const pageCount = data?.pages.length ?? 0;
     useEffect(() => {
         if (
             hasNextPage &&
-            !isFetchingNextPage &&
+            !isFetching &&
             !isFetchNextPageError &&
             pageCount * SEARCH_PAGE_SIZE < SECTION_LIMIT
         ) {
             fetchNextPage();
         }
-    }, [fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError, pageCount]);
+    }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, pageCount]);
 };
 
 type TopResult =
@@ -203,7 +203,7 @@ export const UnifiedSearchResults = () => {
                     {songs.length > 0 ? (
                         <section className={styles.songsSection}>
                             <SectionHeader
-                                seeAllLabel={t('action.viewAll', { defaultValue: 'See all' })}
+                                seeAllLabel={t('page.albumArtistDetail.viewAll')}
                                 seeAllTo={seeAllTo(LibraryItem.SONG, query)}
                                 title={t('entity.track', { count: 2, defaultValue: 'Songs' })}
                             />
@@ -219,7 +219,7 @@ export const UnifiedSearchResults = () => {
                 {albums.length > 0 ? (
                     <section className={styles.gridSection}>
                         <SectionHeader
-                            seeAllLabel={t('action.viewAll', { defaultValue: 'See all' })}
+                            seeAllLabel={t('page.albumArtistDetail.viewAll')}
                             seeAllTo={seeAllTo(LibraryItem.ALBUM, query)}
                             title={t('entity.album', { count: 2, defaultValue: 'Albums' })}
                         />
@@ -234,11 +234,11 @@ export const UnifiedSearchResults = () => {
                 {artists.length > 0 ? (
                     <section className={styles.gridSection}>
                         <SectionHeader
-                            seeAllLabel={t('action.viewAll', { defaultValue: 'See all' })}
+                            seeAllLabel={t('page.albumArtistDetail.viewAll')}
                             seeAllTo={seeAllTo(LibraryItem.ALBUM_ARTIST, query)}
                             title={t('entity.albumArtist', { count: 2, defaultValue: 'Artists' })}
                         />
-                        <div className={`${styles.cardGrid} ${styles.cardGridArtists}`}>
+                        <div className={styles.cardGrid}>
                             {artists.map((artist) => (
                                 <ArtistCard artist={artist} key={artist.id} />
                             ))}
@@ -314,23 +314,13 @@ const TopResultCard = ({ onPlay, result }: TopResultCardProps) => {
                     {subtitle}
                 </Text>
             </div>
+            {/* The whole card is the control; this is only its picture. */}
+            <span aria-hidden className={styles.topPlay}>
+                <Icon icon={isSong ? 'mediaPlay' : 'arrowRightS'} />
+            </span>
             {isSong ? (
-                <button
-                    aria-label={t('player.play', { defaultValue: 'Play' })}
-                    className={styles.topPlay}
-                    onClick={(e) => {
-                        e.preventDefault();
-                        onPlay(item as Song);
-                    }}
-                    type="button"
-                >
-                    <Icon icon="mediaPlay" />
-                </button>
-            ) : (
-                <span aria-hidden className={styles.topPlay}>
-                    <Icon icon="arrowRightS" />
-                </span>
-            )}
+                <span className={styles.srOnly}>{t('player.play', { defaultValue: 'Play' })}</span>
+            ) : null}
         </>
     );
 

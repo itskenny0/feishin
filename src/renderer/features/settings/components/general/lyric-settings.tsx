@@ -3,6 +3,7 @@ import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { languages } from '/@/i18n/i18n';
+import { invalidateSongLyrics } from '/@/renderer/features/lyrics/api/lyrics-api';
 import {
     SettingOption,
     SettingsSection,
@@ -29,6 +30,7 @@ export const LyricSettings = memo(() => {
                 ...updates,
             },
         });
+        if ('fetch' in updates || 'preferLocalLyrics' in updates) invalidateSongLyrics();
     };
 
     const lyricOptions: SettingOption[] = [

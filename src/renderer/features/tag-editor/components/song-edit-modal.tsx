@@ -257,6 +257,7 @@ export const SongEditModal = ({ songs }: { songs: Song[] }) => {
                         onRemove={editor.handleRemoveArtwork}
                         removeArtworkLabel={t('page.itemDetail.removeArtwork', 'Remove Artwork')}
                         showRemoveButton={editor.showRemoveArtworkButton}
+                        uploadArtworkLabel={t('common.upload')}
                     />
                 </Tabs.Panel>
 

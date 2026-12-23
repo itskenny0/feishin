@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { OfflineTargetRow, OfflineTargetStatus } from '../types';
 
@@ -46,6 +46,47 @@ describe('manager controls', () => {
         await seed(store, 'a1', 'queued');
         await mgr.pause('s:album:a1');
         expect((await store.getTarget('s:album:a1'))?.Status).toBe('paused');
+    });
+
+    it('pauseAll pauses the running target without starting the next one', async () => {
+        const mgr = new OfflineDownloadManager(() => store);
+        const processed: string[] = [];
+        let release = () => {};
+        mgr.setProcessHook(async (t) => {
+            processed.push(t.Key);
+            await store.patchTarget(t.Key, { Status: 'downloading' });
+            await new Promise<void>((resolve) => (release = resolve));
+        });
+        await mgr.enqueueMany(
+            ['a1', 'a2', 'a3'].map((id) => ({
+                entityId: id,
+                entityType: 'album' as const,
+                name: id,
+                serverId: 's',
+            })),
+        );
+        await vi.waitFor(async () =>
+            expect((await store.getTarget('s:album:a1'))?.Status).toBe('downloading'),
+        );
+        await mgr.pauseAll();
+        release();
+        await mgr.whenIdle();
+        expect(processed).toEqual(['s:album:a1']);
+        expect((await store.listTargets()).map((t) => t.Status)).toEqual([
+            'paused',
+            'paused',
+            'paused',
+        ]);
+    });
+
+    it('pauseAll is one write, so a target settling right after it stays complete', async () => {
+        const mgr = new OfflineDownloadManager(() => store);
+        await seed(store, 'a1', 'queued');
+        await seed(store, 'a2', 'downloading');
+        const paused = mgr.pauseAll();
+        await store.patchTarget('s:album:a2', { Status: 'complete' });
+        await paused;
+        expect((await store.listTargets()).map((t) => t.Status)).toEqual(['paused', 'complete']);
     });
 
     it('resume re-queues a paused target and processes it', async () => {

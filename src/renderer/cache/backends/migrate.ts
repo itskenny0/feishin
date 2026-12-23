@@ -13,8 +13,9 @@ import type { CachedMediaBlob, CachedThumbnail } from '../types';
 import type { BlobNamespace, BlobRef, MediaBlobBackend } from './types';
 
 import { getActiveCacheDb } from '../db';
+import { clearThumbnailFileUrls, reclaimableCoverFile } from '../images';
 import { backendForRef } from './active-backend';
-import { refForRow, rowFieldsForRef } from './types';
+import { imageStorageKey, refForRow, rowFieldsForRef } from './types';
 
 const TAG = '[media-backend]';
 
@@ -62,8 +63,6 @@ const writeRefFields = (
     row.VolumeId = fields.VolumeId;
     return row;
 };
-
-const thumbKey = (row: CachedThumbnail): string => `${row.ItemId}::${row.Variant}`;
 
 const isAtTargetId = (
     ref: BlobRef,
@@ -121,6 +120,8 @@ export const migrateBlobs = async (opts: MigrateOptions): Promise<MigrateResult>
     const pending: Array<{
         key: string;
         ns: BlobNamespace;
+        // What to delete once the row points at the new location.
+        old?: BlobRef;
         ref: BlobRef;
         row: CachedMediaBlob | CachedThumbnail;
         table: 'mediaBlobs' | 'thumbnails';
@@ -128,13 +129,20 @@ export const migrateBlobs = async (opts: MigrateOptions): Promise<MigrateResult>
     for (const row of media) {
         const ref = refForRow(row);
         if (ref && !isAtTarget(ref, to, toVolumeId)) {
-            pending.push({ key: row.Key, ns: 'audio', ref, row, table: 'mediaBlobs' });
+            pending.push({ key: row.Key, ns: 'audio', old: ref, ref, row, table: 'mediaBlobs' });
         }
     }
     for (const row of thumbs) {
         const ref = refForRow(row);
         if (ref && !isAtTarget(ref, to, toVolumeId)) {
-            pending.push({ key: thumbKey(row), ns: 'image', ref, row, table: 'thumbnails' });
+            pending.push({
+                key: imageStorageKey(db.name, row.ItemId, row.Variant),
+                ns: 'image',
+                old: reclaimableCoverFile(db, row),
+                ref,
+                row,
+                table: 'thumbnails',
+            });
         }
     }
 
@@ -165,7 +173,7 @@ export const migrateBlobs = async (opts: MigrateOptions): Promise<MigrateResult>
             } else {
                 await db.thumbnails.put(p.row as CachedThumbnail);
             }
-            await backendForRef(p.ref).remove(p.ref);
+            if (p.old) await backendForRef(p.old).remove(p.old);
             migrated += 1;
         } catch (err) {
             failed += 1;
@@ -176,6 +184,7 @@ export const migrateBlobs = async (opts: MigrateOptions): Promise<MigrateResult>
         onProgress?.({ bytes, items, totalBytes, totalItems });
     }
 
+    clearThumbnailFileUrls();
     console.info(`${TAG} migrate done`, { failed, migrated });
     return { failed, migrated };
 };
@@ -196,12 +205,13 @@ export const startFresh = async (opts?: { db?: LibraryCacheDb }): Promise<void> 
     }
     const thumbs = await db.thumbnails.toArray();
     for (const row of thumbs) {
-        const ref = refForRow(row);
+        const ref = reclaimableCoverFile(db, row);
         if (ref) await backendForRef(ref).remove(ref);
     }
 
     await db.mediaBlobs.clear();
     await db.thumbnails.clear();
+    clearThumbnailFileUrls();
 
     // Keep the offline targets but reset them to idle (with no downloaded
     // bytes) so the next sync re-downloads them into the now-active location.

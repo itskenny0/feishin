@@ -4,7 +4,7 @@ import { nanoid } from 'nanoid/non-secure';
 import { createContext, useCallback, useContext, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { streamAdaptivePaged } from '/@/renderer/api/paged-fetch';
+import { collectAdaptivePaged, streamAdaptivePaged } from '/@/renderer/api/paged-fetch';
 import { queryKeys } from '/@/renderer/api/query-keys';
 import { resolveSongsByItemTypeLocal } from '/@/renderer/cache';
 import { useCacheStore } from '/@/renderer/cache/store';
@@ -12,9 +12,11 @@ import { albumQueries } from '/@/renderer/features/albums/api/album-api';
 import { artistsQueries } from '/@/renderer/features/artists/api/artists-api';
 import {
     computeRemotePlay,
+    interpolatePositionMs,
     nextJellyfinRepeat,
     playerRepeatToJellyfin,
 } from '/@/renderer/features/jellyfin-remote-target/controller/remote-play';
+import { findRemoteQueueIndex } from '/@/renderer/features/jellyfin-remote-target/hooks/use-active-player-source';
 import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { peerDispatcher } from '/@/renderer/features/peer-sync/controller/peer-dispatcher';
 import {
@@ -23,6 +25,7 @@ import {
 } from '/@/renderer/features/peer-sync/controller/transport-selector';
 import { jellyfinToPeerRepeat } from '/@/renderer/features/peer-sync/protocol/builders';
 import {
+    collectSongList,
     fetchPlaylistSongsBatch,
     filterSongsByPlayerFilters,
     getAlbumArtistSongsById,
@@ -34,7 +37,6 @@ import {
 } from '/@/renderer/features/player/utils';
 import { selectOfflinePlayable } from '/@/renderer/features/player/utils/offline-play-guard';
 import { playlistsQueries } from '/@/renderer/features/playlists/api/playlists-api';
-import { songsQueries } from '/@/renderer/features/songs/api/songs-api';
 import { getNavigatorOnline } from '/@/renderer/lib/network-status';
 import {
     AddToQueueOptions,
@@ -100,8 +102,8 @@ export interface PlayerContext {
     mediaPlayByIndex: (index: number) => void;
     mediaPrevious: (toPreviousAlbum: boolean) => void;
     mediaSeekToTimestamp: (timestamp: number) => void;
-    mediaSkipBackward: () => void;
-    mediaSkipForward: () => void;
+    mediaSkipBackward: (offset?: number) => void;
+    mediaSkipForward: (offset?: number) => void;
     mediaStop: (options?: { reset?: boolean }) => void;
     mediaToggleMute: () => void;
     mediaTogglePlayPause: () => void;
@@ -283,7 +285,49 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
         [getRemoteCtx],
     );
 
-    const timeoutIds = useRef<null | Record<string, ReturnType<typeof setTimeout>>>({});
+    /**
+     * Show a "loading songs" toast when a play fetch takes longer than 2s.
+     * Dismissing it cancels the fetch. Call the returned function (any number
+     * of times) once the fetch has settled; hiding the toast that way must not
+     * cancel anything, as other play fetches and on-screen lists share the keys.
+     */
+    const startFetchToast = useCallback(
+        (serverId: string, itemType: LibraryItem) => {
+            let settled = false;
+            let toastId: null | string = null;
+
+            const timer = setTimeout(() => {
+                toastId =
+                    toast.info({
+                        autoClose: false,
+                        message: t('player.playbackFetchCancel'),
+                        onClose: () => {
+                            if (settled) return;
+                            logger.debug('Cancelled fetch', { itemType, serverId });
+
+                            queryClient.cancelQueries({
+                                exact: false,
+                                queryKey: getRootQueryKey(itemType, serverId),
+                            });
+
+                            queryClient.cancelQueries({
+                                exact: false,
+                                queryKey: queryKeys.player.fetch(),
+                            });
+                        },
+                        title: t('player.playbackFetchInProgress'),
+                    }) ?? null;
+            }, 2000);
+
+            return () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (toastId) toast.hide(toastId);
+            };
+        },
+        [queryClient, t],
+    );
 
     // Aborts the in-flight background tail fetch started by the streaming
     // "Play Now" path in addToQueueByFetch (below) when a newer play call
@@ -395,9 +439,10 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
             // resolves to a dead URL). Block the request with a clear toast
             // when the targeted/only songs aren't downloaded, and narrow
             // multi-song adds to the downloaded subset. No-op while online.
-            const songKeys = useCacheStore.getState().offlineAvailability.songKeys;
+            const { offlineAvailability, volumeAvailable } = useCacheStore.getState();
             const guard = selectOfflinePlayable({
-                isAvailable: (serverId, songId) => songKeys.has(`${serverId}:${songId}`),
+                isAvailable: (serverId, songId) =>
+                    volumeAvailable && offlineAvailability.songKeys.has(`${serverId}:${songId}`),
                 // HARD offline only (OS link down). The combined signal also
                 // flips on a stalled IMAGE fetch (markServerUnreachable), and
                 // an art-host hiccup must never block audio playback — when
@@ -421,6 +466,12 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                 (isReplaceQueueType(type) ? inferPlaylistContextFromUrl() : null);
             if (resolvedContextId) {
                 filteredData = tagPlaylistContext(filteredData, resolvedContextId);
+            }
+
+            // Replacing the queue with nothing would stop playback without a word.
+            if (isReplaceQueueType(type) && filteredData.length === 0) {
+                toast.warn({ message: t('player.playbackFetchNoResults') });
+                return;
             }
 
             const addToQueue = () => {
@@ -471,41 +522,48 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
             type: AddToQueueType,
             options?: AddToQueueOptions,
         ) => {
-            let toastId: null | string = null;
-            const fetchId = nanoid();
-
-            timeoutIds.current = {
-                ...timeoutIds.current,
-                [fetchId]: setTimeout(() => {
-                    toastId =
-                        toast.info({
-                            autoClose: false,
-                            message: t('player.playbackFetchCancel'),
-                            onClose: () => {
-                                queryClient.cancelQueries({
-                                    exact: false,
-                                    queryKey: getRootQueryKey(itemType, serverId),
-                                });
-
-                                queryClient.cancelQueries({
-                                    exact: false,
-                                    queryKey: queryKeys.player.fetch(),
-                                });
-                            },
-                            title: t('player.playbackFetchInProgress'),
-                        }) ?? null;
-                }, 2000),
-            };
+            const finishFetchToast = startFetchToast(serverId, itemType);
 
             try {
                 logger.debug('Added to queue by fetch', { ids: id, itemType, serverId, type });
+
+                // Offline, answer from the cache. addToQueueByData narrows the
+                // result to the downloaded songs, or explains that none are.
+                if (!getNavigatorOnline()) {
+                    const isPlaylist = itemType === LibraryItem.PLAYLIST;
+                    const local =
+                        itemType === LibraryItem.GENRE
+                            ? (await getGenreSongsById({ id, queryClient, serverId })).items
+                            : ((await resolveSongsByItemTypeLocal({ id, itemType })) ?? []);
+                    const sorted = isPlaylist
+                        ? local
+                        : sortSongsByFetchedOrder(local, id, itemType);
+
+                    finishFetchToast();
+                    addToQueueByData(
+                        options?.filter ? sorted.filter(options.filter) : sorted,
+                        type,
+                        undefined,
+                        isPlaylist && id.length === 1 ? id[0] : null,
+                        options?.skipConfirmation,
+                    );
+                    return;
+                }
 
                 // Streaming start for a single playlist with Play.NOW: fetch
                 // a small first batch so playback can begin immediately, then
                 // append the remainder in the background. Avoids the 5-60s
                 // wait users see on large playlists where the full fetch has
-                // to complete before song 1 starts.
-                if (itemType === LibraryItem.PLAYLIST && type === Play.NOW && id.length === 1) {
+                // to complete before song 1 starts. Not for a remote target,
+                // which needs the whole list in one push, nor with shuffle on,
+                // which would play the first batch before any later track.
+                if (
+                    itemType === LibraryItem.PLAYLIST &&
+                    type === Play.NOW &&
+                    id.length === 1 &&
+                    !getRemoteCtx() &&
+                    usePlayerStoreBase.getState().player.shuffle !== PlayerShuffle.TRACK
+                ) {
                     const STREAM_FIRST_BATCH = 50;
                     const playlistId = id[0];
 
@@ -517,12 +575,6 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                         startIndex: 0,
                     });
 
-                    clearTimeout(timeoutIds.current[fetchId] as ReturnType<typeof setTimeout>);
-                    delete timeoutIds.current[fetchId];
-                    if (toastId) {
-                        toast.hide(toastId);
-                    }
-
                     // Same filtering and playlist tagging as the non-streaming path below
                     const filters = useSettingsStore.getState().playback.filters;
                     const prepareSongs = (items: Song[]) => {
@@ -531,10 +583,6 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                         return tagPlaylistContext(prepared, playlistId);
                     };
                     const filteredFirst = prepareSongs(firstBatch.items);
-
-                    // Remote target active: push the batch to the device and stop;
-                    // Jellyfin owns the queue from here, so skip the local tail append.
-                    if (tryRemotePlay(filteredFirst, type)) return;
 
                     const startPlayback = () => {
                         // This replaces the queue: stop any earlier tail from appending to it.
@@ -593,12 +641,17 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                         })();
                     };
 
-                    if (options?.skipConfirmation) {
-                        startPlayback();
-                    } else {
-                        confirmQueueChange(startPlayback);
+                    // When the filters drop the whole first batch there is nothing
+                    // to start on yet, so take the full fetch below instead.
+                    if (filteredFirst.length > 0) {
+                        finishFetchToast();
+                        if (options?.skipConfirmation) {
+                            startPlayback();
+                        } else {
+                            confirmQueueChange(startPlayback);
+                        }
+                        return;
                     }
-                    return;
                 }
 
                 const songs = await queryClient.fetchQuery({
@@ -609,15 +662,12 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                             itemType,
                         });
                     },
-                    queryKey: queryKeys.player.fetch(),
+                    // Unique, or two overlapping requests would share one result.
+                    queryKey: queryKeys.player.fetch({ fetchId: nanoid() }),
                     staleTime: 0,
                 });
 
-                clearTimeout(timeoutIds.current[fetchId] as ReturnType<typeof setTimeout>);
-                delete timeoutIds.current[fetchId];
-                if (toastId) {
-                    toast.hide(toastId);
-                }
+                finishFetchToast();
 
                 let sortedSongs: Song[] = [];
 
@@ -649,6 +699,11 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                     filteredSongs = tagPlaylistContext(filteredSongs, resolvedContextId);
                 }
 
+                if (isReplaceQueueType(type) && filteredSongs.length === 0) {
+                    toast.warn({ message: t('player.playbackFetchNoResults') });
+                    return;
+                }
+
                 if (tryRemotePlay(filteredSongs, type)) return;
 
                 const addToQueue = () => {
@@ -677,86 +732,68 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                     return;
                 }
 
-                clearTimeout(timeoutIds.current[fetchId] as ReturnType<typeof setTimeout>);
-                delete timeoutIds.current[fetchId];
-                if (toastId) {
-                    toast.hide(toastId);
-                }
-
                 toast.error({
                     message: err.message,
                     title: t('error.genericError') as string,
                 });
+            } finally {
+                finishFetchToast();
             }
         },
-        [abortStreamTail, confirmQueueChange, queryClient, storeActions, t, tryRemotePlay],
+        [
+            abortStreamTail,
+            addToQueueByData,
+            confirmQueueChange,
+            getRemoteCtx,
+            queryClient,
+            startFetchToast,
+            storeActions,
+            t,
+            tryRemotePlay,
+        ],
     );
 
     const addToQueueByListQuery = useCallback(
         async (serverId: string, query: any, itemType: LibraryItem, type: AddToQueueType) => {
-            let toastId: null | string = null;
-            let fetchId: null | string = null;
+            let finishFetchToast: (() => void) | undefined;
+            const requestId = nanoid();
 
             logger.debug('Added to queue by list query', { itemType, query, serverId, type });
 
             try {
-                let totalCount = 0;
                 let listQueryFn: any;
-                let listCountQueryFn: any;
 
-                // Special handling for albums with random sort: fetch in name order, then shuffle client-side
-                const isAlbumRandomSort =
-                    itemType === LibraryItem.ALBUM && query.sortBy === AlbumListSort.RANDOM;
+                // Random sort: fetch in name order, then shuffle client-side. Pages of a
+                // random list are shuffled independently, so they repeat and miss items.
+                // (The random and name sort keys are the same for every item type.)
+                const isRandomSort = query.sortBy === AlbumListSort.RANDOM;
 
-                const fetchQuery = isAlbumRandomSort
-                    ? { ...query, sortBy: AlbumListSort.NAME }
-                    : query;
+                const fetchQuery = isRandomSort ? { ...query, sortBy: AlbumListSort.NAME } : query;
 
                 switch (itemType) {
                     case LibraryItem.ALBUM: {
                         listQueryFn = albumQueries.list;
-                        listCountQueryFn = albumQueries.listCount;
                         break;
                     }
                     case LibraryItem.ALBUM_ARTIST: {
                         listQueryFn = artistsQueries.albumArtistList;
-                        listCountQueryFn = artistsQueries.albumArtistListCount;
                         break;
                     }
                     case LibraryItem.ARTIST: {
                         listQueryFn = artistsQueries.artistList;
-                        listCountQueryFn = artistsQueries.artistListCount;
                         break;
                     }
                     case LibraryItem.PLAYLIST: {
                         listQueryFn = playlistsQueries.list;
-                        listCountQueryFn = playlistsQueries.listCount;
                         break;
                     }
                     case LibraryItem.SONG: {
-                        listQueryFn = songsQueries.list;
-                        listCountQueryFn = songsQueries.listCount;
-                        break;
+                        break; // collectSongList below
                     }
                     default: {
                         throw new Error(`Unsupported item type: ${itemType}`);
                     }
                 }
-
-                // Get total count
-                const countResult = (await queryClient.fetchQuery({
-                    ...listCountQueryFn({
-                        query: { ...fetchQuery },
-                        serverId,
-                    }),
-                    gcTime: 0,
-                    queryKey: queryKeys.player.fetch(),
-                    staleTime: 0,
-                })) as number;
-                totalCount = countResult || 0;
-
-                const allResults: Song[] | string[] = [];
-                const pageSize = 500;
 
                 const confirmed = await confirmLargeFetch();
                 if (!confirmed) {
@@ -764,82 +801,45 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                 }
 
                 // Start timeout only after confirmation (if needed)
-                fetchId = nanoid();
+                finishFetchToast = startFetchToast(serverId, itemType);
 
-                timeoutIds.current = {
-                    ...timeoutIds.current,
-                    [fetchId]: setTimeout(() => {
-                        toastId =
-                            toast.info({
-                                autoClose: false,
-                                message: t('player.playbackFetchCancel'),
-                                onClose: () => {
-                                    logger.debug('Cancelled fetch', { itemType, serverId });
-
-                                    queryClient.cancelQueries({
-                                        exact: false,
-                                        queryKey: getRootQueryKey(itemType, serverId),
-                                    });
-
-                                    queryClient.cancelQueries({
-                                        exact: false,
-                                        queryKey: queryKeys.player.fetch(),
-                                    });
-                                },
-                                title: t('player.playbackFetchInProgress'),
-                            }) ?? null;
-                    }, 2000),
-                };
-                let startIndex = 0;
-
-                while (startIndex < totalCount) {
-                    const pageQuery = {
-                        ...fetchQuery,
-                        limit: pageSize,
-                        startIndex,
-                    };
-
-                    const pageResult = (await queryClient.fetchQuery({
+                const fetchIdPage = async (startIndex: number, limit: number) => {
+                    const page = (await queryClient.fetchQuery({
                         ...listQueryFn({
-                            query: pageQuery,
+                            query: { ...fetchQuery, limit, startIndex },
                             serverId,
                         }),
                         gcTime: 0,
-                        queryKey: queryKeys.player.fetch({ startIndex }),
+                        queryKey: queryKeys.player.fetch({ limit, requestId, startIndex }),
+                        retry: false,
                         staleTime: 0,
-                    })) as { items: any[] };
+                    })) as null | { items: { id: string }[] };
+                    // The cache layer reports a slow or failed request as null.
+                    if (!page) throw new Error(t('error.networkError'));
+                    return page.items.map((item) => item.id);
+                };
 
-                    if (pageResult?.items) {
-                        if (itemType === LibraryItem.SONG) {
-                            allResults.push(...pageResult.items);
-                        } else {
-                            const pageIds = pageResult.items.map((item: any) => item.id);
-                            allResults.push(...pageIds);
-                        }
-                    }
+                const label = `list:${itemType}`;
+                const results = await queryClient.fetchQuery<Song[] | string[]>({
+                    gcTime: 0,
+                    queryFn: ({ signal }) =>
+                        itemType === LibraryItem.SONG
+                            ? collectSongList(queryClient, serverId, fetchQuery, label, signal)
+                            : // Strict: a list that was cut short must not pass for the whole one.
+                              collectAdaptivePaged(fetchIdPage, {
+                                  label,
+                                  signal,
+                                  strictTotal: () => 0,
+                              }),
+                    queryKey: queryKeys.player.fetch({ kind: 'list', requestId }),
+                    // The pages have their own retries.
+                    retry: false,
+                    staleTime: 0,
+                });
 
-                    // If we got fewer items than requested, we've reached the end
-                    if (!pageResult?.items || pageResult.items.length < pageSize) {
-                        break;
-                    }
+                finishFetchToast();
 
-                    startIndex += pageSize;
-                }
-
-                if (fetchId && timeoutIds.current) {
-                    clearTimeout(timeoutIds.current[fetchId] as ReturnType<typeof setTimeout>);
-                    delete timeoutIds.current[fetchId];
-                }
-
-                if (toastId) {
-                    toast.hide(toastId);
-                }
-
-                // Shuffle album IDs client-side if this was a random sort request
-                let finalResults = allResults;
-                if (isAlbumRandomSort && itemType === LibraryItem.ALBUM) {
-                    finalResults = shuffleArray(allResults as string[]) as typeof allResults;
-                }
+                const finalResults = isRandomSort ? shuffleArray<Song | string>(results) : results;
 
                 if (itemType === LibraryItem.SONG) {
                     addToQueueByData(finalResults as Song[], type);
@@ -851,21 +851,15 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                     return;
                 }
 
-                if (fetchId && timeoutIds.current) {
-                    clearTimeout(timeoutIds.current[fetchId] as ReturnType<typeof setTimeout>);
-                    delete timeoutIds.current[fetchId];
-                }
-                if (toastId) {
-                    toast.hide(toastId);
-                }
-
                 toast.error({
                     message: err.message,
                     title: t('error.genericError') as string,
                 });
+            } finally {
+                finishFetchToast?.();
             }
         },
-        [queryClient, confirmLargeFetch, t, addToQueueByData, addToQueueByFetch],
+        [queryClient, confirmLargeFetch, startFetchToast, t, addToQueueByData, addToQueueByFetch],
     );
 
     const clearQueue = useCallback(
@@ -900,28 +894,10 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
         [storeActions],
     );
 
-    const decreaseVolume = useCallback(
-        (amount: number) => {
-            logger.debug('Decreased volume', { amount });
-
-            storeActions.decreaseVolume(amount);
-        },
-        [storeActions],
-    );
-
     const getQueue = useCallback(() => {
         const queue = storeActions.getQueue();
         return queue.items;
     }, [storeActions]);
-
-    const increaseVolume = useCallback(
-        (amount: number) => {
-            logger.debug('Increased volume', { amount });
-
-            storeActions.increaseVolume(amount);
-        },
-        [storeActions],
-    );
 
     const mediaNext = useCallback(
         (toNextAlbum: boolean) => {
@@ -957,8 +933,9 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
     const blockOfflineJump = useCallback(
         (song: undefined | { _serverId: string; id: string }): boolean => {
             if (!song || getNavigatorOnline()) return false;
-            const songKeys = useCacheStore.getState().offlineAvailability.songKeys;
-            if (songKeys.has(`${song._serverId}:${song.id}`)) return false;
+            const { offlineAvailability, volumeAvailable } = useCacheStore.getState();
+            const songKey = `${song._serverId}:${song.id}`;
+            if (volumeAvailable && offlineAvailability.songKeys.has(songKey)) return false;
             console.warn('[offline-ux] queue jump blocked — song not available offline');
             toast.warn({ message: t('error.offlineNotAvailable') });
             return true;
@@ -1017,16 +994,13 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
                 // H2: locally `mediaPlay(uniqueId)` JUMPS to that queue item (a
                 // double-click on a queue row, item-list-controls passes
                 // queueSong._uniqueId). The remote branch used to discard `id`
-                // and merely resume the current track — wrong song. Resolve the
-                // id against the mirrored queue (match by _uniqueId OR id, since
-                // MQTT-lane stubs only carry id) and route through the corrected
+                // and merely resume the current track - wrong song. Resolve the
+                // id against the mirrored queue and route through the corrected
                 // skip-to-index path. Only fall back to resume when no id was
                 // supplied.
                 if (id) {
                     const queue = useRemoteTargetStore.getState().mirrored.queue;
-                    const idx = queue.findIndex(
-                        (s) => (s as { _uniqueId?: string })._uniqueId === id || s.id === id,
-                    );
+                    const idx = findRemoteQueueIndex(queue, id);
                     if (idx >= 0) {
                         mediaPlayByIndex(idx);
                         return;
@@ -1093,17 +1067,43 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
         [getRemoteCtx, storeActions],
     );
 
-    const mediaSkipBackward = useCallback(() => {
-        logger.debug('Media skip backward');
+    // Seek the Connect target relative to its own position. False in local mode.
+    const trySkipRemote = useCallback(
+        (offsetSeconds: number): boolean => {
+            if (!getRemoteCtx()) return false;
+            const { nowPlayingItem, playState } = useRemoteTargetStore.getState().mirrored;
+            const duration = nowPlayingItem?.duration;
+            const target =
+                interpolatePositionMs(playState, Date.now(), duration) / 1000 + offsetSeconds;
+            // Same bounds as the local skip: stop just short of the end.
+            const end = duration ? duration / 1000 - 1 : Infinity;
+            mediaSeekToTimestamp(Math.max(0, Math.min(end, target)));
+            return true;
+        },
+        [getRemoteCtx, mediaSeekToTimestamp],
+    );
 
-        storeActions.mediaSkipBackward();
-    }, [storeActions]);
+    const mediaSkipBackward = useCallback(
+        (offset?: number) => {
+            logger.debug('Media skip backward');
 
-    const mediaSkipForward = useCallback(() => {
-        logger.debug('Media skip forward');
+            const { skipBackwardSeconds } = useSettingsStore.getState().general.skipButtons;
+            if (trySkipRemote(-(offset ?? skipBackwardSeconds ?? 5))) return;
+            storeActions.mediaSkipBackward(offset);
+        },
+        [storeActions, trySkipRemote],
+    );
 
-        storeActions.mediaSkipForward();
-    }, [storeActions]);
+    const mediaSkipForward = useCallback(
+        (offset?: number) => {
+            logger.debug('Media skip forward');
+
+            const { skipForwardSeconds } = useSettingsStore.getState().general.skipButtons;
+            if (trySkipRemote(offset ?? skipForwardSeconds ?? 5)) return;
+            storeActions.mediaSkipForward(offset);
+        },
+        [storeActions, trySkipRemote],
+    );
 
     const setQueue = useCallback(
         (data: Song[], index?: number, position?: number) => {
@@ -1226,6 +1226,34 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
             storeActions.setVolume(volume);
         },
         [getRemoteCtx, remoteCmdAllowed, storeActions],
+    );
+
+    const decreaseVolume = useCallback(
+        (amount: number) => {
+            logger.debug('Decreased volume', { amount });
+
+            if (getRemoteCtx()) {
+                const { volume } = useRemoteTargetStore.getState().mirrored.playState;
+                setVolume(Math.max(0, volume - amount));
+                return;
+            }
+            storeActions.decreaseVolume(amount);
+        },
+        [getRemoteCtx, setVolume, storeActions],
+    );
+
+    const increaseVolume = useCallback(
+        (amount: number) => {
+            logger.debug('Increased volume', { amount });
+
+            if (getRemoteCtx()) {
+                const { volume } = useRemoteTargetStore.getState().mirrored.playState;
+                setVolume(Math.min(100, volume + amount));
+                return;
+            }
+            storeActions.increaseVolume(amount);
+        },
+        [getRemoteCtx, setVolume, storeActions],
     );
 
     const setRepeat = useCallback(

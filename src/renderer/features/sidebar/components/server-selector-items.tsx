@@ -5,6 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 
 import { controller } from '/@/renderer/api/controller';
+import { clearAllSnapshots } from '/@/renderer/cache/snapshot';
+import { eventEmitter } from '/@/renderer/events/event-emitter';
+import { ITEM_LIST_REFRESH_ALL } from '/@/renderer/events/events';
 import { isServerLock } from '/@/renderer/features/action-required/utils/window-properties';
 import JellyfinLogo from '/@/renderer/features/servers/assets/jellyfin.png';
 import NavidromeLogo from '/@/renderer/features/servers/assets/navidrome.png';
@@ -90,6 +93,14 @@ export const ServerSelectorItems = () => {
 
     const queryClient = useQueryClient();
 
+    // Neither the query keys nor the persisted snapshots that seed them have the
+    // folder, so drop both and have the list on screen load again.
+    const reloadLists = () => {
+        clearAllSnapshots();
+        queryClient.removeQueries();
+        eventEmitter.emit('ITEM_LIST_REFRESH', { key: ITEM_LIST_REFRESH_ALL });
+    };
+
     const handleToggleMusicFolder = (musicFolderId: string) => {
         if (supportsMultiSelect) {
             const currentIds = currentServer.musicFolderId || [];
@@ -116,12 +127,12 @@ export const ServerSelectorItems = () => {
             }
         }
 
-        queryClient.removeQueries();
+        reloadLists();
     };
 
     const handleClearMusicFolders = () => {
         setMusicFolderId(undefined);
-        queryClient.removeQueries();
+        reloadLists();
     };
 
     if (!currentServer) {
@@ -163,7 +174,7 @@ export const ServerSelectorItems = () => {
             await controller.startLibraryScan({
                 apiClientProps: { serverId: currentServer.id },
             });
-            startScanWatch();
+            startScanWatch(currentServer.id);
         } catch (err) {
             toast.error({
                 message: err instanceof Error ? err.message : String(err),

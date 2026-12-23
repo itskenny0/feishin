@@ -1,7 +1,8 @@
 import type { RefObject } from 'react';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router';
 
 import styles from './scroll-to-top-button.module.css';
 
@@ -22,7 +23,7 @@ export interface ScrollToTopButtonProps {
 
 /**
  * Floating action button that appears in the bottom-right corner of
- * the viewport once the user has scrolled past `threshold` pixels.
+ * the content column once the user has scrolled past `threshold` pixels.
  * Clicking smooth-scrolls the target back to the top.
  *
  * The listener uses capture-phase scroll on the target element so it
@@ -32,38 +33,42 @@ export interface ScrollToTopButtonProps {
  */
 export const ScrollToTopButton = ({ targetRef, threshold = 400 }: ScrollToTopButtonProps) => {
     const { t } = useTranslation();
-    const [visible, setVisible] = useState(false);
+    const { pathname } = useLocation();
+    // The element that is scrolled past the threshold, if any.
+    const [scroller, setScroller] = useState<Element | null>(null);
+
+    // The button outlives routes, and unmounting a scrolled list fires no scroll event.
+    useLayoutEffect(() => {
+        setScroller(null);
+    }, [pathname]);
+
+    // A tab or view switch can replace the list on the same path. Removing an
+    // element resizes it, which this catches.
+    useEffect(() => {
+        if (!scroller) return;
+        const observer = new ResizeObserver(() => {
+            if (!scroller.isConnected || scroller.scrollTop <= threshold) setScroller(null);
+        });
+        observer.observe(scroller);
+        return () => observer.disconnect();
+    }, [scroller, threshold]);
 
     useEffect(() => {
         const ownerElement = targetRef?.current ?? null;
 
-        const computeTop = (): number => {
-            if (ownerElement && ownerElement.scrollTop > 0) {
-                return ownerElement.scrollTop;
+        // Only the element that scrolled is read: walking the page here forces
+        // a layout per event and drops frames on long lists.
+        const onScroll = (event: Event) => {
+            const el = event.target instanceof Element ? event.target : document.scrollingElement;
+            if (!el) return;
+            if (el.scrollTop > threshold) {
+                setScroller(el);
+                return;
             }
-            // When the owner itself hasn't scrolled, look for the
-            // deepest descendant that has — react-window mounts its
-            // own overflow container inside the body and that's the
-            // element that actually scrolls on virtualised lists.
-            if (ownerElement) {
-                const descendants = ownerElement.querySelectorAll<HTMLElement>('*');
-                let max = 0;
-                for (const el of descendants) {
-                    if (el.scrollTop > max) {
-                        max = el.scrollTop;
-                    }
-                }
-                if (max > 0) return max;
-            }
-            const root = document.scrollingElement ?? document.documentElement;
-            return root.scrollTop;
+            // Carousels and other small scrollers must not hide the button while
+            // the tracked list is still on screen.
+            setScroller((prev) => (prev !== el && prev?.isConnected ? prev : null));
         };
-
-        const onScroll = () => {
-            setVisible(computeTop() > threshold);
-        };
-
-        onScroll();
 
         const listenerTarget: EventTarget = ownerElement ?? window;
         // Capture-phase listener so scroll events from nested
@@ -78,7 +83,7 @@ export const ScrollToTopButton = ({ targetRef, threshold = 400 }: ScrollToTopBut
         };
     }, [targetRef, threshold]);
 
-    if (!visible) return null;
+    if (!scroller) return null;
 
     const handleClick = () => {
         const ownerElement = targetRef?.current ?? null;
@@ -104,15 +109,17 @@ export const ScrollToTopButton = ({ targetRef, threshold = 400 }: ScrollToTopBut
     };
 
     return (
-        <ActionIcon
-            aria-label={t('common.scrollToTop', { defaultValue: 'Scroll to top' })}
-            className={styles.fab}
-            icon="arrowUp"
-            iconProps={{ size: 'lg' }}
-            onClick={handleClick}
-            radius="xl"
-            size="lg"
-            variant="filled"
-        />
+        <div className={styles.anchor}>
+            <ActionIcon
+                aria-label={t('common.scrollToTop', { defaultValue: 'Scroll to top' })}
+                className={styles.fab}
+                icon="arrowUp"
+                iconProps={{ size: 'lg' }}
+                onClick={handleClick}
+                radius="xl"
+                size="lg"
+                variant="filled"
+            />
+        </div>
     );
 };

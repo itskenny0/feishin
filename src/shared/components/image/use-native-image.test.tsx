@@ -6,6 +6,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+    PENDING_SYNC_URL,
     registerThumbnailDegradedProbe,
     registerThumbnailUrlCache,
     THUMBNAIL_UPGRADED_EVENT,
@@ -150,6 +151,24 @@ describe('useNativeImage — degraded-cover upgrade', () => {
         expect(release).toHaveBeenCalledWith('abc', 'itemCard', 'blob:degraded/abc-itemCard');
     });
 
+    it('re-resolves a waiting cover on an upgrade event without a detail (cache DB opened)', async () => {
+        const acquire = vi.fn(async () => PENDING_SYNC_URL);
+        registerThumbnailUrlCache(acquire, vi.fn(), () => undefined);
+
+        const { result } = renderHook(() => useNativeImage({ enabled: true, request }));
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(result.current.isNotCached).toBe(true);
+
+        acquire.mockResolvedValue('blob:cached/abc-itemCard');
+        await act(async () => {
+            window.dispatchEvent(new Event(THUMBNAIL_UPGRADED_EVENT));
+            await Promise.resolve();
+        });
+        expect(result.current.displaySrc).toBe('blob:cached/abc-itemCard');
+    });
+
     it('ignores upgrade events for other items and for non-degraded adoptions', async () => {
         const acquire = vi.fn(async () => 'blob:resolved/abc-itemCard');
         const release = vi.fn();
@@ -179,6 +198,27 @@ describe('useNativeImage — degraded-cover upgrade', () => {
         // No re-resolve: still exactly one acquire, same URL displayed.
         expect(acquire).toHaveBeenCalledTimes(1);
         expect(result.current.displaySrc).toBe('blob:resolved/abc-itemCard');
+    });
+});
+
+describe('useNativeImage - original-size requests', () => {
+    it('uses the cache when cacheSize is 0', async () => {
+        const acquire = vi.fn(async () => 'blob:cached/abc-fullScreen');
+        registerThumbnailUrlCache(acquire, vi.fn(), () => undefined);
+        globalThis.fetch = vi.fn() as unknown as typeof fetch;
+
+        const { result } = renderHook(() =>
+            useNativeImage({
+                enabled: true,
+                request: { ...request, cacheSize: 0, variant: 'fullScreen' },
+            }),
+        );
+        await act(async () => {
+            await Promise.resolve();
+        });
+
+        expect(result.current.displaySrc).toBe('blob:cached/abc-fullScreen');
+        expect(globalThis.fetch).not.toHaveBeenCalled();
     });
 });
 

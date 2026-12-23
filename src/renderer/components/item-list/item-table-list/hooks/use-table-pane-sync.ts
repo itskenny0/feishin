@@ -302,19 +302,10 @@ export const useTablePaneSync = ({
             row: HTMLDivElement,
             pinnedRight: HTMLDivElement | undefined,
         ) => {
-            if (pinnedRightColumnCount > 0) {
-                if (!pinnedRight) {
-                    return false;
-                }
-
-                // Right pane is the visible scrollbar host, but the main pane must also
-                // accept programmatic scrollTop sync before listeners are attached.
-                const rowOverflowY = getComputedStyle(row).overflowY;
-                return (
-                    pinnedRight.scrollHeight > pinnedRight.clientHeight &&
-                    row.scrollHeight > row.clientHeight &&
-                    rowOverflowY !== 'visible'
-                );
+            // Do not wait for vertical overflow: a list shorter than its pane never
+            // overflows, and the handlers resolve the panes at event time anyway.
+            if (pinnedRightColumnCount > 0 && !pinnedRight) {
+                return false;
             }
 
             return row.scrollHeight > 0;
@@ -349,6 +340,12 @@ export const useTablePaneSync = ({
                 }
 
                 ensureMainRowAcceptsScrollTop(syncRow);
+
+                // scrollHeight is never below the height set here before, so without
+                // this the panes stay tall after a filter shortens the list.
+                for (const pane of [syncRow, syncPinnedLeft, syncPinnedRight]) {
+                    pane?.style.removeProperty('height');
+                }
 
                 const rowHeight = syncRow.scrollHeight;
                 let targetHeight = rowHeight;
@@ -543,6 +540,8 @@ export const useTablePaneSync = ({
             });
 
             resizeObserver.observe(row);
+            // The grid's sizer follows the row count; the pane itself has a fixed height.
+            if (row.lastElementChild) resizeObserver.observe(row.lastElementChild);
             if (pinnedLeft) resizeObserver.observe(pinnedLeft);
             if (pinnedRight) resizeObserver.observe(pinnedRight);
 

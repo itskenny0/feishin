@@ -7,7 +7,8 @@ import type {
 
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 
-import { readFilesMetadataBatch, readLocalImageFile, writeFilesTags } from './taglib-service';
+// taglib-wasm is slow to load, so the service is imported on first use.
+const loadTaglibService = () => import('./taglib-service');
 
 const sendBatchProgress = (event: IpcMainInvokeEvent, processed: number, total: number) => {
     event.sender.send('batch-progress', { processed, total });
@@ -28,6 +29,7 @@ ipcMain.handle(
         const { signal } = activeReadController;
 
         try {
+            const { readFilesMetadataBatch } = await loadTaglibService();
             const result = await readFilesMetadataBatch(
                 filePaths,
                 (processed, total) => sendBatchProgress(event, processed, total),
@@ -85,6 +87,7 @@ ipcMain.handle(
         artworkOp?: ArtworkOp,
     ): Promise<WriteSongTagsBatchResult> => {
         try {
+            const { writeFilesTags } = await loadTaglibService();
             const result = await writeFilesTags(
                 filePaths,
                 edits,
@@ -109,6 +112,7 @@ ipcMain.handle(
 
 ipcMain.handle('read-local-image', async (_event, filePath: string) => {
     try {
+        const { readLocalImageFile } = await loadTaglibService();
         const { data, mimeType } = await readLocalImageFile(filePath);
         return { data, mimeType, success: true };
     } catch (err) {

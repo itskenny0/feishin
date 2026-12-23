@@ -44,7 +44,7 @@ export function SearchSongsSection({
     const isTouch = useIsTouch();
     const { addToQueueByData } = usePlayer();
 
-    const { data, fetchNextPage, hasNextPage, isFetched, isFetchingNextPage, isLoading } =
+    const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage, isLoading } =
         useInfiniteQuery(
             searchQueries.searchSongsInfinite({
                 enabled: isHome && debouncedQuery !== '' && query !== '',
@@ -80,7 +80,7 @@ export function SearchSongsSection({
             heading={t('entity.track', { count: 2 })}
             onToggle={onToggle}
             subtitle={
-                isFetched ? (
+                data ? (
                     <>
                         {query ? (
                             <Button
@@ -89,15 +89,14 @@ export function SearchSongsSection({
                                     e.stopPropagation();
                                     handleGoToPage();
                                 }}
-                                onKeyDown={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                }}
                                 size="compact-xs"
                                 variant="filled"
                                 w="8rem"
                             >
-                                {t('common.numberOfResults', { numberOfResults })}
+                                {t('common.numberOfResults', {
+                                    count: songs.length,
+                                    numberOfResults,
+                                })}
                             </Button>
                         ) : null}
                     </>
@@ -158,7 +157,7 @@ export function SearchSongsSection({
                     ))}
                     {hasNextPage && (
                         <CommandItemSelectable
-                            disabled={isFetchingNextPage}
+                            disabled={isFetching}
                             onSelect={() => fetchNextPage()}
                             value="search-songs-load-more"
                         >

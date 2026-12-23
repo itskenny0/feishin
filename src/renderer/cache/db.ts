@@ -14,6 +14,7 @@ import type {
     CachedSong,
     CachedThumbnail,
     CachedTrackmap,
+    EntityType,
     MutationRow,
     OfflineTargetRow,
     SyncMetaRow,
@@ -21,7 +22,25 @@ import type {
 
 import { isCacheAvailable } from './capability';
 
+import { useAuthStore } from '/@/renderer/store/auth.store';
+
 type Key = `${string}:${string}`;
+
+// syncMeta key of the one-shot in library-resync-once.ts. Change the suffix to
+// make every install re-sync once more. Rows of earlier flags stay in syncMeta,
+// so readers match on the prefix.
+export const LIBRARY_RESYNC_PREFIX = 'libraryResync_';
+export const LIBRARY_RESYNC_FLAG = `${LIBRARY_RESYNC_PREFIX}2026_12_v1`;
+
+export const libraryResyncDoneRow = (): SyncMetaRow => ({
+    EntityType: LIBRARY_RESYNC_FLAG as EntityType,
+    hydrationState: 'none',
+    lastFullSyncAt: undefined,
+    lastSweepAt: undefined,
+    nextStartIndex: undefined,
+    pausedUntil: undefined,
+    totalCount: undefined,
+});
 
 // Lifecycle ---------------------------------------------------------------
 
@@ -401,14 +420,36 @@ export class LibraryCacheDb extends Dexie {
         this.version(14).stores({
             songs: 'Id, AlbumId, [AlbumId+ParentIndexNumber+IndexNumber], AlbumArtistId, DateLastSaved, [AlbumId+IndexNumber], __cachedAt, OwnCoverId',
         });
+
+        // v15: `Kind` on artists becomes multi-entry, because one artist id can
+        // be both an album artist and a song artist. Dexie rebuilds the index
+        // in place; rows written before v15 hold a plain string, which a
+        // multi-entry index still indexes, until the one-shot re-sync
+        // (library-resync-once) rewrites them with every kind.
+        this.version(15).stores({
+            artists: 'Id, SortName, Name, DateLastSaved, *Kind, __cachedAt',
+        });
+
+        // Only on creation: a new database has no rows of an older version, and
+        // the one-shot re-sync would restart its first sync.
+        this.on('populate', (tx) => tx.table('syncMeta').add(libraryResyncDoneRow()));
     }
 }
 const handles = new Map<Key, LibraryCacheDb>();
 let active: undefined | { db: LibraryCacheDb; key: Key };
 
-const dbName = (serverId: string, userId: string): string => `feishin-cache:${serverId}:${userId}`;
+export const dbName = (serverId: string, userId: string): string =>
+    `feishin-cache:${serverId}:${userId}`;
 
 const keyFor = (serverId: string, userId: string): Key => `${serverId}:${userId}`;
+
+// A server switch changes the auth store first and the active DB only in the
+// lifecycle effect after the next render, so `active` alone can still be the
+// previous server's.
+const isCurrentServerKey = (key: Key): boolean => {
+    const server = useAuthStore.getState().currentServer;
+    return !server || key === keyFor(server.id, server.userId ?? '');
+};
 
 /**
  * Open (or reuse) the cache DB for a (serverId, userId) pair. Returns
@@ -438,26 +479,40 @@ export const openCacheDb = async (
     serverId: string,
     userId: string,
 ): Promise<LibraryCacheDb | undefined> => {
+    // A reset or re-open that finishes after the user has left the server must
+    // not take the new server's DB down.
+    if (!isCurrentServerKey(keyFor(serverId, userId))) return undefined;
     const seq = (activeSeq += 1);
+    // Readers must wait for the new server's DB instead of getting the previous one.
+    if (active && active.key !== keyFor(serverId, userId)) active = undefined;
     if (!(await isCacheAvailable())) return undefined;
 
     const k = keyFor(serverId, userId);
     let db = handles.get(k);
     if (!db) {
         db = new LibraryCacheDb(dbName(serverId, userId));
-        try {
-            await db.open();
-        } catch (err) {
-            console.warn('[cache] openCacheDb failed', { error: err, serverId, userId });
-            lastOpenError = { error: err as Error, serverId, userId };
-            return undefined;
-        }
         handles.set(k, db);
     }
-    if (seq !== activeSeq) return db;
+    try {
+        // Resolves at once when open; joins the first open when one is running.
+        await db.open();
+    } catch (err) {
+        console.warn('[cache] openCacheDb failed', { error: err, serverId, userId });
+        lastOpenError = { error: err as Error, serverId, userId };
+        if (handles.get(k) === db) handles.delete(k);
+        return undefined;
+    }
+    if (seq !== activeSeq || !isCurrentServerKey(k)) return db;
+    const changed = active?.db !== db;
     active = { db, key: k };
     lastOpenError = undefined;
     resolveActiveDbWaiters(db);
+    // Covers that gave up waiting for a slow open show a placeholder, and a
+    // cover that is already cached gets no later write to wake it. An upgrade
+    // event without a detail tells every waiting surface to resolve again.
+    if (changed && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('feishin:thumbnail-upgraded'));
+    }
     return db;
 };
 
@@ -480,7 +535,7 @@ const resolveActiveDbWaiters = (db: LibraryCacheDb): void => {
 export const awaitActiveCacheDb = async (
     timeoutMs = 2_000,
 ): Promise<LibraryCacheDb | undefined> => {
-    const current = active?.db;
+    const current = getActiveCacheDb();
     if (current) return current;
     return new Promise<LibraryCacheDb | undefined>((resolve) => {
         let settled = false;
@@ -540,7 +595,14 @@ export const resetCacheDb = async (serverId: string, userId: string): Promise<vo
  * server+user). If none is active, returns undefined; callers must
  * defensively fall back to vanilla react-query in that case.
  */
-export const getActiveCacheDb = (): LibraryCacheDb | undefined => active?.db;
+export const getActiveCacheDb = (): LibraryCacheDb | undefined =>
+    active && isCurrentServerKey(active.key) ? active.db : undefined;
+
+/** The active DB, but only if it is `serverId`'s. For anything addressed to one
+ *  server: its answer can arrive after a switch, and the queue can hold songs of
+ *  another server. */
+export const getActiveCacheDbFor = (serverId: string): LibraryCacheDb | undefined =>
+    active?.key.startsWith(`${serverId}:`) ? getActiveCacheDb() : undefined;
 
 /**
  * Close a specific DB and forget the handle. Used when the user removes
@@ -558,9 +620,24 @@ export const closeCacheDb = async (serverId: string, userId: string): Promise<vo
 
 /**
  * Delete the DB entirely. Used on `Clear cache → everything` and on
- * `deleteServer`.
+ * `deleteServer`. `beforeDelete` gets a usable handle first (also for a server
+ * that was not opened this session) to release what its rows point to.
  */
-export const deleteCacheDb = async (serverId: string, userId: string): Promise<void> => {
+export const deleteCacheDb = async (
+    serverId: string,
+    userId: string,
+    beforeDelete?: (db: LibraryCacheDb) => Promise<void>,
+): Promise<void> => {
+    if (beforeDelete) {
+        const open = handles.get(keyFor(serverId, userId));
+        const db = open ?? new LibraryCacheDb(dbName(serverId, userId));
+        try {
+            await beforeDelete(db);
+        } catch (err) {
+            console.warn('[cache] deleteCacheDb: release failed', err);
+        }
+        if (!open) db.close();
+    }
     await closeCacheDb(serverId, userId);
     await Dexie.delete(dbName(serverId, userId));
 };

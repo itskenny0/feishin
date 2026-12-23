@@ -94,20 +94,11 @@ export const BaseTextScrolling = ({ children, gap, pause, speed, ...rest }: Text
         const distance = scrollDistance + gap;
         const duration = (distance / speed) * 1000;
 
+        // A timer, not a rAF loop: nothing has to run while the title is paused.
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const sleep = (ms: number) =>
             new Promise<void>((resolve) => {
-                const start = performance.now();
-
-                function frame(now: number) {
-                    if (cancelled || now - start >= ms) {
-                        resolve();
-                        return;
-                    }
-
-                    requestAnimationFrame(frame);
-                }
-
-                requestAnimationFrame(frame);
+                timer = setTimeout(resolve, ms);
             });
 
         const run = async () => {
@@ -139,6 +130,7 @@ export const BaseTextScrolling = ({ children, gap, pause, speed, ...rest }: Text
 
         return () => {
             cancelled = true;
+            clearTimeout(timer);
             track.getAnimations().forEach((a) => a.cancel());
         };
     }, [isOverflowing, scrollDistance, gap, pause, speed, trackKey]);

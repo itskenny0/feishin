@@ -312,6 +312,16 @@ export const contract = c.router({
             400: jfType._response.error,
         },
     },
+    markPlayed: {
+        body: jfType._parameters.favorite,
+        method: 'POST',
+        path: 'users/:userId/playeditems/:id',
+        query: jfType._parameters.markPlayed,
+        responses: {
+            200: jfType._response.favorite,
+            400: jfType._response.error,
+        },
+    },
     movePlaylistItem: {
         body: null,
         method: 'POST',
@@ -531,13 +541,17 @@ axiosClient.interceptors.response.use(
         if (error.response && error.response.status === 401) {
             const currentServer = useAuthStore.getState().currentServer;
 
-            if (currentServer) {
+            // Logins and requests to another server share this client. Only a
+            // request that used the current token says that session is over.
+            const authorization = String(error.config?.headers?.Authorization ?? '');
+            const token = /Token="([^"]*)"/.exec(authorization)?.[1] ?? '';
+
+            if (currentServer && token === (currentServer.credential ?? '')) {
                 useAuthStore
                     .getState()
                     .actions.updateServer(currentServer.id, { credential: undefined });
+                authenticationFailure(currentServer);
             }
-
-            authenticationFailure(currentServer);
         }
 
         return Promise.reject(error);
@@ -581,9 +595,13 @@ export const getDeviceLabel = (): string => {
     const base = getClientType();
     // In Electron, append the system hostname so the device shows up in
     // Jellyfin's "Play On" picker as e.g. "Desktop Client (laptop)".
+    // The label goes into an HTTP header, where fetch() throws on non-Latin-1.
     const hostname =
         typeof window !== 'undefined' && window.api?.utils?.getHostname
-            ? window.api.utils.getHostname()
+            ? window.api.utils
+                  .getHostname()
+                  .replace(/[^\x20-\x7e]|"/g, '')
+                  .trim()
             : '';
     return hostname ? `${base} (${hostname})` : base;
 };
@@ -653,8 +671,12 @@ export const jfApiClient = (args: {
                     ) {
                         // Transport failure (connection refused / timeout) — the
                         // server is unreachable, not merely returning an error.
-                        markServerUnreachable();
-                        throw new Error(i18n.t('error.networkError') as string);
+                        // Except for lyrics: Jellyfin sends its 404 for a song
+                        // without any with no CORS header, which looks the same.
+                        if (!/\/Lyrics$/i.test(api)) markServerUnreachable();
+                        throw Object.assign(new Error(i18n.t('error.networkError') as string), {
+                            code: e.code,
+                        });
                     }
 
                     const error = e as AxiosError;

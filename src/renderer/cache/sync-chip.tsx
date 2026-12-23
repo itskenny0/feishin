@@ -32,7 +32,9 @@ export const SyncChip = () => {
         );
     }
 
-    const label = t(`page.home.syncChip.${v.entity}`, { defaultValue: `Syncing ${v.entity}` });
+    const label = v.paused
+        ? t('page.syncGate.pausedOffline', { defaultValue: 'Paused (offline)' })
+        : t(`page.home.syncChip.${v.entity}`, { defaultValue: `Syncing ${v.entity}` });
 
     // Clamp to total: `done` is now cache-completeness, which can transiently
     // exceed a shrunk server total — never show 1010/1000.

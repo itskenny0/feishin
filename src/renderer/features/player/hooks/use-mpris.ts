@@ -4,11 +4,12 @@ import React, { useEffect, useMemo } from 'react';
 import { useItemImageUrl } from '/@/renderer/components/item-image/item-image';
 import { lyricsMetadataToLrc } from '/@/renderer/features/lyrics/components/lyrics-export-form';
 import { usePlayerEvents } from '/@/renderer/features/player/audio-player/hooks/use-player-events';
+import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import {
     useIsRadioActive,
     useRadioPlayer,
 } from '/@/renderer/features/radio/hooks/use-radio-player';
-import { usePlayerActions, usePlayerSong } from '/@/renderer/store';
+import { usePlayerSong } from '/@/renderer/store';
 import { LibraryItem, QueueSong } from '/@/shared/types/domain-types';
 import { PlayerShuffle, ServerType } from '/@/shared/types/types';
 import { songCoverId } from '/@/shared/utils/song-cover-id';
@@ -17,12 +18,9 @@ const utils = isElectron() ? window.api.utils : null;
 const mpris = isElectron() && (utils?.isLinux() || utils?.isMacOS()) ? window.api.mpris : null;
 
 export const useMPRIS = () => {
-    // Leaf subscription: only re-render when the action *references* change
-    // (effectively never, since they're stable across the lifetime of the
-    // store). Previously this hook subscribed to the entire player store,
-    // so every position-tick / volume tweak / queue mutation re-ran the
-    // useEffect cleanup-and-rebind cycle below.
-    const player = usePlayerActions();
+    // The context, not the raw store actions: OS media controls must reach the
+    // Connect target when one is selected.
+    const player = usePlayer();
     const currentSong = usePlayerSong();
     const isRadioActive = useIsRadioActive();
     const { metadata: radioMetadata, stationName } = useRadioPlayer();

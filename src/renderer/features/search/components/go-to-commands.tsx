@@ -43,7 +43,7 @@ export const GoToCommands = ({ handleClose, setPages, setQuery }: GoToCommandsPr
                     {t('page.sidebar.settings')}
                 </Command.Item>
             </Command.Group>
-            <Command.Group heading="Library">
+            <Command.Group heading={t('page.sidebar.myLibrary')}>
                 <Command.Item onSelect={() => goTo(AppRoute.LIBRARY_ALBUMS)}>
                     {t('page.sidebar.albums')}
                 </Command.Item>

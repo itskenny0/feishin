@@ -1,5 +1,6 @@
 .title-combined {
     display: grid;
+    grid-template-rows: minmax(0, 1fr);
     grid-template-columns: calc(var(--row-height) - var(--theme-spacing-sm)) 1fr;
     gap: var(--theme-spacing-sm);
     align-items: center;
@@ -82,16 +83,7 @@ a.title {
     --text-text-wrap: nowrap;
 }
 
-/* JoinedArtists renders a Mantine Text whose root resets white-space to
-   `normal`, which overrides the inherited `nowrap` above and lets a multi-
-   artist line wrap to several lines — overflowing the fixed-height, absolutely
-   positioned virtual row into the slot below. Pin every descendant to a single
-   clipped line (same idiom as mobile-track-row-column.module.css). */
-.artists :global(*) {
-    min-width: 0;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+.artists > * {
     white-space: nowrap;
 }
 

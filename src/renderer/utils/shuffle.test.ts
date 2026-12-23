@@ -42,6 +42,13 @@ describe('shuffle', () => {
 });
 
 describe('shuffleInPlace', () => {
+    it('refills its random words for an array longer than one fill', () => {
+        const input = Array.from({ length: 40_000 }, (_, i) => i);
+        const result = shuffle(input);
+        expect(result).not.toEqual(input);
+        expect([...result].sort((a, b) => a - b)).toEqual(input);
+    });
+
     it('mutates and returns the same array reference', () => {
         const input = [1, 2, 3];
         const result = shuffleInPlace(input);

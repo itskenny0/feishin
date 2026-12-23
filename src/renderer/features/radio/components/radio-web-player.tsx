@@ -64,15 +64,14 @@ export function RadioWebPlayer() {
     useEffect(() => {
         if (!webAudio || !player1Source) return;
 
-        const linearVolume = volume / 100;
-        const gainValue = isMuted ? 0 : linearVolume;
-
+        // The media element applies volume and mute. The gain node only has to drop
+        // the previous song's ReplayGain value.
         try {
-            webAudio.gains[0].gain.setValueAtTime(gainValue, 0);
+            webAudio.gains[0].gain.setValueAtTime(1, webAudio.context.currentTime);
         } catch (error) {
-            console.error('Error setting radio volume gain', error);
+            console.error('Error resetting radio gain', error);
         }
-    }, [volume, isMuted, webAudio, player1Source]);
+    }, [webAudio, player1Source]);
 
     const handlePlayer1Start = useCallback(
         async (player: ReactPlayer) => {
@@ -100,13 +99,11 @@ export function RadioWebPlayer() {
                 processedMediaElementRef.current = internal;
 
                 if (webAudio && webAudio.gains[0]) {
-                    const linearVolume = volume / 100;
-                    const gainValue = isMuted ? 0 : linearVolume;
-                    webAudio.gains[0].gain.setValueAtTime(gainValue, 0);
+                    webAudio.gains[0].gain.setValueAtTime(1, webAudio.context.currentTime);
                 }
             }
         },
-        [player1Source, currentStreamUrl, webAudio, volume, isMuted],
+        [player1Source, currentStreamUrl, webAudio],
     );
 
     // stop() (not just clearing the stream URL) also stops the player store:

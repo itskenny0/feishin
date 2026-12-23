@@ -69,20 +69,25 @@ export const JellyfinQuickConnectButton = ({
             <Group gap={6} justify="center">
                 <Code fz="xl">{code}</Code>
                 <CopyButton timeout={2000} value={code}>
-                    {({ copied, copy }) => (
-                        <Tooltip
-                            label={t('form.addServer.input', {
-                                context: copied
-                                    ? 'jellyfinQuickConnectCodeCopied'
-                                    : 'jellyfinQuickConnectCodeCopy',
-                            })}
-                            withinPortal
-                        >
-                            <ActionIcon onClick={copy} size="sm" variant="transparent">
-                                {copied ? <Icon icon="check" /> : <Icon icon="clipboardCopy" />}
-                            </ActionIcon>
-                        </Tooltip>
-                    )}
+                    {({ copied, copy }) => {
+                        const label = t('form.addServer.input', {
+                            context: copied
+                                ? 'jellyfinQuickConnectCodeCopied'
+                                : 'jellyfinQuickConnectCodeCopy',
+                        });
+                        return (
+                            <Tooltip label={label} withinPortal>
+                                <ActionIcon
+                                    aria-label={label}
+                                    onClick={copy}
+                                    size="sm"
+                                    variant="transparent"
+                                >
+                                    {copied ? <Icon icon="check" /> : <Icon icon="clipboardCopy" />}
+                                </ActionIcon>
+                            </Tooltip>
+                        );
+                    }}
                 </CopyButton>
             </Group>
             {quickConnectUrl && (

@@ -52,3 +52,22 @@ describe('dispatchJellyfinMessage Play (fresh queue)', () => {
         },
     );
 });
+
+describe('dispatchJellyfinMessage Play (reported queue window)', () => {
+    it('jumps inside the queue when a remote re-issues the window we reported', async () => {
+        const long = Array.from({ length: 60 }, (_, i) => `s${i}`);
+        const play = (Data: object) =>
+            dispatchJellyfinMessage({ Data, MessageType: 'Play' } as never, {
+                defaultVolumeStep: 5,
+                fetchSongsByIds: async (wanted) => wanted.map(song),
+                playerActions: {} as never,
+            });
+
+        await play({ ItemIds: long, PlayCommand: 'PlayNow', StartIndex: 10 });
+        await play({ ItemIds: long.slice(10, 30), PlayCommand: 'PlayNow', StartIndex: 5 });
+
+        const state = usePlayerStoreBase.getState();
+        expect(state.getCurrentSong()?.id).toBe('s15');
+        expect(state.getQueue().items).toHaveLength(60);
+    });
+});

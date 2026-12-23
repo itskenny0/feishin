@@ -1,6 +1,5 @@
 import { SettingsState } from '/@/renderer/store';
 import { Box } from '/@/shared/components/box/box';
-import { Text } from '/@/shared/components/text/text';
 
 interface DiffVisualiserProps {
     newSettings: Omit<SettingsState, 'actions'>;
@@ -40,18 +39,18 @@ export const DiffVisualiser = ({ newSettings, originalSettings }: DiffVisualiser
             style={{ fontFamily: 'monospace', overflow: 'auto', whiteSpace: 'pre-wrap' }}
         >
             {differences.map((line, index) => (
-                <Text
+                <div
                     key={index}
                     style={{
                         color: line.startsWith('+')
                             ? 'green'
                             : line.startsWith('-')
                               ? 'red'
-                              : 'white',
+                              : undefined,
                     }}
                 >
                     {line}
-                </Text>
+                </div>
             ))}
         </Box>
     );

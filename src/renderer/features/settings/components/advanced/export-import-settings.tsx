@@ -9,23 +9,18 @@ import {
 } from '/@/renderer/features/settings/components/settings-section';
 import { openResetSettingsModal } from '/@/renderer/features/settings/utils/open-reset-settings-modal';
 import { useSettingsForExport } from '/@/renderer/store';
+import { saveTextFile } from '/@/renderer/utils/save-text-file';
 import { Button } from '/@/shared/components/button/button';
 
 export const ExportImportSettings = memo(() => {
     const settingForExport = useSettingsForExport();
 
     const onExportSettings = useCallback(() => {
-        const settingsFile = new File([JSON.stringify(settingForExport)], 'feishin-settings.json', {
-            type: 'application/json',
-        });
-
-        const settingsFileLink = document.createElement('a');
-        const settingsFilesUrl = URL.createObjectURL(settingsFile);
-        settingsFileLink.href = settingsFilesUrl;
-        settingsFileLink.download = settingsFile.name;
-        settingsFileLink.click();
-
-        URL.revokeObjectURL(settingsFilesUrl);
+        void saveTextFile(
+            'feishin-settings.json',
+            JSON.stringify(settingForExport),
+            'application/json',
+        );
     }, [settingForExport]);
 
     const openImportModal = () => {

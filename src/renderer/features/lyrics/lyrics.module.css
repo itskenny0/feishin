@@ -97,4 +97,11 @@
     .actions-container {
         opacity: 0.6;
     }
+
+    /* The sidebar's short lyrics pane has no room for the controls over the text. */
+    @container lyrics-pane (height < 160px) {
+        .actions-container {
+            display: none;
+        }
+    }
 }

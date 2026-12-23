@@ -1,4 +1,5 @@
-import { Client, SetActivity } from '@xhayper/discord-rpc';
+import type { Client, SetActivity } from '@xhayper/discord-rpc';
+
 import { ipcMain } from 'electron';
 
 import log from '/@/main/logger';
@@ -8,6 +9,7 @@ const FEISHIN_DISCORD_APPLICATION_ID = '1165957668758900787';
 let client: Client | null = null;
 
 const createClient = async (clientId?: string) => {
+    const { Client } = await import('@xhayper/discord-rpc');
     client = new Client({
         clientId: clientId || FEISHIN_DISCORD_APPLICATION_ID,
     });

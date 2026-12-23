@@ -82,7 +82,7 @@ export const RemoteDebugSettings = memo(() => {
             ),
             description: t('setting.remoteDebugEnabledDescription', {
                 defaultValue:
-                    'Streams console output, errors and a heartbeat to the receiver below. For diagnosing crashes that kill the app — leave off otherwise.',
+                    'Streams console output, errors and a heartbeat to the receiver below. The receiver can also run commands (JavaScript) inside the app, with access to your saved server logins, so only use a machine and network you trust. For diagnosing crashes that kill the app - leave off otherwise.',
             }),
             title: t('setting.remoteDebugEnabled', {
                 defaultValue: 'Ship logs to a remote receiver',

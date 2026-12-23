@@ -267,6 +267,7 @@ const LibraryCommandItemComponent = ({
                     </PlayTooltip>
                     <Tooltip disabled={disabled} label={t('action.addToPlaylist')}>
                         <ActionIcon
+                            aria-label={t('action.addToPlaylist')}
                             icon="playlistAdd"
                             onClick={(event) => {
                                 event.stopPropagation();

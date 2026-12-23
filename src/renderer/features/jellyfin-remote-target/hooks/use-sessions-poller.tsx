@@ -44,6 +44,9 @@ export const useSessionsPoller = () => {
     const targetDeviceId = useRemoteTargetStore((s) => s.targetDeviceId);
     const isPickerOpen = useRemoteTargetStore((s) => s.pickerOpen);
     const jellyfinRemoteEnabled = usePeerSyncSettings().jellyfinRemoteEnabled;
+    // Only the combination starts or stops the lanes, so opening the picker or
+    // switching devices while connected keeps the socket and the device list.
+    const isActive = isPickerOpen || targetDeviceId !== null;
 
     useEffect(() => {
         // Reset the shared sink's per-device queue cache + hydrate backoff
@@ -90,7 +93,7 @@ export const useSessionsPoller = () => {
             sessionsPoller.stop();
             return;
         }
-        if (!targetDeviceId && !isPickerOpen) {
+        if (!isActive) {
             sessionsPoller.stop();
             return;
         }
@@ -141,7 +144,16 @@ export const useSessionsPoller = () => {
             socket?.stop();
             sessionsPoller.stop();
         };
-    }, [authDeviceId, currentServer, isPickerOpen, jellyfinRemoteEnabled, targetDeviceId]);
+    }, [authDeviceId, currentServer, isActive, jellyfinRemoteEnabled]);
+
+    // A freshly opened picker or picked device wants /Sessions now: while the
+    // socket is up the next poll can be 10 s away, longer than the connect
+    // timeout. start() already polls on its own, so skip that first run.
+    const wasActiveRef = useRef(false);
+    useEffect(() => {
+        if (wasActiveRef.current) sessionsPoller.refresh();
+        wasActiveRef.current = isPickerOpen || targetDeviceId !== null;
+    }, [isPickerOpen, targetDeviceId]);
 };
 
 export const SessionsPollerHook = () => {

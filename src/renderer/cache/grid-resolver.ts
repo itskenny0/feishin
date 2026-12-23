@@ -14,11 +14,13 @@
 
 import type { Album, AlbumArtist, Song } from '/@/shared/types/domain-types';
 
-import type { CachedAlbum, CachedFavoriteKind } from './types';
+import type { LibraryCacheDb } from './db';
+import type { CachedFavoriteKind } from './types';
 
 import { isCacheAvailableSync } from './capability';
 import { getActiveCacheDb } from './db';
 import {
+    dropSorted,
     loadAlbumArtistsRows,
     loadAlbumsRows,
     loadArtistsRows,
@@ -34,6 +36,7 @@ import {
     filterPlaylistsLocal,
     filterSongsLocal,
 } from './local-filter';
+import { isMusicFolderScopeActive } from './music-folder-scope';
 
 import {
     AlbumArtistListQuery,
@@ -67,7 +70,13 @@ const logHit = (label: string, count: number, memo?: 'cold' | 'memo'): void => {
 // Build the LRU signature for a list query. The startIndex + limit fields
 // are excluded so every page of the same scroll lands on the same memo
 // entry — pagination becomes a slice on the cached sorted list.
-const memoSignature = (label: string, query: Record<string, unknown>): string => {
+// The database is part of it: a read that began before a server switch may still
+// store its result afterwards.
+const memoSignature = (
+    db: LibraryCacheDb | undefined,
+    label: string,
+    query: Record<string, unknown>,
+): string => {
     const stripped: Record<string, unknown> = {};
     for (const k of Object.keys(query)) {
         if (k === 'startIndex' || k === 'limit') continue;
@@ -75,8 +84,18 @@ const memoSignature = (label: string, query: Record<string, unknown>): string =>
         if (v === undefined) continue;
         stripped[k] = v;
     }
-    return `${label}:${JSON.stringify(stripped)}`;
+    return `${db?.name}:${label}:${JSON.stringify(stripped)}`;
 };
+
+/**
+ * Forget the memoized order of one album list so the next page 0 computes it
+ * again (a new shuffle for RANDOM). The row cache stays.
+ */
+export const forgetAlbumOrder = (query: AlbumListQuery): void =>
+    dropSorted(
+        'albums',
+        memoSignature(getDb(), 'albums', query as unknown as Record<string, unknown>),
+    );
 
 // Apply the (startIndex, limit) slice to a memo-cached sorted result and
 // rebuild the AlbumListResponse-style envelope. Used after a memo hit so
@@ -96,7 +115,7 @@ const paginateMemo = <T>(
 // ---------------------------------------------------------------------------
 
 const readFavoriteIds = async (
-    db: NonNullable<ReturnType<typeof getActiveCacheDb>>,
+    db: LibraryCacheDb,
     itemType: CachedFavoriteKind,
 ): Promise<Set<string>> => {
     // `where('ItemType')` rides the v8 standalone index — Dexie can
@@ -109,7 +128,7 @@ const readFavoriteIds = async (
 // Ids of items with a user rating, for the `hasRating` filter. Ratings live
 // on the same favorites-table rows (Rating column) as the favorite flags.
 const readRatedIds = async (
-    db: NonNullable<ReturnType<typeof getActiveCacheDb>>,
+    db: LibraryCacheDb,
     itemType: CachedFavoriteKind,
 ): Promise<Set<string>> => {
     const rows = await db.favorites.where('ItemType').equals(itemType).toArray();
@@ -121,6 +140,7 @@ const readRatedIds = async (
 export const resolveAlbumPage = async (
     args: BaseArgs<AlbumListQuery>,
 ): Promise<undefined | { items: unknown[]; startIndex: number; totalRecordCount: number }> => {
+    if (isMusicFolderScopeActive()) return undefined;
     const db = getDb();
     if (!db) return undefined;
 
@@ -129,7 +149,7 @@ export const resolveAlbumPage = async (
     // Try the sorted-result memo first. The signature includes every
     // filter field except pagination, so page 1 / page 2 / page 3 of the
     // same scroll all hit the same entry.
-    const sig = memoSignature('albums', query as unknown as Record<string, unknown>);
+    const sig = memoSignature(db, 'albums', query as unknown as Record<string, unknown>);
     const cached = lookupSorted<Album>('albums', sig);
     if (cached) {
         const page = paginateMemo(cached, startIndex, limit);
@@ -138,15 +158,10 @@ export const resolveAlbumPage = async (
     }
 
     // Memo miss — pull the rows (memoized in-JS by `local-cache`) and run
-    // the filter/sort. The single-artist case hits the Dexie index
-    // directly; the unfiltered case shares the JS-heap row cache so the
-    // 50k-row materialisation only happens once per dirty-mark.
-    let rows: CachedAlbum[];
-    if (query.artistIds && query.artistIds.length === 1) {
-        rows = await db.albums.where('AlbumArtistId').equals(query.artistIds[0]).toArray();
-    } else {
-        rows = await loadAlbumsRows(db);
-    }
+    // the filter/sort, so the full-table materialisation only happens once
+    // per dirty-mark. No index shortcut for a single artist: the
+    // AlbumArtistId column holds only the first album artist, not guests.
+    const rows = await loadAlbumsRows(db);
     if (rows.length === 0) return undefined;
 
     const needsFavorites = query.favorite !== undefined || query.sortBy === AlbumListSort.FAVORITED;
@@ -170,6 +185,8 @@ export const resolveAlbumPage = async (
         rows,
     });
     if (out === undefined) return undefined;
+    // An artist without a cached album may just not be synced yet.
+    if (query.artistIds?.length && out.items.length === 0) return undefined;
     storeSorted<Album>('albums', sig, out.items);
     const page = paginateMemo(out.items, startIndex, limit);
     logHit('albums', page.items.length, 'cold');
@@ -183,12 +200,13 @@ export const resolveAlbumPage = async (
 export const resolveAlbumArtistPage = async (
     args: BaseArgs<AlbumArtistListQuery>,
 ): Promise<undefined | { items: unknown[] }> => {
+    if (isMusicFolderScopeActive()) return undefined;
     const db = getDb();
     if (!db) return undefined;
 
     const { limit, query, startIndex } = args;
 
-    const sig = memoSignature('albumArtists', query as unknown as Record<string, unknown>);
+    const sig = memoSignature(db, 'albumArtists', query as unknown as Record<string, unknown>);
     const cached = lookupSorted<AlbumArtist>('albumArtists', sig);
     if (cached) {
         const page = paginateMemo(cached, startIndex, limit);
@@ -222,12 +240,13 @@ export const resolveAlbumArtistPage = async (
 export const resolveArtistPage = async (
     args: BaseArgs<ArtistListQuery>,
 ): Promise<undefined | { items: unknown[] }> => {
+    if (isMusicFolderScopeActive()) return undefined;
     const db = getDb();
     if (!db) return undefined;
 
     const { limit, query, startIndex } = args;
 
-    const sig = memoSignature('artists', query as unknown as Record<string, unknown>);
+    const sig = memoSignature(db, 'artists', query as unknown as Record<string, unknown>);
     const cached = lookupSorted<AlbumArtist>('artists', sig);
     if (cached) {
         const page = paginateMemo(cached, startIndex, limit);
@@ -263,12 +282,13 @@ export const resolveArtistPage = async (
 export const resolveSongPage = async (
     args: BaseArgs<SongListQuery>,
 ): Promise<undefined | { items: unknown[] }> => {
+    if (isMusicFolderScopeActive()) return undefined;
     const db = getDb();
     if (!db) return undefined;
 
     const { limit, query, startIndex } = args;
 
-    const sig = memoSignature('songs', query as unknown as Record<string, unknown>);
+    const sig = memoSignature(db, 'songs', query as unknown as Record<string, unknown>);
     const cached = lookupSorted<Song>('songs', sig);
     if (cached) {
         const page = paginateMemo(cached, startIndex, limit);
@@ -314,6 +334,7 @@ export const resolveSongPage = async (
 export const resolveGenrePage = async (
     args: BaseArgs<GenreListQuery>,
 ): Promise<undefined | { items: unknown[] }> => {
+    if (isMusicFolderScopeActive()) return undefined;
     const db = getDb();
     if (!db) return undefined;
 

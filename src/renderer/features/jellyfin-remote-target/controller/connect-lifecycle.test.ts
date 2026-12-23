@@ -292,6 +292,43 @@ describe('startConnectLifecycle', () => {
         expect(successCall).toBeDefined();
     });
 
+    it.each([false, true])(
+        'an early /Sessions snapshot does not hide a failing transfer (mqtt lane: %s)',
+        async (mqttLane) => {
+            playSpy.mockRejectedValue(new Error('A network error occurred'));
+            setTarget();
+            const onRevert = vi.fn();
+            const mqttTransfer = vi.fn();
+            startConnectLifecycle({
+                deps: {
+                    getPeerIdForJellyfinDeviceId: () => 'peer-1',
+                    getUserId: () => 'user-1',
+                    isMqttLane: () => mqttLane,
+                    mqttTransfer,
+                },
+                deviceId: 'dev-1',
+                deviceName: 'Living Room',
+                onRevert,
+                sessionId: 'sess-1',
+                t,
+                transfer: {
+                    itemIds: ['s1'],
+                    server: jellyfinServer,
+                    startIndex: undefined,
+                    startPositionTicks: 0,
+                },
+            });
+            // The device was picked from a live list, so the first poll finds it
+            // before the POST has failed.
+            useRemoteTargetStore.getState().actions.setStatus('connected');
+            await vi.advanceTimersByTimeAsync(3_200);
+
+            expect(playSpy).toHaveBeenCalledTimes(3);
+            expect(mqttTransfer).toHaveBeenCalledTimes(mqttLane ? 1 : 0);
+            expect(onRevert).toHaveBeenCalledTimes(mqttLane ? 0 : 1);
+        },
+    );
+
     it('attaches immediately over MQTT (no transfer) without waiting on Jellyfin', () => {
         setTarget();
         const onRevert = vi.fn();

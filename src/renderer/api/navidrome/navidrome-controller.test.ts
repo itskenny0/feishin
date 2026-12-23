@@ -46,6 +46,35 @@ describe('NavidromeController.authenticate', () => {
     });
 });
 
+describe('NavidromeController.getAlbumDetail', () => {
+    it('asks the server for the requested page of the tracklist', async () => {
+        const getSongList = vi.fn(async () => ({ body: { data: [] }, status: 200 }));
+        const getAlbumDetail = vi.fn(async () => ({
+            body: { data: { genres: [], id: 'al1', name: 'Album' } },
+            status: 200,
+        }));
+        vi.mocked(ndApiClient).mockReturnValue({
+            getAlbumDetail,
+            getSongList,
+        } as unknown as ReturnType<typeof ndApiClient>);
+        const server = { id: 'srv1', type: ServerType.NAVIDROME } as ServerListItemWithCredential;
+        const apiClientProps = { server, serverId: server.id };
+
+        await NavidromeController.getAlbumDetail({
+            apiClientProps,
+            query: { id: 'al1', limit: 500, startIndex: 500 },
+        });
+        await NavidromeController.getAlbumDetail({ apiClientProps, query: { id: 'al1' } });
+
+        expect(getSongList).toHaveBeenNthCalledWith(1, {
+            query: expect.objectContaining({ _end: 1000, _start: 500 }),
+        });
+        expect(getSongList).toHaveBeenNthCalledWith(2, {
+            query: expect.objectContaining({ _end: 0, _start: 0 }),
+        });
+    });
+});
+
 describe('NavidromeController image uploads', () => {
     const server = {
         id: 'srv1',

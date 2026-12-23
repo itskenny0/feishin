@@ -14,3 +14,10 @@ export const cancelOfflineSync = (): void => {
         console.warn('[offline-media] cancelOfflineSync failed', err);
     });
 };
+
+/** Pause every pending target (the download notification's Pause/Stop). */
+export const pauseAllOfflineSync = (): void => {
+    void offlineManager.pauseAll().catch((err) => {
+        console.warn('[offline-media] pauseAllOfflineSync failed', err);
+    });
+};

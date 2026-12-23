@@ -3,6 +3,7 @@ import isElectron from 'is-electron';
 import { useTranslation } from 'react-i18next';
 
 import { languages } from '/@/i18n/i18n';
+import { invalidateSongLyrics } from '/@/renderer/features/lyrics/api/lyrics-api';
 import { openVisualizerSettingsModal } from '/@/renderer/features/player/utils/open-visualizer-settings-modal';
 import {
     ListConfigBooleanControl,
@@ -47,6 +48,7 @@ export const LyricsSettingsForm = ({ settingsKey }: LyricsSettingsFormProps) => 
                 ...updates,
             },
         });
+        if ('fetch' in updates || 'preferLocalLyrics' in updates) invalidateSongLyrics();
     };
 
     const updateDisplaySetting = (updates: Partial<typeof displaySettings>) => {

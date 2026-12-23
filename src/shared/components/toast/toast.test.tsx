@@ -28,3 +28,12 @@ describe('toast', () => {
         expect(show.mock.calls[0][0].title).toBe('Error');
     });
 });
+
+describe('toast close button', () => {
+    it('does not let the click reach the toast onClick', () => {
+        toast.info({ message: 'Update available', onClick: vi.fn() });
+        const stopPropagation = vi.fn();
+        show.mock.calls[0][0].closeButtonProps.onClick({ stopPropagation });
+        expect(stopPropagation).toHaveBeenCalled();
+    });
+});

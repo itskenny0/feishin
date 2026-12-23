@@ -213,7 +213,7 @@ export const CommandPalette = ({ modalProps }: CommandPaletteProps) => {
                           padding:
                               '0 var(--theme-spacing-md) calc(var(--theme-spacing-md) + max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px)))',
                       }
-                    : { padding: '0' },
+                    : undefined,
                 content: isMobileShell ? { height: '100dvh' } : undefined,
                 // Keep the modal header visible on the mobile shell so
                 // the user has an explicit close X. Lift the header's top

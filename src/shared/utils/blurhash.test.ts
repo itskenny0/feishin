@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { blurHashesDiffer } from '/@/shared/utils/blurhash';
+import { blurHashesDiffer, blurHashToRgba } from '/@/shared/utils/blurhash';
 
 // Real Jellyfin pairs (a track's own Primary image vs. its album's).
 const SAME_ART = 'eHR{.2?b-q%Nxv?Fj]S5a$s;^-kDR%ocR%.9t6xCadR%%2n~IokAoJ';
@@ -34,5 +34,18 @@ describe('blurHashesDiffer', () => {
         expect(blurHashesDiffer('', SAME_ART)).toBe(false);
         expect(blurHashesDiffer('eHR{.2', SAME_ART)).toBe(false);
         expect(blurHashesDiffer(SAME_ART.replace('{', ' '), TRACK_ART)).toBe(false);
+    });
+});
+
+describe('blurHashToRgba', () => {
+    it('renders the average color of a flat hash and the gradient of a detailed one', () => {
+        // One component: every pixel is the DC color (sRGB #ff8000).
+        const flat = blurHashToRgba('00TI:j', 4, 4);
+        expect([...flat.slice(0, 4)]).toEqual([...flat.slice(-4)]);
+
+        const pixels = blurHashToRgba(SAME_ART, 16, 16);
+        expect(pixels).toHaveLength(16 * 16 * 4);
+        expect([...pixels.slice(0, 3)]).not.toEqual([...pixels.slice(-4, -1)]);
+        expect(pixels[3]).toBe(255);
     });
 });

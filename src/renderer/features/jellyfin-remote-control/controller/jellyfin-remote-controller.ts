@@ -13,13 +13,13 @@ const DEFAULT_KEEPALIVE_INTERVAL_MS = 30_000;
 /** Bound the keepalive interval to sane values regardless of server input. */
 const MIN_KEEPALIVE_INTERVAL_MS = 5_000;
 const MAX_KEEPALIVE_INTERVAL_MS = 120_000;
-// Capped at the longest backoff (30s) after RECONNECT_BACKOFF_MS.length - 1
-// attempts. We then keep retrying at the cap forever — but only after a
-// successful socket-open that lasted at least MIN_SUCCESS_UPTIME_MS resets
-// the attempt counter to 0, so a server that comes back online recovers
-// quickly. See scheduleReconnect.
+// Backoff ladder, capped at 30s. After SLOW_RECONNECT_AFTER_ATTEMPTS (about 13
+// minutes) we keep retrying every 5 minutes, so a long outage costs little
+// traffic and the device still returns to 'Play On' by itself. Opening a socket
+// or the browser's `online` event starts the ladder over. See scheduleReconnect.
 const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
-const MAX_RECONNECT_ATTEMPTS = 30;
+const SLOW_RECONNECT_AFTER_ATTEMPTS = 30;
+const SLOW_RECONNECT_MS = 300_000;
 const MIN_SUCCESS_UPTIME_MS = 60_000;
 // Cap incoming WS frames so a misbehaving (or malicious) server can't OOM
 // the renderer by sending arbitrarily large messages. 1 MiB is generous —
@@ -27,7 +27,7 @@ const MIN_SUCCESS_UPTIME_MS = 60_000;
 const MAX_INCOMING_MESSAGE_BYTES = 1_048_576;
 
 // Production logs were leaking the user's Jellyfin auth token via the WS URL
-// (api_key= query param) and every incoming command payload. Gated behind a
+// (apiKey= query param) and every incoming command payload. Gated behind a
 // dev flag so the receiver can still be debugged when something breaks.
 const DEBUG =
     typeof import.meta !== 'undefined' && (import.meta as { env?: { DEV?: boolean } }).env?.DEV;
@@ -43,7 +43,7 @@ const info = (...args: unknown[]) => console.info('[jellyfin-remote]', ...args);
 
 /**
  * Strip the query string from a URL before logging. Jellyfin's WS handshake
- * URL includes the user's api_key — we never want that in DevTools, log
+ * URL includes the user's token - we never want that in DevTools, log
  * files, or crash collectors.
  */
 const safeUrl = (raw: string): string => {
@@ -58,20 +58,7 @@ export interface ControllerStartArgs {
     device: string; // e.g. "Desktop Client"
     deviceId: string;
     dispatcherDeps: DispatcherDeps;
-    /**
-     * Called whenever the server pushes a `Sessions` snapshot. The controller
-     * subscribes via `SessionsStart` on socket open and feeds every snapshot
-     * to this callback. Wired up in the hook to the target-mirror logic so
-     * controller UIs update in real-time instead of waiting on the 2s poll.
-     */
-    onSessionsPayload?: (sessions: unknown[]) => void;
     serverUrl: string;
-    /**
-     * If true, send `SessionsStart` on socket open so the server pushes us
-     * `Sessions` snapshots. Cheap (one ping every 1500 ms server-side) and
-     * the whole point of the WS upgrade vs polling.
-     */
-    subscribeToSessions?: boolean;
     token: string;
     version: string; // e.g. "1.11.0"
 }
@@ -95,6 +82,12 @@ export class JellyfinRemoteController {
      */
     private keepaliveIntervalMs = DEFAULT_KEEPALIVE_INTERVAL_MS;
     private keepaliveTimer: null | ReturnType<typeof setInterval> = null;
+    /**
+     * Play messages are applied one after the other. Each one fetches its songs
+     * first, so without this the PlayLast batches of a long queue could overtake
+     * the PlayNow they belong to and then be wiped by it.
+     */
+    private playQueue: Promise<void> = Promise.resolve();
     private reconnectTimer: null | ReturnType<typeof setTimeout> = null;
     private startArgs: ControllerStartArgs | null = null;
     private ws: null | WebSocket = null;
@@ -107,6 +100,8 @@ export class JellyfinRemoteController {
         this.startArgs = args;
         this.attempt = 0;
         this.capabilitiesSent = false;
+        this.playQueue = Promise.resolve();
+        window.addEventListener('online', this.handleOnline);
 
         await this.postCapabilities(gen);
         if (this.generation !== gen || this.isStopped) return;
@@ -117,6 +112,7 @@ export class JellyfinRemoteController {
         // Invalidate any pending awaits / scheduled work.
         this.generation += 1;
         this.isStopped = true;
+        window.removeEventListener('online', this.handleOnline);
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
@@ -162,7 +158,8 @@ export class JellyfinRemoteController {
         const wsScheme = httpUrl.protocol === 'https:' ? 'wss:' : 'ws:';
         const path = httpUrl.pathname.replace(/\/$/, '') + '/socket';
         const params = new URLSearchParams({
-            api_key: args.token,
+            // Jellyfin 12 no longer accepts the older `api_key` spelling.
+            apiKey: args.token,
             client: args.client,
             device: args.device,
             deviceId: args.deviceId,
@@ -170,6 +167,15 @@ export class JellyfinRemoteController {
         });
         return `${wsScheme}//${httpUrl.host}${path}?${params.toString()}`;
     }
+
+    /** Skip the remaining backoff when the network returns. */
+    private handleOnline = (): void => {
+        if (!this.reconnectTimer) return;
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+        this.attempt = 0;
+        this.scheduleReconnect(this.generation);
+    };
 
     private openSocket(gen: number): void {
         if (this.generation !== gen || !this.startArgs || this.isStopped) return;
@@ -208,19 +214,6 @@ export class JellyfinRemoteController {
             this.attempt = 0;
             this.keepaliveIntervalMs = DEFAULT_KEEPALIVE_INTERVAL_MS;
             this.armKeepalive(socket);
-
-            // Real-time session updates. With SessionsStart the server pushes
-            // us full `/Sessions` snapshots whenever any session changes — no
-            // more 2s polling lag on track changes, position updates, etc.
-            // Data CSV is "<initialDelayMs>,<periodMs>": fire immediately,
-            // then push deltas as they happen.
-            if (args.subscribeToSessions) {
-                try {
-                    socket.send(JSON.stringify({ Data: '0,1500', MessageType: 'SessionsStart' }));
-                } catch (err) {
-                    console.warn('[jellyfin-remote] SessionsStart send failed', err);
-                }
-            }
         };
 
         socket.onmessage = (event) => {
@@ -271,32 +264,20 @@ export class JellyfinRemoteController {
                 debug('received', parsed.MessageType);
             }
 
-            // Sessions snapshot — route to the controller-mirror sink so
-            // device list + target mirror update without waiting for the
-            // 2s poll. Independent of receiver-mode dispatch.
-            if (parsed.MessageType === 'Sessions') {
-                const currentArgs = this.startArgs;
-                if (currentArgs?.onSessionsPayload) {
-                    const data = (parsed as { Data?: unknown }).Data;
-                    if (Array.isArray(data)) {
-                        try {
-                            currentArgs.onSessionsPayload(data as unknown[]);
-                        } catch (err) {
-                            console.error('[jellyfin-remote] sessions sink failed', err);
-                        }
-                    }
-                }
-                return;
-            }
-
             // Read dispatcherDeps fresh each call rather than from the
             // captured `args` so a setting change applied via start() with a
             // new generation never reaches a stale dispatcher.
             const currentArgs = this.startArgs;
             if (!currentArgs) return;
-            dispatchJellyfinMessage(parsed, currentArgs.dispatcherDeps).catch((err) => {
-                console.error('[jellyfin-remote] dispatch failed', err);
-            });
+            const dispatch = async () => {
+                // A queued Play can come up after a stop or a server switch.
+                if (this.generation !== gen) return;
+                await dispatchJellyfinMessage(parsed, currentArgs.dispatcherDeps).catch((err) => {
+                    console.error('[jellyfin-remote] dispatch failed', err);
+                });
+            };
+            if (parsed.MessageType === 'Play') this.playQueue = this.playQueue.then(dispatch);
+            else void dispatch();
         };
 
         socket.onerror = () => {
@@ -314,6 +295,8 @@ export class JellyfinRemoteController {
                 this.keepaliveTimer = null;
             }
             this.ws = null;
+            // The server may have restarted and lost our capabilities.
+            if (openedAt > 0) this.capabilitiesSent = false;
             // Sustained uptime of THIS socket resets the backoff so a server
             // returning from a long outage doesn't get stuck at the 30s cap
             // forever. A socket that never opened (`openedAt === 0`) must not
@@ -364,18 +347,15 @@ export class JellyfinRemoteController {
     private scheduleReconnect(gen: number): void {
         if (this.generation !== gen || this.isStopped) return;
         if (this.reconnectTimer) return;
-        if (this.attempt >= MAX_RECONNECT_ATTEMPTS) {
-            // Give up on this lifecycle to avoid endless background traffic
-            // against an unreachable / mis-configured server. The next
-            // explicit start() call (server switch, settings toggle) starts
-            // a fresh lifecycle and resets the counter.
+        if (this.attempt === SLOW_RECONNECT_AFTER_ATTEMPTS) {
             console.warn(
-                `[jellyfin-remote] giving up after ${MAX_RECONNECT_ATTEMPTS} reconnect attempts`,
+                `[jellyfin-remote] still offline after ${this.attempt} attempts; retrying every ${SLOW_RECONNECT_MS / 60_000} min`,
             );
-            this.isStopped = true;
-            return;
         }
-        const delay = RECONNECT_BACKOFF_MS[Math.min(this.attempt, RECONNECT_BACKOFF_MS.length - 1)];
+        const delay =
+            this.attempt >= SLOW_RECONNECT_AFTER_ATTEMPTS
+                ? SLOW_RECONNECT_MS
+                : RECONNECT_BACKOFF_MS[Math.min(this.attempt, RECONNECT_BACKOFF_MS.length - 1)];
         this.attempt += 1;
         this.reconnectTimer = setTimeout(async () => {
             this.reconnectTimer = null;

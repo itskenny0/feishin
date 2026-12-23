@@ -21,6 +21,24 @@
     transition: outline 0.2s ease;
 }
 
+/*
+ * On phones the alignment and width controls go below the column name. The
+ * right alignment and the rule under each entry show which name they belong to.
+ */
+@media (width <= 767px) {
+    .item {
+        flex-wrap: wrap;
+        row-gap: var(--theme-spacing-xs);
+        border-bottom: 1px solid var(--theme-colors-border);
+    }
+
+    .item .controls {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        margin-left: auto;
+    }
+}
+
 .item.matched {
     outline: 2px solid var(--theme-colors-primary);
     outline-offset: 2px;

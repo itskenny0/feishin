@@ -8,6 +8,7 @@ import styles from './play-queue-list-controls.module.css';
 import { queryKeys } from '/@/renderer/api/query-keys';
 import { SONG_TABLE_COLUMNS } from '/@/renderer/components/item-list/item-table-list/default-columns';
 import { ItemListHandle } from '/@/renderer/components/item-list/types';
+import { useRemoteTargetStore } from '/@/renderer/features/jellyfin-remote-target/store/remote-target-store';
 import { usePlayer } from '/@/renderer/features/player/context/player-context';
 import { useRestoreQueue, useSaveQueue } from '/@/renderer/features/player/hooks/use-queue-restore';
 import { openCreatePrefilledPlaylistModal } from '/@/renderer/features/playlists/components/create-playlist-form';
@@ -69,6 +70,10 @@ export const PlayQueueListControls = ({
     const [overflowTier, setOverflowTier] = useState<OverflowTier>(0);
     const queueInPlaybackOrder = useQueueInPlaybackOrder();
     const isQueueEmpty = usePlayerStoreBase((state) => state.queue.default.length === 0);
+    // While controlling another device the panel lists its queue, but these
+    // actions only work on the local one.
+    const isRemote = useRemoteTargetStore((s) => s.targetDeviceId !== null);
+    const isQueueActionDisabled = isRemote || isQueueEmpty;
 
     useEffect(() => {
         const element = toolbarRef.current;
@@ -150,6 +155,7 @@ export const PlayQueueListControls = ({
     };
 
     const isRestoreBusy = isSavingQueue || Boolean(isFetching);
+    const isSaveDisabled = isRemote || Boolean(isFetching);
     const showTier1Menu = supportsQueue && overflowTier >= 1;
     const showTier2Menu = overflowTier >= 2;
     const showTier3Menu = overflowTier >= 3;
@@ -174,7 +180,7 @@ export const PlayQueueListControls = ({
                 {supportsQueue && (
                     <span className={styles.overflowTier1}>
                         <ActionIcon
-                            disabled={Boolean(isFetching)}
+                            disabled={isSaveDisabled}
                             icon="upload"
                             iconProps={{ size: 'lg' }}
                             loading={isSavingQueue}
@@ -186,7 +192,7 @@ export const PlayQueueListControls = ({
                             variant="subtle"
                         />
                         <ActionIcon
-                            disabled={isRestoreBusy}
+                            disabled={isRemote || isRestoreBusy}
                             icon="download"
                             iconProps={{ size: 'lg' }}
                             loading={Boolean(isFetching)}
@@ -201,7 +207,7 @@ export const PlayQueueListControls = ({
                 )}
                 <span className={styles.overflowTier3}>
                     <ActionIcon
-                        disabled={isQueueEmpty}
+                        disabled={isQueueActionDisabled}
                         icon="mediaShuffle"
                         iconProps={{ size: 'lg' }}
                         onClick={handleShuffleQueue}
@@ -209,7 +215,7 @@ export const PlayQueueListControls = ({
                         variant="subtle"
                     />
                     <ActionIcon
-                        disabled={isQueueEmpty}
+                        disabled={isQueueActionDisabled}
                         icon="delete"
                         iconProps={{ size: 'lg' }}
                         onClick={handleClearQueue}
@@ -219,7 +225,7 @@ export const PlayQueueListControls = ({
                 </span>
                 <span className={styles.overflowTier2}>
                     <ActionIcon
-                        disabled={isQueueEmpty}
+                        disabled={isQueueActionDisabled}
                         icon="goToItem"
                         iconProps={{ size: 'lg' }}
                         onClick={handleJumpToCurrent}
@@ -227,7 +233,7 @@ export const PlayQueueListControls = ({
                         variant="subtle"
                     />
                     <ActionIcon
-                        disabled={isQueueEmpty}
+                        disabled={isQueueActionDisabled}
                         icon="playlistAdd"
                         iconProps={{ size: 'lg' }}
                         onClick={handleCreatePlaylistFromQueue}
@@ -244,14 +250,14 @@ export const PlayQueueListControls = ({
                             {showTier1Menu && (
                                 <>
                                     <DropdownMenu.Item
-                                        disabled={Boolean(isFetching) || isSavingQueue}
+                                        disabled={isSaveDisabled || isSavingQueue}
                                         leftSection={<Icon icon="upload" />}
                                         onClick={() => handleSaveQueue()}
                                     >
                                         {t('player.saveQueueToServer')}
                                     </DropdownMenu.Item>
                                     <DropdownMenu.Item
-                                        disabled={isRestoreBusy}
+                                        disabled={isRemote || isRestoreBusy}
                                         leftSection={<Icon icon="download" />}
                                         onClick={handleRestoreQueue}
                                     >
@@ -262,14 +268,14 @@ export const PlayQueueListControls = ({
                             {showTier3Menu && (
                                 <>
                                     <DropdownMenu.Item
-                                        disabled={isQueueEmpty}
+                                        disabled={isQueueActionDisabled}
                                         leftSection={<Icon icon="mediaShuffle" />}
                                         onClick={handleShuffleQueue}
                                     >
                                         {t('player.shuffle')}
                                     </DropdownMenu.Item>
                                     <DropdownMenu.Item
-                                        disabled={isQueueEmpty}
+                                        disabled={isQueueActionDisabled}
                                         leftSection={<Icon icon="delete" />}
                                         onClick={handleClearQueue}
                                     >
@@ -280,14 +286,14 @@ export const PlayQueueListControls = ({
                             {showTier2Menu && (
                                 <>
                                     <DropdownMenu.Item
-                                        disabled={isQueueEmpty}
+                                        disabled={isQueueActionDisabled}
                                         leftSection={<Icon icon="goToItem" />}
                                         onClick={handleJumpToCurrent}
                                     >
                                         {t('action.goToCurrent')}
                                     </DropdownMenu.Item>
                                     <DropdownMenu.Item
-                                        disabled={isQueueEmpty}
+                                        disabled={isQueueActionDisabled}
                                         leftSection={<Icon icon="playlistAdd" />}
                                         onClick={() => handleCreatePlaylistFromQueue()}
                                     >

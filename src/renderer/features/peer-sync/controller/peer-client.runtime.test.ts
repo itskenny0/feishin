@@ -26,6 +26,8 @@ class FakeMqttClient {
 
     ended = false;
 
+    options: { reconnectPeriod?: number } = {};
+
     publishes: Array<{ opts: unknown; payload: Uint8Array; topic: string }> = [];
 
     subscribes: string[] = [];
@@ -36,6 +38,11 @@ class FakeMqttClient {
         this.ended = true;
         this.connected = false;
         cb?.();
+    }
+
+    fireClose(): void {
+        this.connected = false;
+        this.emit('close');
     }
 
     fireConnect(): void {
@@ -53,6 +60,10 @@ class FakeMqttClient {
     publish(topic: string, payload: Uint8Array, opts: unknown, cb?: (err?: Error) => void): void {
         this.publishes.push({ opts, payload, topic });
         cb?.(undefined);
+    }
+
+    reconnect(): void {
+        this.emit('reconnect');
     }
 
     removeAllListeners(): this {
@@ -181,6 +192,54 @@ describe('peer-sync client lifecycle (C3) + loop-guard (D1)', () => {
         expect(fresh.subscribes).toHaveLength(1);
 
         stopPeerClient();
+    });
+
+    it('does not queue commands while offline', async () => {
+        const { default: mqtt } = await import('mqtt');
+        const { startPeerClient } =
+            await import('/@/renderer/features/peer-sync/controller/peer-client');
+        startPeerClient(baseArgs());
+        // mqtt.js would otherwise replay them on the target after a reconnect.
+        expect(vi.mocked(mqtt.connect).mock.lastCall?.[1]).toMatchObject({ queueQoSZero: false });
+    });
+
+    it('uses native keepalive timers on Android only', async () => {
+        const { getTimerVariant } =
+            await import('/@/renderer/features/peer-sync/controller/peer-client');
+        expect(getTimerVariant()).toBe('auto');
+        vi.stubGlobal('Capacitor', { getPlatform: () => 'android' });
+        expect(getTimerVariant()).toBe('native');
+        vi.unstubAllGlobals();
+    });
+
+    it('backs off while the broker is unreachable and retries at once when back online', async () => {
+        const { startPeerClient, stopPeerClient } =
+            await import('/@/renderer/features/peer-sync/controller/peer-client');
+        startPeerClient(baseArgs());
+        const client = fakeClients[0];
+        const reconnect = vi.spyOn(client, 'reconnect');
+
+        const periods = Array.from({ length: 5 }, () => {
+            client.fireClose();
+            return client.options.reconnectPeriod;
+        });
+        expect(periods).toEqual([8_000, 16_000, 32_000, 60_000, 60_000]);
+
+        window.dispatchEvent(new Event('online'));
+        expect(client.options.reconnectPeriod).toBe(4_000);
+        expect(reconnect).toHaveBeenCalledTimes(1);
+        // An attempt is running now; a second one would open a parallel stream.
+        window.dispatchEvent(new Event('online'));
+        expect(reconnect).toHaveBeenCalledTimes(1);
+
+        // A drop after a working connection retries at the normal pace.
+        client.fireConnect();
+        client.fireClose();
+        expect(client.options.reconnectPeriod).toBe(4_000);
+
+        stopPeerClient();
+        window.dispatchEvent(new Event('online'));
+        expect(reconnect).toHaveBeenCalledTimes(1);
     });
 
     it('D1: publishOwnState is suppressed while the inbound-apply window is open', async () => {

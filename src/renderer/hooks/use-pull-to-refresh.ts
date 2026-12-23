@@ -2,6 +2,8 @@ import { RefObject, useEffect, useState } from 'react';
 
 import { triggerHaptic } from '/@/renderer/hooks/use-haptic';
 
+const AXIS_LOCK_PX = 4;
+
 /**
  * iOS/Android-style pull-to-refresh gesture detector.
  *
@@ -43,17 +45,15 @@ export const usePullToRefresh = (
         const el = targetRef.current;
         if (!el) return;
 
+        let startX = 0;
         let startY = 0;
+        // Set once the finger has clearly moved down more than sideways, so
+        // later sideways drift does not cancel a real pull.
+        let isVerticalPull = false;
         let lastDeltaY = 0;
         let active = false;
         let armed = false;
         let primaryPointerId: null | number = null;
-        // True once this effect has been torn down (unmount / dep change). The
-        // pointer-up handler is async — it awaits onRefresh() — so without this
-        // guard its `finally` setRefreshing(false)/setDistance(0) can run after
-        // the hook unmounted (e.g. the user navigates away while a slow refetch
-        // is still in flight), setting state on an unmounted component.
-        let disposed = false;
         // Track every concurrent touch pointer so a second finger landing
         // mid-pull disarms the gesture cleanly (pinch / two-finger scroll
         // should NEVER be interpreted as refresh, otherwise the indicator
@@ -66,6 +66,21 @@ export const usePullToRefresh = (
             primaryPointerId = null;
             lastDeltaY = 0;
             setDistance(0);
+        };
+
+        // Decides the axis from the first few px; a sideways swipe is dropped
+        // so the row under the finger can scroll.
+        const isPulling = (clientX: number, clientY: number) => {
+            if (isVerticalPull) return true;
+            const dx = Math.abs(clientX - startX);
+            const dy = Math.abs(clientY - startY);
+            if (Math.max(dx, dy) < AXIS_LOCK_PX) return dy > dx;
+            if (dx > dy) {
+                reset();
+                return false;
+            }
+            isVerticalPull = true;
+            return true;
         };
 
         const handlePointerDown = (event: PointerEvent) => {
@@ -100,7 +115,9 @@ export const usePullToRefresh = (
             const rect = el.getBoundingClientRect();
             if (event.clientY - rect.top > 96) return;
 
+            startX = event.clientX;
             startY = event.clientY;
+            isVerticalPull = false;
             lastDeltaY = 0;
             active = true;
             armed = false;
@@ -124,6 +141,7 @@ export const usePullToRefresh = (
                 reset();
                 return;
             }
+            if (!isPulling(event.clientX, event.clientY)) return;
             // Apply a 0.55 resistance factor so the rubber-band feels weighty
             // rather than 1:1 with the finger.
             const eased = Math.min(triggerPx * 1.6, deltaY * 0.55);
@@ -153,10 +171,10 @@ export const usePullToRefresh = (
                 try {
                     await onRefresh();
                 } finally {
-                    if (!disposed) {
-                        setRefreshing(false);
-                        setDistance(0);
-                    }
+                    // Also after a teardown: `disabled` can flip while the
+                    // refresh runs, and the caller stays mounted.
+                    setRefreshing(false);
+                    setDistance(0);
                     lastDeltaY = 0;
                 }
             } else {
@@ -183,7 +201,8 @@ export const usePullToRefresh = (
         // down from the top) keeps the gesture ours; moving up still scrolls.
         const handleTouchMove = (event: TouchEvent) => {
             if (!active || event.touches.length !== 1 || !event.cancelable) return;
-            if (event.touches[0].clientY - startY > 0) event.preventDefault();
+            const { clientX, clientY } = event.touches[0];
+            if (clientY - startY > 0 && isPulling(clientX, clientY)) event.preventDefault();
         };
 
         el.addEventListener('pointerdown', handlePointerDown, { passive: true });
@@ -193,7 +212,7 @@ export const usePullToRefresh = (
         el.addEventListener('pointercancel', handlePointerCancel, { passive: true });
 
         return () => {
-            disposed = true;
+            if (active) setDistance(0);
             el.removeEventListener('pointerdown', handlePointerDown);
             el.removeEventListener('touchmove', handleTouchMove);
             el.removeEventListener('pointermove', handlePointerMove);

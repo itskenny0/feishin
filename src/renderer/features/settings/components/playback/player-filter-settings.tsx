@@ -30,6 +30,7 @@ import { NumberInput } from '/@/shared/components/number-input/number-input';
 import { Select } from '/@/shared/components/select/select';
 import { Stack } from '/@/shared/components/stack/stack';
 import { TextInput } from '/@/shared/components/text-input/text-input';
+import { Text } from '/@/shared/components/text/text';
 
 type FilterFieldConfig = {
     label: string;
@@ -128,30 +129,29 @@ const getOperatorsForFieldType = (
         return t(operatorKeyMap[operator] || operator);
     };
 
+    // The shared lists also hold smart-playlist operators the queue filter can't apply.
+    const isSupported = (op: { value: string }) =>
+        op.value !== 'isMissing' && op.value !== 'isPresent';
+
     switch (type) {
         case 'boolean': {
-            return (
-                NDSongQueryBooleanOperators as { label: string; value: PlayerFilterOperator }[]
-            ).map((op) => ({
-                label: translateOperator(op.value),
-                value: op.value,
-            }));
+            return (NDSongQueryBooleanOperators as { value: PlayerFilterOperator }[])
+                .filter(isSupported)
+                .map((op) => ({
+                    label: translateOperator(op.value),
+                    value: op.value,
+                }));
         }
         case 'date': {
-            return (
-                NDSongQueryDateOperators as { label: string; value: PlayerFilterOperator }[]
-            ).map((op) => ({
+            return (NDSongQueryDateOperators as { value: PlayerFilterOperator }[]).map((op) => ({
                 label: translateOperator(op.value),
                 value: op.value,
             }));
         }
         case 'number': {
             const numberOperators = (
-                NDSongQueryNumberOperators as {
-                    label: string;
-                    value: PlayerFilterOperator;
-                }[]
-            ).filter((op) => op.value !== 'inTheRange');
+                NDSongQueryNumberOperators as { value: PlayerFilterOperator }[]
+            ).filter((op) => op.value !== 'inTheRange' && isSupported(op));
             return numberOperators.map((op) => ({
                 label: translateOperator(op.value),
                 value: op.value,
@@ -159,7 +159,9 @@ const getOperatorsForFieldType = (
         }
         case 'string': {
             const stringOperators = [
-                ...(NDSongQueryStringOperators as { label: string; value: PlayerFilterOperator }[]),
+                ...(NDSongQueryStringOperators as { value: PlayerFilterOperator }[]).filter(
+                    isSupported,
+                ),
                 { label: 'matches regex', value: 'regex' as PlayerFilterOperator },
             ];
             return stringOperators.map((op) => ({
@@ -245,16 +247,23 @@ const FilterValueInput = ({
                     width="30%"
                 />
             );
-        case 'number':
+        case 'number': {
+            // Stored in milliseconds like song.duration, edited in seconds
+            const scale = field === 'duration' ? 1000 : 1;
+
             return (
                 <NumberInput
                     disabled={disabled}
-                    onChange={(e) => onChange(Number(e) || 0)}
+                    onChange={(e) => onChange(Math.round((Number(e) || 0) * scale))}
+                    rightSection={field === 'duration' ? <Text size="xs">s</Text> : undefined}
                     size="sm"
-                    value={value !== undefined && value !== null ? Number(value) : undefined}
+                    value={
+                        value !== undefined && value !== null ? Number(value) / scale : undefined
+                    }
                     width="30%"
                 />
             );
+        }
         case 'string':
         default:
             return (

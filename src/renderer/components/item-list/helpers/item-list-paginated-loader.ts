@@ -156,7 +156,7 @@ export const useItemListPaginatedLoader = ({
                                     });
                                     writeSnapshot(queryKey, fresh);
                                     queryClient.setQueryData(queryKey, fresh);
-                                    void applyListPageToCache(itemType, fresh.items);
+                                    void applyListPageToCache(itemType, fresh.items, serverId);
                                 } catch (err) {
                                     if ((err as Error)?.name !== 'AbortError') {
                                         console.info(
@@ -183,7 +183,7 @@ export const useItemListPaginatedLoader = ({
             writeSnapshot(queryKey, result);
             // Write-through so sync-first reads and the next cold start see
             // the freshly fetched page.
-            void applyListPageToCache(itemType, result.items);
+            void applyListPageToCache(itemType, result.items, serverId);
             return result;
         },
         queryKey,

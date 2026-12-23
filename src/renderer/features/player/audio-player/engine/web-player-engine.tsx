@@ -1,7 +1,14 @@
 import type { RefObject } from 'react';
 import type ReactPlayer from 'react-player';
 
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useImperativeHandle,
+    useLayoutEffect,
+    useRef,
+    useState,
+} from 'react';
 
 import {
     mediaErrorLabel,
@@ -56,6 +63,25 @@ const NETWORK_RETRY_DELAY_MS = 2000;
 // never receives a value outside [0, 1] (throws IndexSizeError in some engines)
 const normalizeVolume = (volume: number) => {
     return Math.min(1, Math.max(0, volume / 100 || 0));
+};
+
+// load() rewinds the element to 0. A position set before the metadata arrives becomes
+// the start position, so a reload after a network error continues where it broke off.
+const reloadAtPosition = (audio: HTMLMediaElement) => {
+    const position = audio.currentTime;
+    audio.load();
+    if (position > 0) {
+        audio.currentTime = position;
+    }
+};
+
+// The start position outlives a src change if no metadata ever arrived (the reload failed
+// too), and would then make the next song start in the middle.
+const clearStartPosition = (player: null | ReactPlayer) => {
+    const audio = player?.getInternalPlayer();
+    if (audio instanceof HTMLMediaElement && audio.currentTime > 0) {
+        audio.currentTime = 0;
+    }
 };
 
 // Credits: https://gist.github.com/novwhisky/8a1a0168b94f3b6abfaa?permalink_comment_id=1551393#gistcomment-1551393
@@ -250,7 +276,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
                     networkRetryTimerRef.current = setTimeout(() => {
                         networkRetryTimerRef.current = null;
                         pauseBothPlayers();
-                        audio.load();
+                        reloadAtPosition(audio);
                         audio.play().catch(() => {
                             logger.error('Playback error, retries exhausted', {
                                 code,
@@ -290,6 +316,10 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
             }
         };
     };
+
+    // Layout effects, so they run before the new src can load its metadata.
+    useLayoutEffect(() => clearStartPosition(player1Ref.current), [src1]);
+    useLayoutEffect(() => clearStartPosition(player2Ref.current), [src2]);
 
     useEffect(() => {
         networkRetryCount1.current = 0;
@@ -365,7 +395,7 @@ export const WebPlayerEngine = (props: WebPlayerEngineProps) => {
         const active = activeRef.current?.getInternalPlayer();
         if (active instanceof HTMLAudioElement && active.error) {
             (playerNum === 1 ? networkRetryCount1 : networkRetryCount2).current = 0;
-            active.load();
+            reloadAtPosition(active);
             active.play().catch(() => {
                 // Still failing (e.g. network down) — the onError handler logs
                 // it and the retry loop takes over; nothing more to do here.

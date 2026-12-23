@@ -1,9 +1,9 @@
 import { motion } from 'motion/react';
 import { cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import styles from './play-button-group.module.css';
 
-import i18n from '/@/i18n/i18n';
 import { PlayButton } from '/@/renderer/features/shared/components/play-button';
 import { AppIconSelection } from '/@/shared/components/icon/icon';
 import { Portal } from '/@/shared/components/portal/portal';
@@ -15,56 +15,12 @@ import { Play } from '/@/shared/types/types';
 
 const playButtons: {
     icon: AppIconSelection;
-    label: React.ReactNode | string;
     secondary: boolean;
     type: Play;
 }[] = [
-    {
-        icon: 'mediaPlayNext',
-        label: (
-            <Stack gap="xs" justify="center">
-                <Text fw={500} ta="center">
-                    {i18n.t('player.addNext')}
-                </Text>
-                <Text fw={500} isMuted size="xs" ta="center">
-                    {i18n.t('player.holdToShuffle')}
-                </Text>
-            </Stack>
-        ),
-
-        secondary: true,
-        type: Play.NEXT,
-    },
-    {
-        icon: 'mediaPlay',
-        label: (
-            <Stack gap="xs" justify="center">
-                <Text fw={500} ta="center">
-                    {i18n.t('player.play')}
-                </Text>
-                <Text fw={500} isMuted size="xs" ta="center">
-                    {i18n.t('player.holdToShuffle')}
-                </Text>
-            </Stack>
-        ),
-        secondary: false,
-        type: Play.NOW,
-    },
-    {
-        icon: 'mediaPlayLast',
-        label: (
-            <Stack gap="xs" justify="center">
-                <Text fw={500} ta="center">
-                    {i18n.t('player.addLast')}
-                </Text>
-                <Text fw={500} isMuted size="xs" ta="center">
-                    {i18n.t('player.holdToShuffle')}
-                </Text>
-            </Stack>
-        ),
-        secondary: true,
-        type: Play.LAST,
-    },
+    { icon: 'mediaPlayNext', secondary: true, type: Play.NEXT },
+    { icon: 'mediaPlay', secondary: false, type: Play.NOW },
+    { icon: 'mediaPlayLast', secondary: true, type: Play.LAST },
 ];
 
 export const LONG_PRESS_PLAY_BEHAVIOR = {
@@ -73,20 +29,23 @@ export const LONG_PRESS_PLAY_BEHAVIOR = {
     [Play.NOW]: Play.SHUFFLE,
 };
 
-const PLAY_BEHAVIOR_TO_LABEL = {
-    [Play.LAST]: i18n.t('player.addLast'),
-    [Play.NEXT]: i18n.t('player.addNext'),
-    [Play.NOW]: i18n.t('player.play'),
+// Keys, not text: this module loads before the user's language does.
+const PLAY_BEHAVIOR_TO_LABEL_KEY = {
+    [Play.LAST]: 'player.addLast',
+    [Play.NEXT]: 'player.addNext',
+    [Play.NOW]: 'player.play',
 };
 
-const TooltipLabel = ({ label }: { label: React.ReactNode | string; type: Play }) => {
+const TooltipLabel = ({ type }: { type: Play }) => {
+    const { t } = useTranslation();
+
     return (
         <Stack gap="xs" justify="center">
             <Text fw={500} ta="center">
-                {label}
+                {t(PLAY_BEHAVIOR_TO_LABEL_KEY[type])}
             </Text>
             <Text fw={500} isMuted size="xs" ta="center">
-                {i18n.t('player.holdToShuffle')}
+                {t('player.holdToShuffle')}
             </Text>
         </Stack>
     );
@@ -101,18 +60,17 @@ export const PlayTooltip = ({
     disabled?: boolean;
     type: Play;
 }) => {
+    const { t } = useTranslation();
+
     // The rich tooltip is JSX, so the icon-only button inside would otherwise
     // have no accessible name. Name it after the action unless it has one.
     const named =
         isValidElement<{ 'aria-label'?: string }>(children) && !children.props['aria-label']
-            ? cloneElement(children, { 'aria-label': PLAY_BEHAVIOR_TO_LABEL[type] })
+            ? cloneElement(children, { 'aria-label': t(PLAY_BEHAVIOR_TO_LABEL_KEY[type]) })
             : children;
 
     return (
-        <Tooltip
-            disabled={disabled}
-            label={<TooltipLabel label={PLAY_BEHAVIOR_TO_LABEL[type]} type={type} />}
-        >
+        <Tooltip disabled={disabled} label={<TooltipLabel type={type} />}>
             {named}
         </Tooltip>
     );
@@ -136,7 +94,7 @@ export const PlayButtonGroup = ({ loading, onPlay }: PlayButtonGroupProps) => {
         <div className={styles.playButtonGroup}>
             <Tooltip.Group>
                 {playButtons.map((button) => (
-                    <Tooltip key={button.type} label={button.label}>
+                    <Tooltip key={button.type} label={<TooltipLabel type={button.type} />}>
                         <PlayButton
                             fill={button.type === Play.NOW}
                             icon={button.icon}
@@ -340,10 +298,13 @@ export const PlayButtonGroupPopover = ({
 
     // Keyboard support: focus moves into the popover when it opens, Escape
     // closes it, and focus goes back to the trigger if it was inside on close.
+    // Both wait for the position: until then the popover is not rendered
+    // (portal) or is display:none, and neither can take or hold focus.
+    const isPositioned = triggerRect !== null;
+
     useEffect(() => {
-        const frame = requestAnimationFrame(() => playNowRef.current?.focus());
-        return () => cancelAnimationFrame(frame);
-    }, []);
+        if (isPositioned) playNowRef.current?.focus();
+    }, [isPositioned]);
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
@@ -361,7 +322,7 @@ export const PlayButtonGroupPopover = ({
         return () => {
             if (popover?.contains(document.activeElement)) trigger?.focus();
         };
-    }, [triggerRef]);
+    }, [isPositioned, triggerRef]);
 
     useClickOutside(
         () => {
@@ -428,7 +389,7 @@ export const PlayButtonGroupPopover = ({
 
                     return (
                         <motion.div key={button.type} variants={combinedVariants}>
-                            <Tooltip label={button.label}>
+                            <Tooltip label={<TooltipLabel type={button.type} />}>
                                 <PlayButton
                                     fill={button.type === Play.NOW}
                                     icon={button.icon}

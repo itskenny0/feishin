@@ -44,6 +44,8 @@ export enum JFSongListSort {
     RECENTLY_ADDED = 'DateCreated,SortName',
     RECENTLY_PLAYED = 'DatePlayed,SortName',
     RELEASE_DATE = 'PremiereDate,AlbumArtist,Album,SortName',
+    // Most audio has no community rating, so play count breaks the ties.
+    TOP_RATED = 'CommunityRating,PlayCount,SortName',
 }
 
 export enum JFSortOrder {
@@ -652,6 +654,7 @@ const songListSort = {
     RECENTLY_ADDED: 'DateCreated,SortName',
     RECENTLY_PLAYED: 'DatePlayed,SortName',
     RELEASE_DATE: 'PremiereDate,AlbumArtist,Album,SortName',
+    TOP_RATED: 'CommunityRating,PlayCount,SortName',
 } as const;
 
 const songListParameters = paginationParameters.merge(
@@ -796,6 +799,10 @@ const favorite = z.object({
 });
 
 const favoriteParameters = z.object({});
+
+const markPlayedParameters = z.object({
+    datePlayed: z.string(),
+});
 
 const searchParameters = paginationParameters.merge(baseParameters);
 
@@ -964,6 +971,7 @@ export const jfType = {
         genreList: genreListParameters,
         getQueue: getQueueParameters,
         getSessions: getSessionsParameters,
+        markPlayed: markPlayedParameters,
         musicFolderList: musicFolderListParameters,
         playlistDetail: playlistDetailParameters,
         playlistList: playlistListParameters,

@@ -1,21 +1,6 @@
 import { ipcMain } from 'electron';
 
 import { store } from '../settings';
-import {
-    convertFurigana,
-    convertFuriganaFragment,
-    convertRomaji,
-    convertRomajiTokens,
-    parseLyricsTextTokens,
-} from './furigana';
-import { getLyricsBySongId as getGenius, getSearchResults as searchGenius } from './genius';
-import { getLyricsBySongId as getLrcLib, getSearchResults as searchLrcLib } from './lrclib';
-import { getLyricsBySongId as getNetease, getSearchResults as searchNetease } from './netease';
-import { orderSearchResults } from './shared';
-import {
-    getLyricsBySongId as getSimpMusic,
-    getSearchResults as searchSimpMusic,
-} from './simpmusic';
 
 import log from '/@/main/logger';
 import { Song } from '/@/shared/types/domain-types';
@@ -75,18 +60,21 @@ type SearchFetcher = (
     params: LyricSearchQuery,
 ) => Promise<InternetProviderLyricSearchResponse[] | null>;
 
+// The providers and the Japanese conversion pull in slow packages (axios, cheerio, fuse.js,
+// kuroshiro), so they are loaded on first use instead of delaying the window.
 const SEARCH_FETCHERS: Record<LyricSource, SearchFetcher> = {
-    [LyricSource.GENIUS]: searchGenius,
-    [LyricSource.LRCLIB]: searchLrcLib,
-    [LyricSource.NETEASE]: searchNetease,
-    [LyricSource.SIMPMUSIC]: searchSimpMusic,
+    [LyricSource.GENIUS]: async (params) => (await import('./genius')).getSearchResults(params),
+    [LyricSource.LRCLIB]: async (params) => (await import('./lrclib')).getSearchResults(params),
+    [LyricSource.NETEASE]: async (params) => (await import('./netease')).getSearchResults(params),
+    [LyricSource.SIMPMUSIC]: async (params) =>
+        (await import('./simpmusic')).getSearchResults(params),
 };
 
 const GET_FETCHERS: Record<LyricSource, GetFetcher> = {
-    [LyricSource.GENIUS]: getGenius,
-    [LyricSource.LRCLIB]: getLrcLib,
-    [LyricSource.NETEASE]: getNetease,
-    [LyricSource.SIMPMUSIC]: getSimpMusic,
+    [LyricSource.GENIUS]: async (id) => (await import('./genius')).getLyricsBySongId(id),
+    [LyricSource.LRCLIB]: async (id) => (await import('./lrclib')).getLyricsBySongId(id),
+    [LyricSource.NETEASE]: async (id) => (await import('./netease')).getLyricsBySongId(id),
+    [LyricSource.SIMPMUSIC]: async (id) => (await import('./simpmusic')).getLyricsBySongId(id),
 };
 
 const MAX_CACHED_ITEMS = 10;
@@ -147,22 +135,18 @@ const getRemoteLyrics = async (song: Song) => {
         return null;
     }
 
+    const { orderSearchResults } = await import('./shared');
     const rankedResults = orderSearchResults({
         params,
         results: allSearchResults,
     });
 
-    const bestMatch = rankedResults[0];
+    // Score is 0-1 where 0 = perfect match, 1 = worst match. Synced results rank first
+    // whatever their score, so a poor synced one must not hide a good match behind it.
+    const matchThreshold = 0.55;
+    const bestMatch = rankedResults.find((result) => (result.score ?? 1) <= matchThreshold);
 
     if (!bestMatch) {
-        return null;
-    }
-
-    // Score is 0-1 where 0 = perfect match, 1 = worst match
-    const matchThreshold = 0.55;
-    const matchScore = bestMatch.score ?? 1;
-
-    if (matchScore > matchThreshold) {
         return null;
     }
 
@@ -246,21 +230,21 @@ ipcMain.handle('lyric-by-remote-id', async (_event, params: LyricGetQuery) => {
 });
 
 ipcMain.handle('lyric-convert-furigana', async (_event, text: string) => {
-    return await convertFurigana(text);
+    return (await import('./furigana')).convertFurigana(text);
 });
 
 ipcMain.handle('lyric-convert-furigana-fragment', async (_event, text: string) => {
-    return await convertFuriganaFragment(text);
+    return (await import('./furigana')).convertFuriganaFragment(text);
 });
 
 ipcMain.handle('lyric-parse-text-tokens', async (_event, text: string) => {
-    return await parseLyricsTextTokens(text);
+    return (await import('./furigana')).parseLyricsTextTokens(text);
 });
 
 ipcMain.handle('lyric-convert-romaji', async (_event, text: string) => {
-    return await convertRomaji(text);
+    return (await import('./furigana')).convertRomaji(text);
 });
 
 ipcMain.handle('lyric-convert-romaji-tokens', async (_event, text: string) => {
-    return await convertRomajiTokens(text);
+    return (await import('./furigana')).convertRomajiTokens(text);
 });

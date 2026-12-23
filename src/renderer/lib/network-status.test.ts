@@ -6,6 +6,7 @@ import {
     getIsOnline,
     markServerReachable,
     markServerUnreachable,
+    registerReachabilityProbe,
     subscribeIsOnline,
     useIsOnline,
 } from './network-status';
@@ -139,5 +140,19 @@ describe('useIsOnline', () => {
             markServerUnreachable();
         });
         expect(result.current).toBe(true);
+    });
+});
+
+// Last: a registered probe stays registered for the rest of the file.
+describe('reachability probe', () => {
+    it('asks the server right after a failed request instead of waiting for the interval', async () => {
+        setNavigatorOnline(true);
+        markServerReachable();
+        const probe = vi.fn(async () => true);
+        registerReachabilityProbe(probe);
+        markServerUnreachable();
+        expect(getIsOnline()).toBe(false);
+        await vi.waitFor(() => expect(getIsOnline()).toBe(true), { timeout: 1000 });
+        expect(probe).toHaveBeenCalledTimes(1);
     });
 });

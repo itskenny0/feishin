@@ -7,6 +7,7 @@ import type { EntityType, HydrationState, OfflineTargetStatus } from './types';
 
 export interface CacheStoreActions {
     actions: {
+        resetServerState: () => void;
         setActiveServer: (s: CacheStoreState['activeServer']) => void;
         setBytesUsed: (n: number | undefined) => void;
         setCacheAvailable: (v: boolean) => void;
@@ -155,6 +156,9 @@ export interface SweepProgress {
     // (or attempting) progress.
     paused?: 'offline';
     phase?: 'fetching' | 'processing';
+    // Rows this sweep wrote so far. Only set right after a page committed; when
+    // it is missing (first page, pause, abort mid-page) assume rows changed.
+    rowsWritten?: number;
     startedAt: number;
     total: number | undefined;
 }
@@ -163,6 +167,13 @@ export const useCacheStore = createWithEqualityFn<CacheStoreActions & CacheStore
     devtools(
         immer((set) => ({
             actions: {
+                // Everything in here that describes one server's library.
+                resetServerState: () =>
+                    set((st) => {
+                        st.activeServer = undefined;
+                        st.entityCounts = {};
+                        st.hydrationStates = {};
+                    }),
                 setActiveServer: (s) =>
                     set((st) => {
                         st.activeServer = s;

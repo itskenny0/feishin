@@ -53,6 +53,7 @@ export const DevicePickerButton = () => {
                     icon="remoteDevice"
                     iconProps={{ size: 'lg', style: { color } }}
                     onClick={() => setOpened((v) => !v)}
+                    stopsPropagation
                     tooltip={{ label: ariaLabel }}
                     variant="default"
                 />

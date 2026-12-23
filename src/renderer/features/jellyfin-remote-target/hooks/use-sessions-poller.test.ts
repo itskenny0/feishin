@@ -1,4 +1,4 @@
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sessionsPoller } from '/@/renderer/features/jellyfin-remote-target/controller/sessions-poller';
@@ -100,6 +100,31 @@ describe('useSessionsPoller — bug 1: no auto-restore on launch', () => {
         useRemoteTargetStore.getState().actions.setPickerOpen(true);
         rerender();
         expect(startSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the poller running when the picker toggles or the target changes', () => {
+        const refreshSpy = vi.spyOn(sessionsPoller, 'refresh').mockImplementation(() => {});
+        const { actions } = useRemoteTargetStore.getState();
+        const setTarget = (deviceId: string) =>
+            actions.setTarget({ capabilities: [], deviceId, deviceName: 'X', sessionId: 's' });
+        useAuthStore.setState({ currentServer: jellyfinServer });
+        renderHook(() => useSessionsPoller());
+        stopSpy.mockClear();
+
+        act(() => setTarget('dev-1'));
+        // start() polls by itself.
+        expect(refreshSpy).not.toHaveBeenCalled();
+        act(() => actions.setPickerOpen(true));
+        expect(refreshSpy).toHaveBeenCalledTimes(1);
+        act(() => setTarget('dev-2'));
+        expect(refreshSpy).toHaveBeenCalledTimes(2);
+        act(() => actions.setPickerOpen(false));
+        expect(startSpy).toHaveBeenCalledTimes(1);
+        expect(stopSpy).not.toHaveBeenCalled();
+
+        act(() => actions.clearTarget());
+        expect(stopSpy).toHaveBeenCalled();
+        refreshSpy.mockRestore();
     });
 
     it('stops the poller when no Jellyfin server is signed in', () => {

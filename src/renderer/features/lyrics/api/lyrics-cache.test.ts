@@ -27,8 +27,10 @@ interface CachedSwrArgs<T> {
 }
 
 const mocks = vi.hoisted(() => ({
+    internetLyrics: { current: null as unknown },
     jfLyrics: { current: 'plain lyrics line' as unknown },
     lastSwr: { current: undefined as CachedSwrArgs<any> | undefined },
+    lyricsSettings: { current: { fetch: false, preferLocalLyrics: false } },
     prevQueryData: { current: undefined as unknown },
     serverFeature: { current: 'lyricsSingleStructured' },
     structuredLyrics: { current: undefined as unknown },
@@ -75,15 +77,26 @@ vi.mock('/@/renderer/cache', () => ({
 vi.mock('/@/renderer/store', () => ({
     getServerById: () => ({ name: 'Test Server', type: 'jellyfin' }),
     useSettingsStore: {
-        getState: () => ({ lyrics: { fetch: false, preferLocalLyrics: false } }),
+        getState: () => ({ lyrics: mocks.lyricsSettings.current }),
     },
 }));
 
 vi.mock('/@/renderer/lib/react-query', () => ({
-    queryClient: { getQueryData: () => mocks.prevQueryData.current },
+    queryClient: {
+        getQueryData: () => mocks.prevQueryData.current,
+        setQueryData: (_key: unknown, update: (prev: unknown) => unknown) => {
+            mocks.prevQueryData.current = update(mocks.prevQueryData.current);
+        },
+    },
 }));
 
-vi.mock('is-electron', () => ({ default: () => false }));
+vi.mock('is-electron', () => {
+    // The internet providers are reached over Electron IPC.
+    Object.assign(window, {
+        api: { lyrics: { getRemoteLyricsBySong: async () => mocks.internetLyrics.current } },
+    });
+    return { default: () => true };
+});
 
 vi.mock('/@/shared/api/utils', () => ({
     hasFeature: (_server: unknown, feature: string) => feature === mocks.serverFeature.current,
@@ -143,6 +156,57 @@ beforeEach(() => {
     mocks.serverFeature.current = 'lyricsSingleStructured';
     mocks.structuredLyrics.current = undefined;
     mocks.jfLyrics.current = 'plain lyrics line';
+    mocks.internetLyrics.current = null;
+    mocks.lyricsSettings.current = { fetch: false, preferLocalLyrics: false };
+});
+
+const row = (lyrics: string, remote: boolean) =>
+    ({
+        Payload: { artist: 'Artist', lyrics, name: 'Song A', remote, source: 'x' },
+        SongId: 'song-1',
+    }) as CachedLyrics;
+
+const captureSwr = async () => {
+    const options = lyricsQueries.songLyrics(
+        { options: {}, query: { songId: 'song-1' }, serverId: 'srv1' },
+        song(),
+    );
+    await options.queryFn!({ signal: undefined } as never);
+    return mocks.lastSwr.current!;
+};
+
+describe('lyrics cache and the local lyrics preference', () => {
+    it.each([
+        ['swaps in an internet match when internet lyrics win', false, 'internet', 'internet'],
+        ['keeps the server lyric when no provider matches', false, null, 'server'],
+        ['keeps the server lyric when local lyrics are preferred', true, 'internet', 'server'],
+    ])('%s', async (_label, preferLocalLyrics, internet, expected) => {
+        const swr = await captureSwr();
+        const { db, lyrics } = makeDb();
+        lyrics.rows.set('song-1', row('server', false));
+        mocks.lyricsSettings.current = { fetch: true, preferLocalLyrics };
+        mocks.internetLyrics.current = internet && { lyrics: internet, remote: true };
+
+        const cached = await swr.fromCache!(db);
+        expect(cached.selected.lyrics).toBe('server');
+
+        mocks.prevQueryData.current = cached;
+        await new Promise((resolve) => setTimeout(resolve));
+        expect((mocks.prevQueryData.current as typeof cached).selected.lyrics).toBe(expected);
+    });
+
+    it('keeps a cached server lyric over an automatic match, not over a chosen one', async () => {
+        const swr = await captureSwr();
+        const { db, lyrics } = makeDb();
+        lyrics.rows.set('song-1', row('server line', false));
+        const selected = { lyrics: 'internet line', remote: true };
+
+        await swr.apply!(db, { selected });
+        expect(lyrics.rows.get('song-1')?.Payload?.lyrics).toBe('server line');
+
+        await swr.apply!(db, { overrideSelection: { id: '1' }, selected });
+        expect(lyrics.rows.get('song-1')?.Payload?.lyrics).toBe('internet line');
+    });
 });
 
 describe('lyrics Dexie cache wiring', () => {
@@ -237,7 +301,11 @@ describe('lyrics Dexie cache wiring', () => {
         expect(await mocks.lastSwr.current!.fromCache!(db)).toBeUndefined();
     });
 
-    it('defaults to the first synced main structured lyric, not index 0', async () => {
+    it.each([
+        ['on a first load', undefined],
+        ['after a cached single lyric', { selectedStructuredIndex: 0, suppressRemoteAuto: true }],
+    ])('defaults to the first synced main structured lyric %s', async (_label, prev) => {
+        mocks.prevQueryData.current = prev;
         mocks.serverFeature.current = 'lyricsMultipleStructured';
         mocks.structuredLyrics.current = [
             { lang: 'eng', lyrics: 'plain text', synced: false },

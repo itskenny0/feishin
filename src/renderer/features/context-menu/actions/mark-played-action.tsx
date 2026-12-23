@@ -3,6 +3,9 @@ import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { createAuthHeader } from '/@/renderer/api/jellyfin/jellyfin-api';
+import { patchCachedPlayCounts, prepareExplicitRefresh } from '/@/renderer/cache';
+import { getActiveCacheDbFor } from '/@/renderer/cache/db';
+import { eventEmitter } from '/@/renderer/events/event-emitter';
 import { useCurrentServerWithCredential } from '/@/renderer/store/auth.store';
 import { getServerUrl } from '/@/renderer/utils/normalize-server-url';
 import { ContextMenu } from '/@/shared/components/context-menu/context-menu';
@@ -14,6 +17,22 @@ import { runWithConcurrency } from '/@/shared/utils/promise-pool';
 // songs and clicking "Mark played" otherwise sends every request in parallel
 // which Jellyfin's rate-limiter rejects in batches.
 const BULK_ACTION_CONCURRENCY = 8;
+
+// Lists render from the cache without asking the server, so the new play counts
+// have to be written there.
+const writeCachedPlayCounts = async (serverId: string, playCounts: Map<string, number>) => {
+    patchCachedPlayCounts(playCounts);
+    try {
+        await getActiveCacheDbFor(serverId)
+            ?.songs.where('Id')
+            .anyOf([...playCounts.keys()])
+            .modify((row) => {
+                row.Payload.playCount = playCounts.get(row.Id)!;
+            });
+    } catch (err) {
+        console.warn('[mark-played] cache update failed', err);
+    }
+};
 
 interface MarkPlayedActionProps {
     disabled?: boolean;
@@ -43,6 +62,7 @@ const usePlayedToggleAction = (ids: string[]) => {
             const authHeader = `${createAuthHeader()}, Token="${server.credential}"`;
 
             const userId = server.userId;
+            const playCounts = new Map<string, number>();
             const flipOne = async (id: string): Promise<boolean> => {
                 try {
                     const res = await fetch(
@@ -52,7 +72,13 @@ const usePlayedToggleAction = (ids: string[]) => {
                             method: played ? 'POST' : 'DELETE',
                         },
                     );
-                    return res.ok;
+                    if (!res.ok) return false;
+                    // Jellyfin answers with the item's new user data.
+                    const userData = await res.json().catch(() => null);
+                    if (typeof userData?.PlayCount === 'number') {
+                        playCounts.set(id, userData.PlayCount);
+                    }
+                    return true;
                 } catch (err) {
                     console.warn('[mark-played] request failed', err);
                     return false;
@@ -64,6 +90,14 @@ const usePlayedToggleAction = (ids: string[]) => {
             );
             const ok = results.filter(Boolean).length;
             if (ok > 0) {
+                await writeCachedPlayCounts(server.id, playCounts);
+                // Album and playlist details keep their own copies of the songs,
+                // so they have to ask the server. No entity is named: dropping
+                // the song rows would reshuffle a Random list.
+                prepareExplicitRefresh();
+                // Infinite lists hold their rows themselves and ignore invalidation.
+                eventEmitter.emit('USER_PLAY_COUNT', { playCounts, serverId: server.id });
+
                 // The visible userPlayCount/userPlayed flags live on song / album
                 // / artist / playlist rows. Invalidate those namespaces only -
                 // an earlier version used `predicate: () => true` which fired a

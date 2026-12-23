@@ -185,6 +185,52 @@ describe('analyzeSong — lazy cache behaviour', () => {
         expect(mocks.workerCtor).not.toHaveBeenCalled();
     });
 
+    it('never fetches a source whose declared size is over the platform cap', async () => {
+        mocks.cacheGet.mockResolvedValue(null);
+        __setConstrainedMemoryPlatformForTests(true);
+
+        const result = await analyzeSong({
+            allowNetwork: true,
+            maxFileSizeBytes: 100 * 1024 * 1024,
+            sensitivity: 3,
+            serverId: 'srv',
+            signal: new AbortController().signal,
+            songId: 'song-flac',
+            songSizeBytes: 35 * 1024 * 1024,
+            streamUrl: 'https://example/stream',
+        });
+
+        expect(result).toBeNull();
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+
+    it('cancels the response on an oversized Content-Length without reading the body', async () => {
+        mocks.cacheGet.mockResolvedValue(null);
+        __setConstrainedMemoryPlatformForTests(true);
+        const blob = vi.fn();
+        const cancel = vi.fn(async () => {});
+        (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+            blob,
+            body: { cancel },
+            headers: new Headers({ 'content-length': String(35 * 1024 * 1024) }),
+            ok: true,
+            status: 200,
+        });
+
+        const result = await analyzeSong({
+            allowNetwork: true,
+            sensitivity: 3,
+            serverId: 'srv',
+            signal: new AbortController().signal,
+            songId: 'song-unknown-size',
+            streamUrl: 'https://example/stream',
+        });
+
+        expect(result).toBeNull();
+        expect(cancel).toHaveBeenCalled();
+        expect(blob).not.toHaveBeenCalled();
+    });
+
     it('skips analysis when the fetched blob exceeds the user file-size cap', async () => {
         // The user-configurable cap (Settings → Trackmap → max file size) is
         // enforced against the actual fetched bytes as a backstop for sources
@@ -293,6 +339,49 @@ describe('analyzeSong — lazy cache behaviour', () => {
             'message',
             expect.any(Function),
         );
+    });
+});
+
+describe('analyzeSong superseded job', () => {
+    it('detaches the listeners of a job that a newer one replaces', async () => {
+        mocks.cacheGet.mockResolvedValue(null);
+        (globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(responseOfSize(8));
+        mocks.decodeAudioData.mockResolvedValue({
+            getChannelData: () => new Float32Array(8),
+            length: 8,
+            numberOfChannels: 1,
+            sampleRate: 8000,
+        });
+        const listeners = new Set<unknown>();
+        mocks.workerInstance.addEventListener.mockImplementation((_type, handler) =>
+            listeners.add(handler),
+        );
+        mocks.workerInstance.removeEventListener.mockImplementation((_type, handler) =>
+            listeners.delete(handler),
+        );
+        mocks.workerInstance.postMessage.mockImplementation(() => {});
+
+        const analyze = (songId: string, signal: AbortSignal) =>
+            analyzeSong({
+                allowNetwork: true,
+                sensitivity: 3,
+                serverId: 'srv',
+                signal,
+                songId,
+                streamUrl: 'https://example/stream',
+            });
+
+        const second = new AbortController();
+        const firstJob = analyze('song-first', new AbortController().signal);
+        const secondJob = analyze('song-second', second.signal);
+
+        await expect(firstJob).rejects.toMatchObject({ name: 'AbortError' });
+        expect(listeners.size).toBe(1);
+
+        second.abort();
+        await expect(secondJob).rejects.toMatchObject({ name: 'AbortError' });
+        expect(listeners.size).toBe(0);
+        mocks.workerInstance.removeEventListener.mockReset();
     });
 });
 

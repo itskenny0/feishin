@@ -528,7 +528,9 @@ const BaseItemGridList = ({
 
     useLayoutEffect(() => {
         const container = rootRef.current;
-        if (!container) return;
+        // A zero-width call would use up the throttle's leading edge and hold the
+        // first real layout back for the full throttle interval.
+        if (!container || !containerWidth) return;
 
         throttledSetTableMeta(containerWidth, resolvedItemCount, (meta) => {
             if (!meta) return;
@@ -797,7 +799,7 @@ const BaseItemGridList = ({
             ref={mergedContainerRef}
             tabIndex={0}
             {...animationProps.fadeIn}
-            transition={{ duration: enableEntranceAnimation ? 0.5 : 0, ease: 'anticipate' }}
+            transition={{ duration: enableEntranceAnimation ? 0.15 : 0, ease: 'easeOut' }}
         >
             <AutoSizer>
                 {({ height, width }) => (

@@ -8,6 +8,8 @@
  *   - Recent transport lane flips
  *   - Latency samples (when available)
  */
+import type { TFunction } from 'i18next';
+
 import { Alert, Badge, Group, ScrollArea, Stack, Table } from '@mantine/core';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,13 +51,26 @@ const brokerStatusLabel: Record<BrokerConnectionStatus, string> = {
     idle: 'Idle',
 };
 
-const formatRelative = (ts: number | undefined, now: number): string => {
+const formatRelative = (t: TFunction, ts: number | undefined, now: number): string => {
     if (!ts) return '—';
     const dt = Math.max(0, now - ts);
-    if (dt < 1500) return 'just now';
-    if (dt < 60_000) return `${Math.round(dt / 1000)}s ago`;
-    if (dt < 3_600_000) return `${Math.round(dt / 60_000)}m ago`;
-    return `${Math.round(dt / 3_600_000)}h ago`;
+    if (dt < 1500) return t('page.setting.diagAgoNow', { defaultValue: 'just now' });
+    if (dt < 60_000) {
+        return t('page.setting.diagAgoSeconds', {
+            defaultValue: '{{value}}s ago',
+            value: Math.round(dt / 1000),
+        });
+    }
+    if (dt < 3_600_000) {
+        return t('page.setting.diagAgoMinutes', {
+            defaultValue: '{{value}}m ago',
+            value: Math.round(dt / 60_000),
+        });
+    }
+    return t('page.setting.diagAgoHours', {
+        defaultValue: '{{value}}h ago',
+        value: Math.round(dt / 3_600_000),
+    });
 };
 
 const peerLabel = (peerId: string): string => {
@@ -166,7 +181,7 @@ export const ConnectDiagnosticsSettings = memo(() => {
                                     })}
                                 </Badge>
                                 <Text isMuted size="sm">
-                                    {formatRelative(broker.lastTransitionAt, now)}
+                                    {formatRelative(t, broker.lastTransitionAt, now)}
                                 </Text>
                             </Group>
                         ),
@@ -331,7 +346,9 @@ export const ConnectDiagnosticsSettings = memo(() => {
                                                           })}
                                                 </Badge>
                                             </Table.Td>
-                                            <Table.Td>{formatRelative(p.lastSeenAt, now)}</Table.Td>
+                                            <Table.Td>
+                                                {formatRelative(t, p.lastSeenAt, now)}
+                                            </Table.Td>
                                             <Table.Td>
                                                 {lat ? `${Math.round(lat.rttMs)} ms` : '—'}
                                             </Table.Td>
@@ -383,7 +400,7 @@ export const ConnectDiagnosticsSettings = memo(() => {
                                         <Table.Td style={{ width: 100 }}>{c.k}</Table.Td>
                                         <Table.Td>{peerLabel(c.peerId)}</Table.Td>
                                         <Table.Td style={{ textAlign: 'right', width: 80 }}>
-                                            {formatRelative(c.ts, now)}
+                                            {formatRelative(t, c.ts, now)}
                                         </Table.Td>
                                     </Table.Tr>
                                 ))}
@@ -451,7 +468,7 @@ export const ConnectDiagnosticsSettings = memo(() => {
                                             )}
                                         </Table.Td>
                                         <Table.Td style={{ textAlign: 'right', width: 80 }}>
-                                            {formatRelative(s.ts, now)}
+                                            {formatRelative(t, s.ts, now)}
                                         </Table.Td>
                                     </Table.Tr>
                                 ))}
@@ -495,7 +512,7 @@ export const ConnectDiagnosticsSettings = memo(() => {
                                             <Text size="sm">{laneLabel(f.to, t)}</Text>
                                         </Table.Td>
                                         <Table.Td style={{ textAlign: 'right', width: 80 }}>
-                                            {formatRelative(f.ts, now)}
+                                            {formatRelative(t, f.ts, now)}
                                         </Table.Td>
                                     </Table.Tr>
                                 ))}

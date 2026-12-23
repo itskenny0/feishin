@@ -35,7 +35,7 @@ const song = {
     _serverType: 'jellyfin',
     _uniqueId: 'u0',
     albumId: 'al0',
-    duration: 200,
+    duration: 200_000,
     id: 's0',
     itemType: 'song',
     name: 's0',
@@ -102,5 +102,7 @@ describe('scrobble manual handler registration', () => {
 
         expect(mutateSpy).toHaveBeenCalledTimes(1);
         expect(mutateSpy.mock.calls[0][0].query.playbackRate).toBe(1.5);
+        // The end of the song, in Jellyfin ticks.
+        expect(mutateSpy.mock.calls[0][0].query.position).toBe(200 * 1e7);
     });
 });

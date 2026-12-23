@@ -8,8 +8,8 @@ import { triggerHaptic } from '/@/renderer/hooks/use-haptic';
  * fires {@link onClose}. Used by the mobile drawer to support
  * swipe-to-close so users have a gesture path alongside backdrop-tap.
  *
- * Skips non-touch input. Gesture is rejected if mostly vertical (it would
- * be a scroll inside the drawer body).
+ * Touch events only (see use-edge-swipe.ts for why not pointer events). Gesture
+ * is rejected if mostly vertical (it would be a scroll inside the drawer body).
  */
 interface UseSwipeToCloseOptions {
     /** Direction to detect: 'left' means drag-to-the-left, 'right' means drag-to-the-right. */
@@ -31,24 +31,16 @@ export const useSwipeToClose = (
         const el = targetRef.current;
         if (!el) return;
 
-        let startX = 0;
-        let startY = 0;
-        let active = false;
-        let fired = false;
-        let primaryPointerId: null | number = null;
-        // Track concurrent pointers so a second finger (pinch / two-finger
-        // tap) disarms instead of competing for the close gesture.
-        const activePointers = new Set<number>();
+        let start: null | { x: number; y: number } = null;
 
-        const handleDown = (event: PointerEvent) => {
-            if (event.pointerType !== 'touch') return;
-            activePointers.add(event.pointerId);
-            if (activePointers.size > 1) {
-                // Multi-touch: abort any pending close gesture.
-                active = false;
-                primaryPointerId = null;
-                return;
-            }
+        const reset = () => {
+            start = null;
+        };
+
+        const handleStart = (event: TouchEvent) => {
+            reset();
+            // A second finger means pinch / two-finger scroll, not a swipe.
+            if (event.touches.length > 1) return;
             // Skip if the touch started on a button / link / input / slider
             // - the user is interacting with that element, not closing the
             // drawer.
@@ -60,53 +52,36 @@ export const useSwipeToClose = (
             ) {
                 return;
             }
-            startX = event.clientX;
-            startY = event.clientY;
-            active = true;
-            fired = false;
-            primaryPointerId = event.pointerId;
+            start = { x: event.touches[0].clientX, y: event.touches[0].clientY };
         };
 
-        const handleMove = (event: PointerEvent) => {
-            if (!active || fired) return;
-            if (primaryPointerId !== null && event.pointerId !== primaryPointerId) return;
-            const dx = event.clientX - startX;
-            const dy = Math.abs(event.clientY - startY);
+        const handleMove = (event: TouchEvent) => {
+            if (!start) return;
+            const dx = event.touches[0].clientX - start.x;
+            const dy = Math.abs(event.touches[0].clientY - start.y);
             const signedDistance = direction === 'left' ? -dx : dx;
             // Reject mostly-vertical gestures (probably a scroll).
             if (dy > Math.abs(dx) * 1.4) {
-                active = false;
-                primaryPointerId = null;
+                reset();
                 return;
             }
             if (signedDistance >= triggerPx) {
-                fired = true;
+                reset();
                 triggerHaptic('selection');
                 onClose();
-                active = false;
-                primaryPointerId = null;
             }
         };
 
-        const handleEnd = (event: PointerEvent) => {
-            activePointers.delete(event.pointerId);
-            if (primaryPointerId === null || event.pointerId === primaryPointerId) {
-                active = false;
-                primaryPointerId = null;
-            }
-        };
-
-        el.addEventListener('pointerdown', handleDown, { passive: true });
-        el.addEventListener('pointermove', handleMove, { passive: true });
-        el.addEventListener('pointerup', handleEnd, { passive: true });
-        el.addEventListener('pointercancel', handleEnd, { passive: true });
+        el.addEventListener('touchstart', handleStart, { passive: true });
+        el.addEventListener('touchmove', handleMove, { passive: true });
+        el.addEventListener('touchend', reset, { passive: true });
+        el.addEventListener('touchcancel', reset, { passive: true });
 
         return () => {
-            el.removeEventListener('pointerdown', handleDown);
-            el.removeEventListener('pointermove', handleMove);
-            el.removeEventListener('pointerup', handleEnd);
-            el.removeEventListener('pointercancel', handleEnd);
-            activePointers.clear();
+            el.removeEventListener('touchstart', handleStart);
+            el.removeEventListener('touchmove', handleMove);
+            el.removeEventListener('touchend', reset);
+            el.removeEventListener('touchcancel', reset);
         };
     }, [direction, disabled, onClose, targetRef, triggerPx]);
 };

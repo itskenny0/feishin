@@ -17,7 +17,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.albumGroup'),
+        get label() {
+            return i18n.t('table.config.label.albumGroup');
+        },
         pinned: 'left',
         value: TableColumn.ALBUM_GROUP,
         width: 240,
@@ -26,7 +28,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.rowIndex'),
+        get label() {
+            return i18n.t('table.config.label.rowIndex');
+        },
         pinned: null,
         value: TableColumn.ROW_INDEX,
         width: 60,
@@ -35,7 +39,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.image'),
+        get label() {
+            return i18n.t('table.config.label.image');
+        },
         pinned: null,
         value: TableColumn.IMAGE,
         width: 70,
@@ -44,7 +50,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.title'),
+        get label() {
+            return i18n.t('table.config.label.title');
+        },
         pinned: null,
         value: TableColumn.TITLE,
         width: 300,
@@ -53,7 +61,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.titleCombined'),
+        get label() {
+            return i18n.t('table.config.label.titleCombined');
+        },
         pinned: null,
         value: TableColumn.TITLE_COMBINED,
         width: 300,
@@ -62,7 +72,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.titleArtist'),
+        get label() {
+            return i18n.t('table.config.label.titleArtist');
+        },
         pinned: null,
         value: TableColumn.TITLE_ARTIST,
         width: 300,
@@ -71,7 +83,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.duration'),
+        get label() {
+            return i18n.t('table.config.label.duration');
+        },
         pinned: null,
         value: TableColumn.DURATION,
         width: 100,
@@ -80,7 +94,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.album'),
+        get label() {
+            return i18n.t('table.config.label.album');
+        },
         pinned: null,
         value: TableColumn.ALBUM,
         width: 300,
@@ -89,7 +105,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: true,
         isEnabled: false,
-        label: i18n.t('table.config.label.albumArtist'),
+        get label() {
+            return i18n.t('table.config.label.albumArtist');
+        },
         pinned: null,
         value: TableColumn.ALBUM_ARTIST,
         width: 300,
@@ -98,7 +116,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.artist'),
+        get label() {
+            return i18n.t('table.config.label.artist');
+        },
         pinned: null,
         value: TableColumn.ARTIST,
         width: 300,
@@ -107,7 +127,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.composer'),
+        get label() {
+            return i18n.t('table.config.label.composer');
+        },
         pinned: null,
         value: TableColumn.COMPOSER,
         width: 300,
@@ -116,7 +138,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.date'),
+        get label() {
+            return i18n.t('table.config.label.date');
+        },
         pinned: null,
         value: TableColumn.DATE,
         width: 240,
@@ -125,7 +149,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.genre'),
+        get label() {
+            return i18n.t('table.config.label.genre');
+        },
         pinned: null,
         value: TableColumn.GENRE,
         width: 300,
@@ -134,7 +160,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.genreBadge'),
+        get label() {
+            return i18n.t('table.config.label.genreBadge');
+        },
         pinned: null,
         value: TableColumn.GENRE_BADGE,
         width: 300,
@@ -143,7 +171,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.year'),
+        get label() {
+            return i18n.t('table.config.label.year');
+        },
         pinned: null,
         value: TableColumn.YEAR,
         width: 200,
@@ -152,7 +182,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.releaseYear'),
+        get label() {
+            return i18n.t('table.config.label.releaseYear');
+        },
         pinned: null,
         value: TableColumn.RELEASE_YEAR,
         width: 200,
@@ -161,7 +193,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.releaseDate'),
+        get label() {
+            return i18n.t('table.config.label.releaseDate');
+        },
         pinned: null,
         value: TableColumn.RELEASE_DATE,
         width: 240,
@@ -170,7 +204,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.discNumber'),
+        get label() {
+            return i18n.t('table.config.label.discNumber');
+        },
         pinned: null,
         value: TableColumn.DISC_NUMBER,
         width: 100,
@@ -179,7 +215,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.trackNumber'),
+        get label() {
+            return i18n.t('table.config.label.trackNumber');
+        },
         pinned: null,
         value: TableColumn.TRACK_NUMBER,
         width: 100,
@@ -188,7 +226,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.bitDepth'),
+        get label() {
+            return i18n.t('table.config.label.bitDepth');
+        },
         pinned: null,
         value: TableColumn.BIT_DEPTH,
         width: 100,
@@ -197,7 +237,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.bitrate'),
+        get label() {
+            return i18n.t('table.config.label.bitrate');
+        },
         pinned: null,
         value: TableColumn.BIT_RATE,
         width: 100,
@@ -206,7 +248,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.codec'),
+        get label() {
+            return i18n.t('table.config.label.codec');
+        },
         pinned: null,
         value: TableColumn.CODEC,
         width: 100,
@@ -215,7 +259,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.sampleRate'),
+        get label() {
+            return i18n.t('table.config.label.sampleRate');
+        },
         pinned: null,
         value: TableColumn.SAMPLE_RATE,
         width: 100,
@@ -224,7 +270,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.lastPlayed'),
+        get label() {
+            return i18n.t('table.config.label.lastPlayed');
+        },
         pinned: null,
         value: TableColumn.LAST_PLAYED,
         width: 150,
@@ -233,7 +281,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.note'),
+        get label() {
+            return i18n.t('table.config.label.note');
+        },
         pinned: null,
         value: TableColumn.COMMENT,
         width: 300,
@@ -242,7 +292,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.channels'),
+        get label() {
+            return i18n.t('table.config.label.channels');
+        },
         pinned: null,
         value: TableColumn.CHANNELS,
         width: 100,
@@ -251,7 +303,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.bpm'),
+        get label() {
+            return i18n.t('table.config.label.bpm');
+        },
         pinned: null,
         value: TableColumn.BPM,
         width: 100,
@@ -260,7 +314,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.dateAdded'),
+        get label() {
+            return i18n.t('table.config.label.dateAdded');
+        },
         pinned: null,
         value: TableColumn.DATE_ADDED,
         width: 120,
@@ -269,7 +325,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.path'),
+        get label() {
+            return i18n.t('table.config.label.path');
+        },
         pinned: null,
         value: TableColumn.PATH,
         width: 300,
@@ -278,7 +336,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.folderName', { postProcess: 'titleCase' }),
+        get label() {
+            return i18n.t('table.config.label.folderName', { postProcess: 'titleCase' });
+        },
         pinned: null,
         value: TableColumn.FOLDER_NAME,
         width: 200,
@@ -287,7 +347,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.playCount'),
+        get label() {
+            return i18n.t('table.config.label.playCount');
+        },
         pinned: null,
         value: TableColumn.PLAY_COUNT,
         width: 100,
@@ -296,7 +358,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.size'),
+        get label() {
+            return i18n.t('table.config.label.size');
+        },
         pinned: null,
         value: TableColumn.SIZE,
         width: 100,
@@ -305,7 +369,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.favorite'),
+        get label() {
+            return i18n.t('table.config.label.favorite');
+        },
         pinned: null,
         value: TableColumn.USER_FAVORITE,
         width: 60,
@@ -314,7 +380,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.rating'),
+        get label() {
+            return i18n.t('table.config.label.rating');
+        },
         pinned: null,
         value: TableColumn.USER_RATING,
         width: 100,
@@ -323,7 +391,9 @@ export const SONG_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.actions'),
+        get label() {
+            return i18n.t('table.config.label.actions');
+        },
         pinned: null,
         value: TableColumn.ACTIONS,
         width: 60,
@@ -337,7 +407,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.rowIndex'),
+        get label() {
+            return i18n.t('table.config.label.rowIndex');
+        },
         pinned: null,
         value: TableColumn.ROW_INDEX,
         width: 60,
@@ -346,7 +418,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.image'),
+        get label() {
+            return i18n.t('table.config.label.image');
+        },
         pinned: null,
         value: TableColumn.IMAGE,
         width: 70,
@@ -355,7 +429,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.title'),
+        get label() {
+            return i18n.t('table.config.label.title');
+        },
         pinned: null,
         value: TableColumn.TITLE,
         width: 300,
@@ -364,7 +440,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.titleCombined'),
+        get label() {
+            return i18n.t('table.config.label.titleCombined');
+        },
         pinned: null,
         value: TableColumn.TITLE_COMBINED,
         width: 300,
@@ -373,7 +451,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.titleArtist'),
+        get label() {
+            return i18n.t('table.config.label.titleArtist');
+        },
         pinned: null,
         value: TableColumn.TITLE_ARTIST,
         width: 300,
@@ -382,7 +462,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.duration'),
+        get label() {
+            return i18n.t('table.config.label.duration');
+        },
         pinned: null,
         value: TableColumn.DURATION,
         width: 100,
@@ -391,7 +473,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: true,
         isEnabled: false,
-        label: i18n.t('table.config.label.albumArtist'),
+        get label() {
+            return i18n.t('table.config.label.albumArtist');
+        },
         pinned: null,
         value: TableColumn.ALBUM_ARTIST,
         width: 300,
@@ -400,7 +484,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.artist'),
+        get label() {
+            return i18n.t('table.config.label.artist');
+        },
         pinned: null,
         value: TableColumn.ARTIST,
         width: 300,
@@ -409,7 +495,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.composer'),
+        get label() {
+            return i18n.t('table.config.label.composer');
+        },
         pinned: null,
         value: TableColumn.COMPOSER,
         width: 300,
@@ -418,7 +506,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.songCount'),
+        get label() {
+            return i18n.t('table.config.label.songCount');
+        },
         pinned: null,
         value: TableColumn.SONG_COUNT,
         width: 100,
@@ -427,7 +517,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.genre'),
+        get label() {
+            return i18n.t('table.config.label.genre');
+        },
         pinned: null,
         value: TableColumn.GENRE,
         width: 300,
@@ -436,7 +528,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.genreBadge'),
+        get label() {
+            return i18n.t('table.config.label.genreBadge');
+        },
         pinned: null,
         value: TableColumn.GENRE_BADGE,
         width: 300,
@@ -445,7 +539,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.releaseDate'),
+        get label() {
+            return i18n.t('table.config.label.releaseDate');
+        },
         pinned: null,
         value: TableColumn.RELEASE_DATE,
         width: 240,
@@ -454,7 +550,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.releaseYear'),
+        get label() {
+            return i18n.t('table.config.label.releaseYear');
+        },
         pinned: null,
         value: TableColumn.RELEASE_YEAR,
         width: 200,
@@ -463,7 +561,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.lastPlayed'),
+        get label() {
+            return i18n.t('table.config.label.lastPlayed');
+        },
         pinned: null,
         value: TableColumn.LAST_PLAYED,
         width: 150,
@@ -472,7 +572,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.dateAdded'),
+        get label() {
+            return i18n.t('table.config.label.dateAdded');
+        },
         pinned: null,
         value: TableColumn.DATE_ADDED,
         width: 120,
@@ -481,7 +583,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.playCount'),
+        get label() {
+            return i18n.t('table.config.label.playCount');
+        },
         pinned: null,
         value: TableColumn.PLAY_COUNT,
         width: 100,
@@ -490,7 +594,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.favorite'),
+        get label() {
+            return i18n.t('table.config.label.favorite');
+        },
         pinned: null,
         value: TableColumn.USER_FAVORITE,
         width: 60,
@@ -499,7 +605,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.rating'),
+        get label() {
+            return i18n.t('table.config.label.rating');
+        },
         pinned: null,
         value: TableColumn.USER_RATING,
         width: 100,
@@ -508,7 +616,9 @@ export const ALBUM_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.actions'),
+        get label() {
+            return i18n.t('table.config.label.actions');
+        },
         pinned: null,
         value: TableColumn.ACTIONS,
         width: 60,
@@ -520,7 +630,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.rowIndex'),
+        get label() {
+            return i18n.t('table.config.label.rowIndex');
+        },
         pinned: null,
         value: TableColumn.ROW_INDEX,
         width: 60,
@@ -529,7 +641,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.image'),
+        get label() {
+            return i18n.t('table.config.label.image');
+        },
         pinned: null,
         value: TableColumn.IMAGE,
         width: 70,
@@ -538,7 +652,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.title'),
+        get label() {
+            return i18n.t('table.config.label.title');
+        },
         pinned: null,
         value: TableColumn.TITLE,
         width: 300,
@@ -547,7 +663,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.duration'),
+        get label() {
+            return i18n.t('table.config.label.duration');
+        },
         pinned: null,
         value: TableColumn.DURATION,
         width: 100,
@@ -556,7 +674,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.biography'),
+        get label() {
+            return i18n.t('table.config.label.biography');
+        },
         pinned: null,
         value: TableColumn.BIOGRAPHY,
         width: 300,
@@ -565,7 +685,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.genre'),
+        get label() {
+            return i18n.t('table.config.label.genre');
+        },
         pinned: null,
         value: TableColumn.GENRE,
         width: 300,
@@ -574,7 +696,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.lastPlayed'),
+        get label() {
+            return i18n.t('table.config.label.lastPlayed');
+        },
         pinned: null,
         value: TableColumn.LAST_PLAYED,
         width: 150,
@@ -583,7 +707,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.playCount'),
+        get label() {
+            return i18n.t('table.config.label.playCount');
+        },
         pinned: null,
         value: TableColumn.PLAY_COUNT,
         width: 100,
@@ -592,7 +718,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('filter.albumCount'),
+        get label() {
+            return i18n.t('filter.albumCount');
+        },
         pinned: null,
         value: TableColumn.ALBUM_COUNT,
         width: 100,
@@ -601,7 +729,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.songCount'),
+        get label() {
+            return i18n.t('table.config.label.songCount');
+        },
         pinned: null,
         value: TableColumn.SONG_COUNT,
         width: 100,
@@ -610,7 +740,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.favorite'),
+        get label() {
+            return i18n.t('table.config.label.favorite');
+        },
         pinned: null,
         value: TableColumn.USER_FAVORITE,
         width: 60,
@@ -619,7 +751,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.rating'),
+        get label() {
+            return i18n.t('table.config.label.rating');
+        },
         pinned: null,
         value: TableColumn.USER_RATING,
         width: 100,
@@ -628,7 +762,9 @@ export const ALBUM_ARTIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.actions'),
+        get label() {
+            return i18n.t('table.config.label.actions');
+        },
         pinned: null,
         value: TableColumn.ACTIONS,
         width: 60,
@@ -640,7 +776,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.rowIndex'),
+        get label() {
+            return i18n.t('table.config.label.rowIndex');
+        },
         pinned: null,
         value: TableColumn.ROW_INDEX,
         width: 60,
@@ -649,7 +787,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.image'),
+        get label() {
+            return i18n.t('table.config.label.image');
+        },
         pinned: null,
         value: TableColumn.IMAGE,
         width: 70,
@@ -658,7 +798,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.title'),
+        get label() {
+            return i18n.t('table.config.label.title');
+        },
         pinned: null,
         value: TableColumn.TITLE,
         width: 300,
@@ -667,7 +809,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.titleCombined'),
+        get label() {
+            return i18n.t('table.config.label.titleCombined');
+        },
         pinned: null,
         value: TableColumn.TITLE_COMBINED,
         width: 300,
@@ -676,7 +820,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.duration'),
+        get label() {
+            return i18n.t('table.config.label.duration');
+        },
         pinned: null,
         value: TableColumn.DURATION,
         width: 100,
@@ -685,7 +831,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.owner'),
+        get label() {
+            return i18n.t('table.config.label.owner');
+        },
         pinned: null,
         value: TableColumn.OWNER,
         width: 150,
@@ -694,7 +842,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.songCount'),
+        get label() {
+            return i18n.t('table.config.label.songCount');
+        },
         pinned: null,
         value: TableColumn.SONG_COUNT,
         width: 100,
@@ -703,7 +853,9 @@ export const PLAYLIST_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.actions'),
+        get label() {
+            return i18n.t('table.config.label.actions');
+        },
         pinned: null,
         value: TableColumn.ACTIONS,
         width: 60,
@@ -715,7 +867,9 @@ export const GENRE_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.rowIndex'),
+        get label() {
+            return i18n.t('table.config.label.rowIndex');
+        },
         pinned: null,
         value: TableColumn.ROW_INDEX,
         width: 60,
@@ -724,7 +878,9 @@ export const GENRE_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'start',
         autoSize: true,
         isEnabled: true,
-        label: i18n.t('table.config.label.title'),
+        get label() {
+            return i18n.t('table.config.label.title');
+        },
         pinned: null,
         value: TableColumn.TITLE,
         width: 300,
@@ -733,7 +889,9 @@ export const GENRE_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.songCount'),
+        get label() {
+            return i18n.t('table.config.label.songCount');
+        },
         pinned: null,
         value: TableColumn.SONG_COUNT,
         width: 100,
@@ -742,7 +900,9 @@ export const GENRE_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: true,
-        label: i18n.t('table.config.label.albumCount'),
+        get label() {
+            return i18n.t('table.config.label.albumCount');
+        },
         pinned: null,
         value: TableColumn.ALBUM_COUNT,
         width: 100,
@@ -751,7 +911,9 @@ export const GENRE_TABLE_COLUMNS: DefaultTableColumn[] = [
         align: 'center',
         autoSize: false,
         isEnabled: false,
-        label: i18n.t('table.config.label.actions'),
+        get label() {
+            return i18n.t('table.config.label.actions');
+        },
         pinned: null,
         value: TableColumn.ACTIONS,
         width: 60,

@@ -1,4 +1,4 @@
-import { CSSProperties, ReactNode, Suspense, useEffect, useMemo, useRef } from 'react';
+import { ReactNode, Suspense, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import styles from './home-route.module.css';
@@ -9,13 +9,9 @@ import { NativeScrollArea } from '/@/renderer/components/native-scroll-area/nati
 import { useNativeScrollPersist } from '/@/renderer/components/native-scroll-area/use-native-scroll-persist';
 import { AlbumInfiniteCarousel } from '/@/renderer/features/albums/components/album-infinite-carousel';
 import { FeaturedGenres } from '/@/renderer/features/home/components/featured-genres';
-import {
-    GenreGridSkeleton,
-    HomeSkeleton,
-} from '/@/renderer/features/home/components/home-skeleton';
+import { GenreGridSkeleton } from '/@/renderer/features/home/components/home-skeleton';
 import { PinnedShelf } from '/@/renderer/features/home/components/pinned-shelf';
 import { ArtistShelf } from '/@/renderer/features/home/components/spotify-home/artist-shelf';
-import { HomeEmpty } from '/@/renderer/features/home/components/spotify-home/home-empty';
 import { HomeHero } from '/@/renderer/features/home/components/spotify-home/home-hero';
 import { PlaylistShelf } from '/@/renderer/features/home/components/spotify-home/playlist-shelf';
 import { QuickPicks } from '/@/renderer/features/home/components/spotify-home/quick-picks';
@@ -58,13 +54,8 @@ import { Platform } from '/@/shared/types/types';
  * carousels, album-artist/playlist list queries) so the page is real, cached,
  * and offline-aware — no bespoke API surface. Each section renders in its own
  * error boundary and Suspense fallback so one slow/failing shelf can't blank
- * the page, and every section self-collapses when it has no data, with a
- * single friendly empty state when nothing is available at all.
+ * the page, and every section self-collapses when it has no data.
  */
-// The home entrance stagger is a first-impression flourish; it plays once
-// per app session so warm revisits paint immediately instead of fading the
-// whole page in from transparent again.
-let hasPlayedHomeEntrance = false;
 
 const HomeRoute = () => {
     const { t } = useTranslation();
@@ -95,22 +86,10 @@ const HomeRoute = () => {
         [persistedHomeItems],
     );
 
-    // After the first mount's stagger has played, later visits skip it (see
-    // HomeRow). Flipped in an effect so the first render still animates.
-    useEffect(() => {
-        hasPlayedHomeEntrance = true;
-    }, []);
-
-    // Each row knows its slot index so the CSS stagger lines up with painted
-    // order. We build the rows once and only rebuild them when the inputs they
-    // actually depend on change (translation, server type, and the *stable*
-    // container query) — not on every ResizeObserver tick. Recreating all ~10
-    // shelf elements on each resize is what previously re-mounted the page's
-    // entire shelf tree.
     // Build each toggleable section once, keyed by its HomeItem id, then emit
     // them in the user's saved order (disabled sections omitted). The hero
-    // greeting row is *not* a section — it stays always-on (its own toggles
-    // govern the greeting and lucky button) and is rendered ahead of the
+    // greeting row is *not* a section (its own toggles govern the greeting and
+    // lucky button) and is rendered ahead of the
     // configurable shelves below. Rebuilds only when the inputs the shelves
     // actually depend on change (translation, server type, the *stable*
     // container query) — not on every ResizeObserver tick.
@@ -265,7 +244,7 @@ const HomeRoute = () => {
 
     const rows: ReactNode[] = useMemo(() => {
         const built: ReactNode[] = [
-            // 1. Hero greeting + atmosphere (incl. the lucky button) — always on.
+            // 1. Hero greeting + atmosphere (incl. the lucky button).
             <ComponentErrorBoundary key="hero">
                 <HomeHero />
             </ComponentErrorBoundary>,
@@ -327,18 +306,12 @@ const HomeRoute = () => {
                             one at the entry point during hydration. Both
                             self-gate so they're no-ops outside an active sweep. */}
                         <SyncChip />
-                        {!server ? (
-                            <HomeEmpty />
-                        ) : (
+                        {server &&
                             rows.map((row, index) => (
-                                <HomeRow
-                                    index={index}
-                                    key={(row as { key?: string }).key ?? `home-row-${index}`}
-                                >
+                                <div key={(row as { key?: string }).key ?? `home-row-${index}`}>
                                     {row}
-                                </HomeRow>
-                            ))
-                        )}
+                                </div>
+                            ))}
                     </Stack>
                 </LibraryContainer>
             </NativeScrollArea>
@@ -346,37 +319,10 @@ const HomeRoute = () => {
     );
 };
 
-/**
- * Single-row wrapper that applies the staggered fade-in. The CSS keyframe
- * lives in `home-route.module.css`; the per-row `animation-delay` is
- * computed here so we don't need a CSS variable round-trip.
- *
- * The stagger plays ONCE per app session (see `hasPlayedHomeEntrance`). The
- * route remounts on every navigation, and replaying a 320ms from-transparent
- * fade each time made the whole page visibly "redraw" when the user came
- * back to Home — warm revisits now paint immediately.
- */
-const HomeRow = ({ children, index }: { children: ReactNode; index: number }) => {
-    const animate = !hasPlayedHomeEntrance;
-    const style: CSSProperties | undefined = animate
-        ? { animationDelay: `${index * 70}ms` }
-        : undefined;
-    return (
-        <div className={animate ? styles.row : undefined} style={style}>
-            {children}
-        </div>
-    );
-};
-
 const HomeRouteWithBoundary = () => {
     return (
         <PageErrorBoundary>
-            {/* Shaped full-layout skeleton instead of a centered spinner so the
-                lazy route-chunk load paints a layout-shaped placeholder with no
-                jarring shift. */}
-            <Suspense fallback={<HomeSkeleton />}>
-                <HomeRoute />
-            </Suspense>
+            <HomeRoute />
         </PageErrorBoundary>
     );
 };

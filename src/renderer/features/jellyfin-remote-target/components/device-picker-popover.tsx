@@ -23,7 +23,9 @@ export const DevicePickerPopover = ({
     return (
         <Popover onClose={onClose} opened={opened} position={position} shadow="md" width={300}>
             <Popover.Target>{children}</Popover.Target>
-            <Popover.Dropdown p="xs">
+            {/* React events cross the portal into the playerbar, whose click
+                handler toggles the fullscreen player. */}
+            <Popover.Dropdown onClick={(e) => e.stopPropagation()} p="xs">
                 <DevicePickerList onClose={onClose} />
             </Popover.Dropdown>
         </Popover>

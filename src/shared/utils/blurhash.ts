@@ -28,6 +28,8 @@ export function blurHashToRgba(blurhash: string, width = 32, height = 32): Uint8
 
     const bytesPerRow = width * 4;
     const pixels = new Uint8ClampedArray(bytesPerRow * height);
+    const cosX = cosineTable(width, numX);
+    const cosY = cosineTable(height, numY);
 
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
@@ -35,9 +37,9 @@ export function blurHashToRgba(blurhash: string, width = 32, height = 32): Uint8
             let g = 0;
             let b = 0;
             for (let j = 0; j < numY; j++) {
-                const basisY = Math.cos((Math.PI * y * j) / height);
+                const basisY = cosY[y * numY + j];
                 for (let i = 0; i < numX; i++) {
-                    const basis = Math.cos((Math.PI * x * i) / width) * basisY;
+                    const basis = cosX[x * numX + i] * basisY;
                     const color = colors[i + j * numX];
                     r += color[0] * basis;
                     g += color[1] * basis;
@@ -81,6 +83,17 @@ export function blurHashesDiffer(
     return ca.colors.some((color, i) =>
         color.some((v, c) => Math.abs(v - cb.colors[i][c]) > SAME_PICTURE_TOLERANCE),
     );
+}
+
+// cos(PI * position * component / size) for every position and component.
+function cosineTable(size: number, components: number): Float64Array {
+    const table = new Float64Array(size * components);
+    for (let p = 0; p < size; p++) {
+        for (let c = 0; c < components; c++) {
+            table[p * components + c] = Math.cos((Math.PI * p * c) / size);
+        }
+    }
+    return table;
 }
 
 function decode83(input: string): number {

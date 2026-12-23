@@ -2,7 +2,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 
 import { api } from '/@/renderer/api';
-import { queryKeys } from '/@/renderer/api/query-keys';
+import {
+    cachePlaylist,
+    refreshPlaylistLists,
+} from '/@/renderer/features/playlists/mutations/refresh-playlists';
 import { MutationHookArgs } from '/@/renderer/lib/react-query';
 import { DeletePlaylistImageArgs, DeletePlaylistImageResponse } from '/@/shared/types/domain-types';
 
@@ -17,21 +20,14 @@ export const useDeletePlaylistImage = (args: MutationHookArgs) => {
                 apiClientProps: { serverId: args.apiClientProps.serverId },
             });
         },
-        onSuccess: (_data, variables) => {
+        onSuccess: async (_data, variables) => {
             const { apiClientProps, query } = variables;
             const serverId = apiClientProps.serverId;
 
             if (!serverId) return;
 
-            queryClient.invalidateQueries({
-                queryKey: queryKeys.playlists.list(serverId),
-            });
-
-            if (query?.id) {
-                queryClient.invalidateQueries({
-                    queryKey: queryKeys.playlists.detail(serverId, query.id),
-                });
-            }
+            if (query?.id) await cachePlaylist(serverId, query.id);
+            refreshPlaylistLists(queryClient, serverId);
         },
         ...options,
     });

@@ -214,6 +214,7 @@ export function VirtualMultiSelect<T>({
                 leftSection={
                     value.length > 0 && !disabled ? (
                         <ActionIcon
+                            aria-label={t('action.deselectAll')}
                             icon="x"
                             iconProps={{ size: 'md' }}
                             onClick={() => {
@@ -235,6 +236,7 @@ export function VirtualMultiSelect<T>({
                     <Group gap="xs" wrap="nowrap">
                         {search && !disabled ? (
                             <ActionIcon
+                                aria-label={t('common.clear')}
                                 icon="x"
                                 iconProps={{ size: 'md' }}
                                 onClick={() => setSearch('')}
@@ -309,6 +311,7 @@ export function VirtualMultiSelect<T>({
                         >
                             {!disabled && (
                                 <ActionIcon
+                                    aria-label={`${t('common.clear')}: ${option.label}`}
                                     icon="minus"
                                     iconProps={{ size: 'sm' }}
                                     onClick={(e) => {

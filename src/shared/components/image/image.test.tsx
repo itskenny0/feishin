@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 const nativeImage = vi.hoisted(() => ({
@@ -35,5 +35,17 @@ describe('BaseImage', () => {
         const lastCall = nativeImage.calls[nativeImage.calls.length - 1];
         expect(lastCall.request?.cacheKey).toBe('image-test-cover-b');
         expect(lastCall.enabled).toBe(false);
+    });
+
+    it('does not render again after the debounce delay when debounce is off', () => {
+        vi.useFakeTimers();
+        nativeImage.state = { displaySrc: undefined, isLoaded: false };
+        render(<BaseImage src="image-test-cover-c" />);
+        nativeImage.calls = [];
+        act(() => {
+            vi.advanceTimersByTime(200);
+        });
+        expect(nativeImage.calls).toHaveLength(0);
+        vi.useRealTimers();
     });
 });

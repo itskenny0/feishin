@@ -167,7 +167,7 @@ export const PeerSyncSettings = memo(() => {
                 toast.warn({
                     message: t('error.embeddedBrokerNeedsServer', {
                         defaultValue:
-                            'Sign in to a Jellyfin server before starting the embedded broker — the room key is derived from your username.',
+                            'Sign in to a Jellyfin server before starting the embedded broker - the room key is derived from your username.',
                     }),
                 });
                 return;
@@ -375,8 +375,13 @@ export const PeerSyncSettings = memo(() => {
                                   max={65_535}
                                   min={1}
                                   onBlur={(e) => {
-                                      if (!e) return;
-                                      const port = Number(e.currentTarget.value);
+                                      // The DOM value is still the unclamped text here
+                                      const raw = e.currentTarget.value.trim();
+                                      if (!raw) return;
+                                      const port = Math.min(
+                                          65_535,
+                                          Math.max(1, Math.round(Number(raw))),
+                                      );
                                       if (!Number.isFinite(port) || port === settings.broker.port)
                                           return;
                                       setSettings({ peerSync: { broker: { port } } });
@@ -396,8 +401,10 @@ export const PeerSyncSettings = memo(() => {
                                   defaultValue={settings.broker.tlsCertPath ?? ''}
                                   key={`tls-cert-${settings.broker.tlsCertPath ?? ''}`}
                                   onBlur={(e) => {
-                                      const tlsCertPath = e.currentTarget.value.trim() || undefined;
-                                      if (tlsCertPath === settings.broker.tlsCertPath) return;
+                                      // '' clears: the store merge skips undefined
+                                      const tlsCertPath = e.currentTarget.value.trim();
+                                      if (tlsCertPath === (settings.broker.tlsCertPath ?? ''))
+                                          return;
                                       setSettings({
                                           peerSync: { broker: { tlsCertPath } },
                                       });
@@ -419,8 +426,8 @@ export const PeerSyncSettings = memo(() => {
                                   defaultValue={settings.broker.tlsKeyPath ?? ''}
                                   key={`tls-key-${settings.broker.tlsKeyPath ?? ''}`}
                                   onBlur={(e) => {
-                                      const tlsKeyPath = e.currentTarget.value.trim() || undefined;
-                                      if (tlsKeyPath === settings.broker.tlsKeyPath) return;
+                                      const tlsKeyPath = e.currentTarget.value.trim();
+                                      if (tlsKeyPath === (settings.broker.tlsKeyPath ?? '')) return;
                                       setSettings({
                                           peerSync: { broker: { tlsKeyPath } },
                                       });
@@ -465,7 +472,7 @@ export const PeerSyncSettings = memo(() => {
                 description: t('setting.peerSyncRoomKey', {
                     context: 'description',
                     defaultValue:
-                        'The room your devices share. Defaults to your Jellyfin username, so your own devices pair automatically. Set a custom value — identical on every device — to share a room across different Jellyfin accounts or servers. Leave blank to use the default.',
+                        'The room your devices share. Defaults to your Jellyfin username, so your own devices pair automatically. Set a custom value - identical on every device - to share a room across different Jellyfin accounts or servers. Leave blank to use the default.',
                 }),
                 title: t('setting.peerSyncRoomKey', { defaultValue: 'Room key' }),
             },

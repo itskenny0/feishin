@@ -8,6 +8,7 @@ export type EventMap = {
     AUTODJ_QUEUE_ADDED: AutoDJQueueAddedEventPayload;
     ITEM_LIST_REFRESH: ItemListRefreshEventPayload;
     ITEM_LIST_UPDATE_ITEM: ItemListUpdateItemEventPayload;
+    LIST_ROWS_PRUNED: ListRowsPrunedEventPayload;
     MEDIA_NEXT: MediaNextEventPayload;
     MEDIA_PREV: MediaPrevEventPayload;
     MPV_RELOAD: MpvReloadEventPayload;
@@ -24,6 +25,7 @@ export type EventMap = {
     QUEUE_RESTORED: QueueRestoredEventPayload;
     TAG_EDITED: TagEditedEventPayload;
     USER_FAVORITE: UserFavoriteEventPayload;
+    USER_PLAY_COUNT: UserPlayCountEventPayload;
     USER_RATING: UserRatingEventPayload;
 };
 
@@ -41,6 +43,11 @@ export type ItemListUpdateItemEventPayload = {
     index: number;
     item: unknown;
     key: string;
+};
+
+export type ListRowsPrunedEventPayload = {
+    itemTypes: LibraryItem[];
+    serverId: string;
 };
 
 export type MediaNextEventPayload = {
@@ -108,6 +115,11 @@ export type UserFavoriteEventPayload = {
     favorite: boolean;
     id: string[];
     itemType: LibraryItem;
+    serverId: string;
+};
+
+export type UserPlayCountEventPayload = {
+    playCounts: Map<string, number>;
     serverId: string;
 };
 

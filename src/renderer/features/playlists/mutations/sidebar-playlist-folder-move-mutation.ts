@@ -2,7 +2,10 @@ import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-quer
 import { AxiosError } from 'axios';
 
 import { api } from '/@/renderer/api';
-import { queryKeys } from '/@/renderer/api/query-keys';
+import {
+    refreshPlaylistLists,
+    renameCachedPlaylist,
+} from '/@/renderer/features/playlists/mutations/refresh-playlists';
 import { Playlist } from '/@/shared/types/domain-types';
 
 export const sidebarPlaylistFolderMoveMutationKey = ['sidebar-playlist-folder-move'];
@@ -37,22 +40,13 @@ export const useSidebarPlaylistFolderMove = () => {
                     },
                     query: { id: playlist.id },
                 });
+                await renameCachedPlaylist(playlist.id, newName);
             }
         },
         mutationKey: sidebarPlaylistFolderMoveMutationKey,
-        onSuccess: (_data, { serverId, updates }) => {
-            queryClient.invalidateQueries({
-                queryKey: queryKeys.playlists.list(serverId),
-            });
-
-            for (const { playlist } of updates) {
-                queryClient.invalidateQueries({
-                    queryKey: queryKeys.playlists.detail(serverId, playlist.id),
-                });
-                queryClient.invalidateQueries({
-                    queryKey: queryKeys.playlists.songList(serverId, playlist.id),
-                });
-            }
+        // Also after a partial failure: the renames that landed must show.
+        onSettled: (_data, _error, { serverId }) => {
+            refreshPlaylistLists(queryClient, serverId);
         },
     });
 };

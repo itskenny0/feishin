@@ -1,4 +1,5 @@
-import type { AuthErrorCode } from 'aedes';
+import type { Aedes, AuthErrorCode } from 'aedes';
+import type Bonjour from 'bonjour-service';
 
 /**
  * Embedded MQTT broker for peer-sync.
@@ -23,9 +24,6 @@ import type { AuthErrorCode } from 'aedes';
  *     is read from disk at start; the renderer is responsible for
  *     generating one on first opt-in.
  */
-import { Aedes } from 'aedes';
-import Bonjour from 'bonjour-service';
-
 // MQTT CONNACK return code for "Bad username or password". Mirrors aedes'
 // `AuthErrorCode.BAD_USERNAME_OR_PASSWORD` const enum, which can't be
 // referenced under `isolatedModules`.
@@ -150,12 +148,14 @@ const attachHandlers = (aedes: Aedes, roomKey: string): void => {
     });
 };
 
+/** The TLS files in effect: only a complete pair enables TLS. */
+const tlsFiles = ({ tlsCertPath, tlsKeyPath }: PeerBrokerConfig) =>
+    tlsCertPath && tlsKeyPath ? { cert: tlsCertPath, key: tlsKeyPath } : null;
+
 const buildHttpServer = async (config: PeerBrokerConfig): Promise<HttpServer | HttpsServer> => {
-    if (config.tlsCertPath && config.tlsKeyPath) {
-        const [cert, key] = await Promise.all([
-            readFile(config.tlsCertPath),
-            readFile(config.tlsKeyPath),
-        ]);
+    const tls = tlsFiles(config);
+    if (tls) {
+        const [cert, key] = await Promise.all([readFile(tls.cert), readFile(tls.key)]);
         return createHttpsServer({ cert, key });
     }
     return createHttpServer();
@@ -163,19 +163,29 @@ const buildHttpServer = async (config: PeerBrokerConfig): Promise<HttpServer | H
 
 /**
  * Boot the embedded broker. Idempotent — if a broker is already running on
- * the same port the call is a no-op.
+ * the same settings the call is a no-op.
  */
 export const startPeerBroker = async (config: PeerBrokerConfig): Promise<void> => {
+    const tls = tlsFiles(config);
     if (active) {
+        const activeTls = tlsFiles(active.config);
         const same =
             active.config.host === config.host &&
             active.config.port === config.port &&
-            active.config.roomKey === config.roomKey;
+            active.config.roomKey === config.roomKey &&
+            activeTls?.cert === tls?.cert &&
+            activeTls?.key === tls?.key;
         if (same) return;
         await stopPeerBroker();
     }
 
-    log('starting', { host: config.host, port: config.port, tls: Boolean(config.tlsCertPath) });
+    log('starting', { host: config.host, port: config.port, tls: Boolean(tls) });
+
+    // Loaded on first use: the broker is opt-in and its packages block the main process.
+    const [{ Aedes }, { Bonjour }] = await Promise.all([
+        import('aedes'),
+        import('bonjour-service'),
+    ]);
 
     const aedes = await Aedes.createBroker();
     attachHandlers(aedes, config.roomKey);
@@ -212,7 +222,7 @@ export const startPeerBroker = async (config: PeerBrokerConfig): Promise<void> =
         port: config.port,
         protocol: 'tcp',
         txt: {
-            tls: config.tlsCertPath ? '1' : '0',
+            tls: tls ? '1' : '0',
             v: '1',
         },
         type: MDNS_SERVICE_TYPE,
@@ -239,9 +249,12 @@ export const stopPeerBroker = async (): Promise<void> => {
 
     await new Promise<void>((resolve) => {
         wsServer.close(() => resolve());
+        // close() waits for the clients to leave on their own, which they never do.
+        for (const client of wsServer.clients) client.terminate();
     });
     await new Promise<void>((resolve) => {
         httpServer.close(() => resolve());
+        httpServer.closeAllConnections();
     });
     await new Promise<void>((resolve) => {
         aedes.close(() => resolve());

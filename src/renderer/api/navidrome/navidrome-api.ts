@@ -1,5 +1,5 @@
 import { initClient, initContract } from '@ts-rest/core';
-import axios, { AxiosError, AxiosResponse, isAxiosError, Method } from 'axios';
+import axios, { AxiosError, AxiosRequestConfig, AxiosResponse, isAxiosError, Method } from 'axios';
 import isElectron from 'is-electron';
 import debounce from 'lodash/debounce';
 import omitBy from 'lodash/omitBy';
@@ -9,7 +9,7 @@ import i18n from '/@/i18n/i18n';
 import { validateResponse } from '/@/renderer/api/response-validation';
 import { authenticationFailure } from '/@/renderer/api/utils';
 import { markServerReachable, markServerUnreachable } from '/@/renderer/lib/network-status';
-import { useAuthStore } from '/@/renderer/store';
+import { getServerById, useAuthStore } from '/@/renderer/store';
 import { logger } from '/@/renderer/utils/logger';
 import { getServerUrl } from '/@/renderer/utils/normalize-server-url';
 import { ndType } from '/@/shared/api/navidrome/navidrome-types';
@@ -304,8 +304,7 @@ export const contract = c.router({
 // forever (axios has no default timeout). 30s is generous for slow library
 // scans / large fetches but bounded enough that the UI recovers. Applies only
 // to these JSON API/metadata calls — audio stream URLs are plain string URLs
-// handled by the <audio> element and are untouched. The bespoke 401 re-auth
-// `axios.post(.../auth/login)` below intentionally keeps no timeout override.
+// handled by the <audio> element and are untouched.
 const REQUEST_TIMEOUT_MS = 30_000;
 
 const axiosClient = axios.create({ timeout: REQUEST_TIMEOUT_MS });
@@ -317,7 +316,8 @@ axiosClient.defaults.paramsSerializer = (params) => {
 const parsePath = (fullPath: string) => {
     const [path, params] = fullPath.split('?');
 
-    const parsedParams = qs.parse(params);
+    // qs drops everything after the 1000th parameter by default
+    const parsedParams = qs.parse(params, { parameterLimit: Infinity });
 
     // Convert indexed object to array
     const newParams: Record<string, unknown> = {};
@@ -341,42 +341,105 @@ const parsePath = (fullPath: string) => {
     };
 };
 
-let authSuccess = true;
-let shouldDelay = false;
+// Survive on `error.config`, so a rejected response knows its server.
+interface NdRequestConfig extends AxiosRequestConfig {
+    ndRetries?: number;
+    ndServerId?: string;
+}
 
-const RETRY_DELAY_MS = 1000;
-const MAX_RETRIES = 5;
+const MAX_AUTH_RETRIES = 2;
+// Further logins would only prolong the server's rate limit.
+const LOGIN_RATE_LIMIT_COOLDOWN_MS = 20_000;
+const TOKEN_WRITE_INTERVAL_MS = 60_000;
 
-const waitForResult = async (count = 0): Promise<void> => {
-    return new Promise((resolve) => {
-        if (count === MAX_RETRIES || !shouldDelay) resolve();
+const NO_PASSWORD_ERROR = new Error('No saved password');
 
-        setTimeout(() => {
-            waitForResult(count + 1)
-                .then(resolve)
-                .catch(resolve);
-        }, RETRY_DELAY_MS);
-    });
+const limitedFail = debounce(authenticationFailure, 1000);
+
+const lastTokenWrite = new Map<string, number>();
+
+// One login per server at a time. Every request that needs it waits for the same one.
+const pendingLogins = new Map<string, Promise<string>>();
+
+const login = async (server: ServerListItemWithCredential): Promise<string> => {
+    const password = await localSettings!.passwordGet(server.id);
+    if (password === null) throw NO_PASSWORD_ERROR;
+
+    // Do not use axiosClient. Instead, manually make a post
+    const res = await axios.post(
+        `${getServerUrl(server)}/auth/login`,
+        { password, username: server.username },
+        { timeout: REQUEST_TIMEOUT_MS },
+    );
+
+    const token = res.data.token;
+    // Signing out turns savePassword off. Don't bring back a session that was
+    // ended, or a server that was deleted, in the meantime.
+    if (getServerById(server.id)?.savePassword) {
+        useAuthStore.getState().actions.updateServer(server.id, {
+            credential: `u=${encodeURIComponent(server.username)}&s=${res.data.subsonicSalt}&t=${res.data.subsonicToken}`,
+            ndCredential: token,
+        });
+        lastTokenWrite.set(server.id, Date.now());
+    }
+
+    return token;
 };
 
-const limitedFail = debounce(authenticationFailure, RETRY_DELAY_MS);
-const TIMEOUT_ERROR = Error();
+const loginOnce = (server: ServerListItemWithCredential): Promise<string> => {
+    const pending = pendingLogins.get(server.id);
+    if (pending) return pending;
+
+    const release = () => pendingLogins.delete(server.id);
+    const promise = login(server);
+    pendingLogins.set(server.id, promise);
+    promise.then(release, (error) => {
+        const status = isAxiosError(error) ? error.response?.status : undefined;
+
+        if (error === NO_PASSWORD_ERROR || status === 401 || status === 403) {
+            release();
+            limitedFail(server);
+            return;
+        }
+
+        // Not a verdict on the password, so keep it. Don't log the error itself:
+        // its request config holds the password.
+        logger.warn('Automatic sign-in failed - preserving credentials', {
+            code: isAxiosError(error) ? error.code : undefined,
+            status,
+        });
+        if (status === 429) {
+            toast.error({
+                message: i18n.t('error.loginRateError') as string,
+                title: i18n.t('error.sessionExpiredError') as string,
+            });
+            setTimeout(release, LOGIN_RATE_LIMIT_COOLDOWN_MS);
+        } else {
+            release();
+        }
+    });
+
+    return promise;
+};
 
 axiosClient.interceptors.response.use(
     (response) => {
-        const serverId = useAuthStore.getState().currentServer?.id;
+        const serverId = (response.config as NdRequestConfig).ndServerId;
+        const token = response.headers['x-nd-authorization'] as string | undefined;
 
-        if (serverId) {
-            const headerCredential = response.headers['x-nd-authorization'] as string | undefined;
+        // Navidrome refreshes the token on every response. The old one stays valid
+        // for its session timeout, so don't rewrite the persisted store each time.
+        // Without a stored one the server was signed out or deleted in the meantime.
+        if (serverId && token) {
+            const stored = getServerById(serverId)?.ndCredential;
+            const isRecent =
+                Date.now() - (lastTokenWrite.get(serverId) ?? 0) < TOKEN_WRITE_INTERVAL_MS;
 
-            if (headerCredential) {
-                useAuthStore.getState().actions.updateServer(serverId, {
-                    ndCredential: headerCredential,
-                });
+            if (stored && token !== stored && !isRecent) {
+                useAuthStore.getState().actions.updateServer(serverId, { ndCredential: token });
+                lastTokenWrite.set(serverId, Date.now());
             }
         }
-
-        authSuccess = true;
 
         // A real response means the server is reachable — clear any prior
         // unreachable override so connectivity-gated work can resume.
@@ -384,104 +447,45 @@ axiosClient.interceptors.response.use(
 
         return response;
     },
-    (error) => {
-        if (error.response && error.response.status === 401) {
-            const currentServer = useAuthStore.getState().currentServer;
+    async (error) => {
+        const config = error.config as NdRequestConfig | undefined;
+        const currentServer = useAuthStore.getState().currentServer;
 
-            if (localSettings && currentServer?.savePassword) {
-                return localSettings
-                    .passwordGet(currentServer.id)
-                    .then(async (password: null | string) => {
-                        authSuccess = false;
-
-                        if (password === null) {
-                            throw error;
-                        }
-
-                        if (shouldDelay) {
-                            await waitForResult();
-
-                            // Hopefully the delay was sufficient for authentication.
-                            // Otherwise, it will require manual intervention
-                            if (authSuccess) {
-                                return axiosClient.request(error.config);
-                            }
-
-                            throw error;
-                        }
-
-                        shouldDelay = true;
-
-                        // Do not use axiosClient. Instead, manually make a post
-                        const res = await axios.post(`${currentServer.url}/auth/login`, {
-                            password,
-                            username: currentServer.username,
-                        });
-
-                        if (res.status === 429) {
-                            toast.error({
-                                message: i18n.t('error.loginRateError') as string,
-                                title: i18n.t('error.sessionExpiredError') as string,
-                            });
-
-                            const serverId = currentServer.id;
-                            useAuthStore.getState().actions.updateServer(serverId, {
-                                credential: undefined,
-                                ndCredential: undefined,
-                            });
-                            useAuthStore.getState().actions.setCurrentServer(null);
-
-                            // special error to prevent sending a second message, and stop other messages that could be enqueued
-                            limitedFail.cancel();
-                            throw TIMEOUT_ERROR;
-                        }
-                        if (res.status !== 200) {
-                            throw new Error(i18n.t('error.authenticationFailed') as string);
-                        }
-
-                        const newCredential = res.data.token;
-                        const subsonicCredential = `u=${encodeURIComponent(currentServer.username)}&s=${res.data.subsonicSalt}&t=${res.data.subsonicToken}`;
-
-                        useAuthStore.getState().actions.updateServer(currentServer.id, {
-                            credential: subsonicCredential,
-                            ndCredential: newCredential,
-                        });
-
-                        error.config.headers['x-nd-authorization'] = `Bearer ${newCredential}`;
-
-                        authSuccess = true;
-
-                        return axiosClient.request(error.config);
-                    })
-                    .catch((newError: unknown) => {
-                        if (newError !== TIMEOUT_ERROR) {
-                            console.error('Error when trying to reauthenticate: ', newError);
-
-                            if (isAxiosError(newError) && newError.code === 'ERR_NETWORK') {
-                                logger.warn(
-                                    'Network error during reauthentication - preserving credentials',
-                                );
-                            } else {
-                                limitedFail(currentServer);
-                            }
-                        }
-
-                        // make sure to pass the error so axios will error later on
-                        throw newError;
-                    })
-                    .finally(() => {
-                        shouldDelay = false;
-                    });
-            }
-
-            if (isAxiosError(error) && error.code === 'ERR_NETWORK') {
-                logger.warn('Network error during authentication - preserving credentials');
-            } else {
-                limitedFail(currentServer);
-            }
+        // Logins and requests to another server say nothing about this session.
+        if (
+            error.response?.status !== 401 ||
+            !config?.ndServerId ||
+            config.ndServerId !== currentServer?.id
+        ) {
+            throw error;
         }
 
-        return Promise.reject(error);
+        const retries = config.ndRetries ?? 0;
+        // The token of a new login was rejected as well, or it keeps changing.
+        if (retries >= MAX_AUTH_RETRIES) throw error;
+
+        const retry = (token: string, ndRetries: number) =>
+            axiosClient.request({
+                ...config,
+                headers: { ...config.headers, 'x-nd-authorization': `Bearer ${token}` },
+                ndRetries,
+            } as NdRequestConfig);
+
+        // The token was replaced while this request was in flight.
+        const stored = currentServer.ndCredential;
+        if (stored && config.headers?.['x-nd-authorization'] !== `Bearer ${stored}`) {
+            return retry(stored, retries + 1);
+        }
+
+        if (localSettings && currentServer.savePassword) {
+            const token = await loginOnce(currentServer).catch((loginError: unknown) => {
+                throw isAxiosError(loginError) ? loginError : error;
+            });
+            return retry(token, MAX_AUTH_RETRIES);
+        }
+
+        limitedFail(currentServer);
+        throw error;
     },
 );
 
@@ -509,19 +513,22 @@ export const ndApiClient = (args: {
             }
 
             try {
-                if (shouldDelay) await waitForResult();
+                const pendingLogin = server && pendingLogins.get(server.id);
+                if (pendingLogin) token = await pendingLogin.catch(() => token);
 
-                const result = await axiosClient.request({
+                const config: NdRequestConfig = {
                     data: body,
                     headers: {
                         ...headers,
                         ...(token && { 'x-nd-authorization': `Bearer ${token}` }),
                     },
                     method: method as Method,
+                    ndServerId: server?.id,
                     params,
                     signal,
                     url: `${baseUrl}/${api}`,
-                });
+                };
+                const result = await axiosClient.request(config);
                 validateResponse({
                     controller: 'Navidrome',
                     method,
@@ -545,7 +552,9 @@ export const ndApiClient = (args: {
                         // Transport failure (connection refused / timeout) — the
                         // server is unreachable, not merely returning an error.
                         markServerUnreachable();
-                        throw new Error(i18n.t('error.networkError') as string);
+                        throw Object.assign(new Error(i18n.t('error.networkError') as string), {
+                            code: e.code,
+                        });
                     }
 
                     const error = e as AxiosError;

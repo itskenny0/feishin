@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { useState } from 'react';
 
-import styles from './image-column.module.css';
+import styles from './detail-image-column.module.css';
 import { ItemDetailListCellProps } from './types';
 
 import { ItemImage } from '/@/renderer/components/item-image/item-image';

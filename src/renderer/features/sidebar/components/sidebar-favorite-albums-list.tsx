@@ -22,7 +22,7 @@ import {
     usePrefetchSidebarAlbums,
     useShowFilesystemNameForAlbums,
 } from '/@/renderer/store/settings.store';
-import { Accordion } from '/@/shared/components/accordion/accordion';
+import { Accordion, DIV_CONTROL_PROPS } from '/@/shared/components/accordion/accordion';
 import { ActionIcon, ActionIconGroup } from '/@/shared/components/action-icon/action-icon';
 import { ButtonProps } from '/@/shared/components/button/button';
 import { Group } from '/@/shared/components/group/group';
@@ -32,6 +32,9 @@ import { useMediaQuery } from '/@/shared/hooks/use-media-query';
 import { Album, AlbumListSort, LibraryItem, SortOrder } from '/@/shared/types/domain-types';
 import { Play } from '/@/shared/types/types';
 import { lastPathSegment } from '/@/shared/utils/album-folder-from-path';
+
+// A few hundred detail reads at startup would push everything else out of the snapshot cache.
+const PREFETCH_LIMIT = 20;
 
 interface AlbumRowButtonProps extends Omit<ButtonProps, 'onContextMenu' | 'onPlay'> {
     item: Album;
@@ -211,14 +214,12 @@ export const SidebarFavoriteAlbumsList = () => {
 
     const items = useMemo(() => albumsQuery.data?.items ?? [], [albumsQuery.data]);
 
-    // Background-prefetch each visible album's detail so clicking a row
-    // resolves from cache instantly. tanstack-query dedupes against any
-    // existing fetch and respects the configured staleTime, so this is a
-    // no-op for albums we've recently loaded. Defer with rIC so it never
-    // competes with whatever the user is doing right now, and throttle
-    // concurrency to a small window so a sidebar with dozens of favorited
-    // albums doesn't flood the server with simultaneous detail requests
-    // (each detail call hits two Jellyfin endpoints).
+    // Background-prefetch the first albums' details so clicking a row resolves from cache
+    // instantly; hover and focus cover the rest. tanstack-query dedupes against any existing fetch
+    // and respects the configured staleTime, so this is a no-op for albums we've recently loaded.
+    // Defer with rIC so it never competes with whatever the user is doing right now, and throttle
+    // concurrency to a small window so a sidebar with dozens of favorited albums doesn't flood the
+    // server with simultaneous detail requests (each detail call hits two Jellyfin endpoints).
     useEffect(() => {
         if (!prefetchEnabled || !server?.id || items.length === 0) return;
 
@@ -229,6 +230,7 @@ export const SidebarFavoriteAlbumsList = () => {
         const schedule = win.requestIdleCallback ?? ((cb) => window.setTimeout(cb, 200));
         const cancel = win.cancelIdleCallback ?? window.clearTimeout;
 
+        const targets = items.slice(0, PREFETCH_LIMIT);
         let cancelled = false;
         const handle = schedule(async () => {
             const concurrency = 3;
@@ -236,8 +238,8 @@ export const SidebarFavoriteAlbumsList = () => {
             const worker = async () => {
                 while (!cancelled) {
                     const next = cursor++;
-                    if (next >= items.length) return;
-                    const album = items[next];
+                    if (next >= targets.length) return;
+                    const album = targets[next];
                     try {
                         await queryClient.prefetchQuery(
                             albumQueries.detail({
@@ -262,7 +264,7 @@ export const SidebarFavoriteAlbumsList = () => {
 
     return (
         <Accordion.Item value="favorite-albums">
-            <Accordion.Control component="div" role="button" style={{ userSelect: 'none' }}>
+            <Accordion.Control {...DIV_CONTROL_PROPS}>
                 <Group justify="space-between" pr="var(--theme-spacing-md)">
                     <Text fw={700} fz="md">
                         {t('page.sidebar.favoriteAlbums', { postProcess: 'titleCase' })}

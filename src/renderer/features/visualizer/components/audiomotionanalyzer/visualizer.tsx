@@ -8,6 +8,7 @@ import { useWebAudio } from '/@/renderer/features/player/hooks/use-webaudio';
 import { getVisualizerAudioNodes } from '/@/renderer/features/player/utils/get-visualizer-audio-nodes';
 import { openVisualizerSettingsModal } from '/@/renderer/features/player/utils/open-visualizer-settings-modal';
 import { ComponentErrorBoundary } from '/@/renderer/features/shared/components/component-error-boundary';
+import { builtInGradients } from '/@/renderer/features/visualizer/components/audiomotionanalyzer/gradients';
 import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
 import { usePlaybackType, useSettingsStore } from '/@/renderer/store';
 import {
@@ -15,6 +16,7 @@ import {
     useFullScreenPlayerStoreActions,
 } from '/@/renderer/store/full-screen-player.store';
 import { usePlayerStatus } from '/@/renderer/store/player.store';
+import { isWindowHidden, onWindowVisibilityChange } from '/@/renderer/utils/window-visibility';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Group } from '/@/shared/components/group/group';
 import { PlayerStatus, PlayerType } from '/@/shared/types/types';
@@ -98,7 +100,8 @@ const VisualizerInner = () => {
                 // Use default until custom gradients are registered
                 return gradientsRegistered ? gradientName : 'classic';
             }
-            return gradientName;
+            // A deleted or renamed gradient would make audioMotion throw.
+            return builtInGradients.includes(gradientName) ? gradientName : 'classic';
         };
 
         if (ama.channelLayout === 'single') {
@@ -389,8 +392,7 @@ const VisualizerInner = () => {
             window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
         const apply = () => {
-            const shouldRun =
-                !reducedMotion && !(typeof document !== 'undefined' && document.hidden);
+            const shouldRun = !reducedMotion && !isWindowHidden();
             try {
                 if (shouldRun) {
                     if (!motion.isOn) motion.start();
@@ -409,10 +411,7 @@ const VisualizerInner = () => {
             return;
         }
 
-        document.addEventListener('visibilitychange', apply);
-        return () => {
-            document.removeEventListener('visibilitychange', apply);
-        };
+        return onWindowVisibilityChange(apply);
     }, [motion]);
 
     return <div className={styles.visualizer} ref={canvasRef} style={{ opacity }} />;
@@ -459,7 +458,7 @@ export const Visualizer = ({ chromeless, hideTopControls }: VisualizerProps = {}
 
     return (
         <div
-            className={styles.container}
+            className={styles.analyzerContainer}
             onTouchStart={isMobile && !chromeless ? revealControls : undefined}
         >
             {showControls && (

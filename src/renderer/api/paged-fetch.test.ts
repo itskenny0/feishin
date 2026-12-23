@@ -59,3 +59,51 @@ describe('collectAdaptivePaged', () => {
         expect(fetchPage).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('collectAdaptivePaged with strictTotal', () => {
+    it('keeps paging past a short page until the total is reached', async () => {
+        // The server caps every page at 100.
+        const fetchPage = vi.fn(async (startIndex: number) =>
+            nums(startIndex, Math.min(100, 250 - startIndex)),
+        );
+        const out = await collectAdaptivePaged<number>(fetchPage, { strictTotal: () => 250 });
+        expect(out).toEqual(nums(0, 250));
+        expect(fetchPage).toHaveBeenCalledTimes(3);
+    });
+
+    it('ends on an empty page even when the total says more remain', async () => {
+        const fetchPage = vi.fn(async (startIndex: number) => nums(startIndex, 90 - startIndex));
+        const out = await collectAdaptivePaged<number>(fetchPage, { strictTotal: () => 100 });
+        expect(out).toHaveLength(90);
+    });
+
+    it('throws when a later page fails instead of returning a partial list', async () => {
+        const fetchPage = vi.fn(async (startIndex: number, limit: number) => {
+            if (startIndex > 0) throw new Error('down');
+            return nums(0, limit);
+        });
+        await expect(
+            collectAdaptivePaged<number>(fetchPage, { strictTotal: () => 1200 }),
+        ).rejects.toThrow('down');
+    });
+
+    it('throws on abort and at the page cap', async () => {
+        const controller = new AbortController();
+        const abortOnFirstPage = async (startIndex: number, limit: number) => {
+            controller.abort();
+            return nums(startIndex, limit);
+        };
+        await expect(
+            collectAdaptivePaged<number>(abortOnFirstPage, {
+                signal: controller.signal,
+                strictTotal: () => 1200,
+            }),
+        ).rejects.toThrow('aborted');
+        await expect(
+            collectAdaptivePaged<number>(async (startIndex, limit) => nums(startIndex, limit), {
+                maxPages: 2,
+                strictTotal: () => 5000,
+            }),
+        ).rejects.toThrow('page cap');
+    });
+});

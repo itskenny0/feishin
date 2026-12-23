@@ -29,6 +29,8 @@ export const resolveArtUrl = (current: QueueSong | undefined): string => {
                 imageUrl: current.imageUrl || undefined,
                 itemType: LibraryItem.SONG,
                 serverId: current._serverId,
+                // Without a size the server sends the original, often several MB.
+                size: 600,
                 useRemoteUrl: true,
             }) ?? ''
         );

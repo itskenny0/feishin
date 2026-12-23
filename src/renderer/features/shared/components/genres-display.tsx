@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
 import { useIsMobileShell } from '/@/renderer/hooks/use-breakpoint';
+import { onActivationKey } from '/@/renderer/utils/activation-key';
 import { Button } from '/@/shared/components/button/button';
 import { Group } from '/@/shared/components/group/group';
 import { Modal } from '/@/shared/components/modal/modal';
@@ -121,7 +122,14 @@ export const GenresDisplay = ({
                 {triggerLabel}
             </Button>
         ) : (
-            <Pill onClick={open} size="md" style={{ cursor: 'pointer' }}>
+            <Pill
+                onClick={open}
+                onKeyDown={onActivationKey(open)}
+                role="button"
+                size="md"
+                style={{ cursor: 'pointer' }}
+                tabIndex={0}
+            >
                 {triggerLabel}
             </Pill>
         );

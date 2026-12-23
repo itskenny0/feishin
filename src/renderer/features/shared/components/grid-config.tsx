@@ -198,7 +198,7 @@ export const GridConfig = ({
                 ),
                 id: 'itemsPerRow',
                 label: (
-                    <Group justify="space-between" w="100%" wrap="nowrap">
+                    <Group justify="space-between" w="100%">
                         <Group>
                             {t('table.config.general.itemsPerRow')}
                             <Badge>{grid.itemsPerRow}</Badge>
@@ -211,7 +211,6 @@ export const GridConfig = ({
                                     grid: { itemsPerRowEnabled: e.target.checked },
                                 })
                             }
-                            pr="md"
                             size="xs"
                         />
                     </Group>

@@ -54,22 +54,17 @@ const OVERLAY_KIND_ICONS: Partial<Record<LyricsKind, keyof typeof AppIcon>> = {
     translation: 'languages',
 };
 
-const getOverlayTooltip = (
-    layer: OverlayLayerToggle,
-    t: (key: string) => string,
-    isActive: boolean,
-): string => {
-    const action = isActive ? 'Hide' : 'Show';
-
+// Names the layer only; the toggle state is carried by aria-pressed and the icon.
+const getOverlayTooltip = (layer: OverlayLayerToggle, t: (key: string) => string): string => {
     if (layer.kind === 'pronunciation') {
-        return `${action} ${t('page.fullscreenPlayer.showPronunciation').toLowerCase()}`;
+        return t('page.fullscreenPlayer.showPronunciation');
     }
 
     if (layer.kind === 'translation') {
-        return `${action} ${t('page.fullscreenPlayer.showTranslation').toLowerCase()}`;
+        return t('page.fullscreenPlayer.showTranslation');
     }
 
-    return `${action} ${layer.label}`;
+    return layer.label;
 };
 
 export const LyricsActions = ({
@@ -175,7 +170,8 @@ export const LyricsActions = ({
 
         return onToggleOverlayLayer ? (
             <ActionIcon
-                aria-label={getOverlayTooltip(layer, t, isActive)}
+                aria-label={getOverlayTooltip(layer, t)}
+                aria-pressed={isActive}
                 className={isActive ? styles.overlayToggleActive : undefined}
                 disabled={isActionsDisabled}
                 icon={icon}
@@ -184,7 +180,7 @@ export const LyricsActions = ({
                 onClick={() => onToggleOverlayLayer(layer.key)}
                 size="sm"
                 tooltip={{
-                    label: getOverlayTooltip(layer, t, isActive),
+                    label: getOverlayTooltip(layer, t),
                     openDelay: 0,
                 }}
                 variant="subtle"

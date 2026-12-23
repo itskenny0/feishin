@@ -6,7 +6,7 @@
 
 import type { VolumeInfo } from '/@/renderer/cache/backends/volumes';
 
-import { Button, Select, Stack } from '@mantine/core';
+import { Select, Stack } from '@mantine/core';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -17,6 +17,7 @@ import { formatBytes } from '/@/renderer/cache/format';
 import { StorageMigrationModal } from '/@/renderer/cache/storage-migration-modal';
 import { useCacheStore } from '/@/renderer/cache/store';
 import { useSettingsStore } from '/@/renderer/store/settings.store';
+import { Button } from '/@/shared/components/button/button';
 
 const INTERNAL = '__internal__';
 
@@ -81,7 +82,7 @@ export const StorageChoiceStep = ({ onStart }: StorageChoiceStepProps) => {
                 <p className={styles.subheading}>
                     {t('page.syncGate.storageSubheading', {
                         defaultValue:
-                            'Your offline library — artwork and any downloaded music — is saved here. Internal storage is the default; choose an SD card to save space. You can change this later in Settings.',
+                            'Your offline library - artwork and any downloaded music - is saved here. Internal storage is the default; choose an SD card to save space. You can change this later in Settings.',
                     })}
                 </p>
                 <Stack gap="md" mt="xl">
@@ -98,7 +99,7 @@ export const StorageChoiceStep = ({ onStart }: StorageChoiceStepProps) => {
                         onChange={handleChange}
                         value={configuredId ?? INTERNAL}
                     />
-                    <Button fullWidth onClick={onStart} size="md">
+                    <Button fullWidth onClick={onStart} size="md" variant="filled">
                         {t('page.syncGate.storageStart', { defaultValue: 'Start sync' })}
                     </Button>
                 </Stack>

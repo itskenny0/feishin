@@ -149,8 +149,8 @@ describe('toCachedPlaylistRow', () => {
             ...overrides,
         }) as Playlist;
 
-    it('lower-cases the SortName and carries the non-canonical updatedAt', () => {
-        const row = toCachedPlaylistRow({ ...playlist(), updatedAt: '2023-03-03' } as Playlist);
+    it('lower-cases the SortName and carries updatedAt', () => {
+        const row = toCachedPlaylistRow(playlist({ updatedAt: '2023-03-03' }));
         expect(row.Id).toBe('pl1');
         expect(row.SortName).toBe('road trip');
         expect(row.DateLastSaved).toBe('2023-03-03');

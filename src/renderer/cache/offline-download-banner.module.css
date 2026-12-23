@@ -21,6 +21,10 @@
 
 .banner[data-position='top'] {
     top: calc(max(env(safe-area-inset-top, 0px), var(--android-safe-top, 0px)) + 0.75rem);
+
+    /* Below the fullscreen player and visualizer overlays (200), whose own
+       top controls it would otherwise cover. */
+    z-index: 199;
 }
 
 .title {

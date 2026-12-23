@@ -63,6 +63,8 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('/@/renderer/lib/network-status', () => ({
     getIsOnline: () => net.online,
+    // The server does not answer: only setOnline ends the outage.
+    probeReachability: async () => undefined,
     subscribeIsOnline: (cb: () => void) => {
         net.listeners.add(cb);
         return () => net.listeners.delete(cb);
@@ -92,10 +94,9 @@ vi.mock('/@/renderer/api', () => ({
 
 vi.mock('/@/renderer/cache/images', () => ({
     MAX_CACHE_SIZE: 1024,
-    persistThumbnailFields: vi.fn(async (_i: string, _v: string, blob: Blob) => ({
-        Backend: 'idb',
-        Blob: blob,
-    })),
+    putThumbnail: vi.fn(async (db: any, row: object, blob: Blob) =>
+        db.thumbnails.put({ ...row, Backend: 'idb', Blob: blob }),
+    ),
     resolveThumbnailWithBytes: vi.fn(async () => ({ bytes: 2048, noArtwork: undefined, url: 'x' })),
     rewriteUrlToVariantSize: (url: string) => url,
 }));

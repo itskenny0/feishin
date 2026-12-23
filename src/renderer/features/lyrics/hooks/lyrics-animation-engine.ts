@@ -313,7 +313,8 @@ export const buildLyricsDataFromDom = ({
     const lines: LineData[] = [];
 
     for (let index = 0; index < lyrics.length; index += 1) {
-        const lineElement = document.getElementById(`${lineIdPrefix}-${index}`);
+        // Scoped: the search preview renders the same ids next to the live view.
+        const lineElement = container.querySelector<HTMLElement>(`[id="${lineIdPrefix}-${index}"]`);
         if (!lineElement) {
             continue;
         }
@@ -632,11 +633,8 @@ export const tickLyricsAnimation = (state: AnimEngineState, opts: TickOptions): 
         }
 
         if (isLineSyncMode) {
-            if (isVisuallyActive) {
-                lineData.element.classList.add(LINE_ACTIVE_CLASS);
-            } else {
-                lineData.element.classList.remove(LINE_ACTIVE_CLASS);
-            }
+            // toggle() leaves the attribute alone when nothing changes; this runs every frame.
+            lineData.element.classList.toggle(LINE_ACTIVE_CLASS, isVisuallyActive);
         }
 
         if (!isPlaying) {

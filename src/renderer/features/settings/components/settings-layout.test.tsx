@@ -1,6 +1,6 @@
 import { MantineProvider } from '@mantine/core';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsLayout } from '/@/renderer/features/settings/components/settings-layout';
 import { SETTINGS_SUBPAGES } from '/@/renderer/features/settings/subpages';
@@ -63,6 +63,14 @@ describe('SettingsLayout drill-down retention', () => {
         const state = useSettingsStore.getState();
         expect(state.tab).toBe('general');
         expect(state.tabSubpage).toBe('theme');
+    });
+
+    it('on desktop, a tab left empty by the mobile shell falls back to a category', () => {
+        seedDrilldown('', '');
+
+        renderLayout();
+
+        expect(useSettingsStore.getState().tab).toBe('general');
     });
 });
 
@@ -130,5 +138,38 @@ describe('SettingsLayout category structure', () => {
         // real i18n key renders "Scrobble" (the defaultValue is unused).
         expect(screen.getAllByText('Scrobble').length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText('Library').length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('search finds a page by the title of an option on it', () => {
+        renderLayout();
+
+        fireEvent.change(screen.getByLabelText('Search settings'), {
+            target: { value: 'skip duration' },
+        });
+
+        expect(screen.queryByText('Nothing matches')).toBeNull();
+        expect(screen.getAllByText('Controls').length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('search matches option titles that carry a product name', () => {
+        vi.stubGlobal('AudioContext', class {});
+        renderLayout();
+
+        fireEvent.change(screen.getByLabelText('Search settings'), {
+            target: { value: 'replaygain mode' },
+        });
+
+        expect(screen.queryByText('Nothing matches')).toBeNull();
+        vi.unstubAllGlobals();
+    });
+
+    it('search does not offer a page for home rows that no longer exist', () => {
+        renderLayout();
+
+        fireEvent.change(screen.getByLabelText('Search settings'), {
+            target: { value: 'featured carousel' },
+        });
+
+        expect(screen.getByText('Nothing matches')).toBeTruthy();
     });
 });

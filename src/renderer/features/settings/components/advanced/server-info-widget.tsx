@@ -10,7 +10,7 @@ import {
 } from '/@/renderer/features/settings/components/settings-section';
 import { useCurrentServer } from '/@/renderer/store';
 import { Text } from '/@/shared/components/text/text';
-import { ServerType } from '/@/shared/types/domain-types';
+import { ServerInfo, ServerType } from '/@/shared/types/domain-types';
 
 const useServerInfo = (serverId: string | undefined) =>
     useQuery({
@@ -27,12 +27,17 @@ const useServerInfo = (serverId: string | undefined) =>
                 return fresh;
             } catch (err) {
                 console.warn('[server-info] failed', err);
-                return null;
+                // Returning null would be cached as a fresh answer for an hour
+                const cached = readSnapshot<ServerInfo>(key);
+                if (cached) return cached;
+                throw err;
             }
         },
         // Server identity rarely changes mid-session; cache for the duration.
         queryKey: ['server-info', serverId ?? ''] as const,
         staleTime: 1000 * 60 * 60,
+        // A 5xx must not send the whole settings page to its error boundary
+        throwOnError: false,
     });
 
 /**

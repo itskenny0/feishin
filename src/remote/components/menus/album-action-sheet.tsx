@@ -12,13 +12,18 @@ interface AlbumActionSheetProps {
 
 export const AlbumActionSheet = ({ album, onClose }: AlbumActionSheetProps) => {
     const confirmedSend = useConfirmedSend();
-    const { pendingKey, run } = useAckedAction();
+    const { pendingKey, reset, run } = useAckedAction();
     // A play-type here can trigger the "discard the queue?" confirm sheet
     // (shell.tsx) — step aside while it's up instead of stacking two sheets.
     const queueReplaceConfirmPending = !!useQueueReplaceConfirm();
 
+    const handleDismiss = () => {
+        reset();
+        onClose();
+    };
+
     return (
-        <ActionSheet onClose={onClose} opened={!!album && !queueReplaceConfirmPending}>
+        <ActionSheet onClose={handleDismiss} opened={!!album && !queueReplaceConfirmPending}>
             {album && (
                 <PlaySubmenuItems
                     disabled={pendingKey !== null}

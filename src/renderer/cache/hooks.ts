@@ -6,49 +6,64 @@ import { useSyncExternalStore } from 'react';
 import type { LibraryCacheDb } from './db';
 import type { EntityType } from './types';
 
-import { getActiveCacheDb } from './db';
+import { awaitActiveCacheDb, getActiveCacheDbFor } from './db';
+import { isMusicFolderScopeActive, isMusicFolderScopedKey } from './music-folder-scope';
 import { readSnapshot, writeSnapshot } from './snapshot';
 import { useCacheStore } from './store';
 import { consumeRevalidateThrottle, shouldRevalidateFromNetwork } from './sync-first';
 
 import { perfLog, perfNow, perfQueryKey } from '/@/renderer/lib/perf-log';
 import { queryClient } from '/@/renderer/lib/react-query';
+import { useAuthStore } from '/@/renderer/store/auth.store';
+import { ServerType } from '/@/shared/types/domain-types';
 
-const activeDb = (): LibraryCacheDb | undefined =>
-    useCacheStore.getState().cacheAvailable === true ? getActiveCacheDb() : undefined;
+const activeDb = (serverId: string | undefined): LibraryCacheDb | undefined =>
+    serverId && useCacheStore.getState().cacheAvailable === true
+        ? getActiveCacheDbFor(serverId)
+        : undefined;
+
+// The current server, if the query is addressed to it: every key of a cached
+// query names its server.
+const currentServerOf = (key: QueryKey): string | undefined => {
+    const id = useAuthStore.getState().currentServer?.id;
+    return id && key.includes(id) ? id : undefined;
+};
 
 // Awaitable version of activeDb() for async queryFn paths (cachedSwr). When
 // the cache subsystem is still initializing (capability probe in flight, or
 // DB.open() not yet complete) this waits up to 3 s before
 // giving up and returning undefined so the cold network path takes over.
-// Returns immediately when the DB is already open or when cacheAvailable=false.
-const waitForActiveDb = (): Promise<LibraryCacheDb | undefined> => {
-    const immediate = activeDb();
+// Returns immediately when the DB is already open, when cacheAvailable=false, or
+// when `serverId` never opens a DB: only Jellyfin has a library sync, and only
+// the current server's DB is active.
+export const waitForActiveDb = (
+    serverId: string | undefined,
+): Promise<LibraryCacheDb | undefined> => {
+    const immediate = activeDb(serverId);
     if (immediate !== undefined) return Promise.resolve(immediate);
 
     const available = useCacheStore.getState().cacheAvailable;
     if (available === false) return Promise.resolve(undefined);
 
-    return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-            unsub();
-            resolve(undefined);
-        }, 3000);
+    const server = useAuthStore.getState().currentServer;
+    if (server?.id !== serverId || server?.type !== ServerType.JELLYFIN || !server.userId) {
+        return Promise.resolve(undefined);
+    }
 
-        const unsub = useCacheStore.subscribe((state) => {
-            if (state.cacheAvailable === false) {
-                clearTimeout(timer);
-                unsub();
-                resolve(undefined);
-                return;
-            }
-            const db = activeDb();
-            if (db) {
-                clearTimeout(timer);
-                unsub();
-                resolve(db);
-            }
-        });
+    return new Promise((resolve) => {
+        const finish = () => {
+            clearTimeout(timer);
+            unsub();
+            resolve(activeDb(serverId));
+        };
+        const finishIfSettled = () => {
+            if (useCacheStore.getState().cacheAvailable === false || activeDb(serverId)) finish();
+        };
+        const timer = setTimeout(finish, 3000);
+        const unsub = useCacheStore.subscribe(finishIfSettled);
+        // Opening the DB writes nothing to the store, and the boot integrity
+        // check runs between the open and the next store write.
+        void awaitActiveCacheDb(3000).then(finishIfSettled);
     });
 };
 
@@ -60,6 +75,9 @@ const waitForActiveDb = (): Promise<LibraryCacheDb | undefined> => {
 export const readEntityCountFallback = (key: QueryKey, entity: EntityType): number | undefined => {
     const snap = readSnapshot<number>(key);
     if (snap !== undefined) return snap;
+    if (isMusicFolderScopeActive()) return undefined;
+    // Without this server's DB the counts still describe the previous one.
+    if (!activeDb(currentServerOf(key))) return undefined;
     const storeCount = useCacheStore.getState().entityCounts[entity];
     return storeCount && storeCount > 0 ? storeCount : undefined;
 };
@@ -131,6 +149,7 @@ export const snapshotSwr = async <TData>(args: {
     remote: (ctx: QueryFunctionContext) => Promise<TData>;
 }): Promise<TData> => {
     const { ctx, queryKey, remote } = args;
+
     const cached = readSnapshot<TData>(queryKey);
     if (cached !== undefined) {
         // NOTE: deliberately NOT gated through `shouldRevalidateFromNetwork`.
@@ -232,7 +251,8 @@ export const cachedSwr = async <TData>(args: {
     queryKey: QueryKey;
     remote: (ctx: QueryFunctionContext) => Promise<TData>;
 }): Promise<TData> => {
-    const { apply, ctx, fromCache, queryKey, remote } = args;
+    const { apply, ctx, queryKey, remote } = args;
+    const fromCache = isMusicFolderScopedKey(queryKey) ? undefined : args.fromCache;
     // Perf: time the cache-vs-network breakdown per query. `path` distinguishes
     // a fast cache hit from a cold network read (and which fallback fired), so
     // a slow surface's logs show WHERE the time went. Pairs with the global
@@ -241,7 +261,8 @@ export const cachedSwr = async <TData>(args: {
     const __perfKey = perfQueryKey(queryKey);
     const __perfLog = (path: string, extra?: Record<string, unknown>): void =>
         perfLog('cache', { key: __perfKey, ms: Math.round(perfNow() - __perfT0), path, ...extra });
-    const db = fromCache ? await waitForActiveDb() : activeDb();
+    const serverId = currentServerOf(queryKey);
+    const db = fromCache ? await waitForActiveDb(serverId) : activeDb(serverId);
 
     // Lock-starvation guard (perf fix #2). If a concurrent IndexedDB write
     // transaction (e.g. the sweep bulk-inserting rows) holds the DB lock,
@@ -260,6 +281,9 @@ export const cachedSwr = async <TData>(args: {
     const FROM_CACHE_TIMEOUT_MS = 2_000;
 
     let cached: TData | undefined;
+    // A cache read that missed the deadline below. It is still running, so its
+    // rows are used when they arrive before the network, or instead of it.
+    let lateCache: Promise<TData | undefined> | undefined;
     if (db && fromCache) {
         try {
             if (isLocallyAvailable) {
@@ -281,8 +305,10 @@ export const cachedSwr = async <TData>(args: {
                 const timeoutTicket = new Promise<typeof TIMEOUT_SENTINEL>((resolve) =>
                     setTimeout(() => resolve(TIMEOUT_SENTINEL), FROM_CACHE_TIMEOUT_MS),
                 );
-                const result = await Promise.race([fromCache(db), timeoutTicket]);
+                const cacheRead = fromCache(db);
+                const result = await Promise.race([cacheRead, timeoutTicket]);
                 if (result === TIMEOUT_SENTINEL) {
+                    lateCache = cacheRead.catch(() => undefined);
                     console.info(
                         '[cache] fromCache timed out (cold key) — falling back to network',
                         queryKey,
@@ -374,15 +400,38 @@ export const cachedSwr = async <TData>(args: {
         return null as unknown as TData;
     };
 
+    const serveLateCache = (value: TData): TData => {
+        writeSnapshot(queryKey, value);
+        __perfLog('late-cache');
+        return value;
+    };
+
+    // For every path without a network answer: wait for the late cache read, but
+    // no longer than for the request, as a locked database must not keep the page
+    // suspended. Rows that arrive after that still fill the page in.
+    const awaitLateCache = async (): Promise<TData | undefined> => {
+        const value = await Promise.race([lateCache, timeoutPromise]);
+        if (value !== null && value !== undefined) return serveLateCache(value);
+        if (lateCache) {
+            trackLateFetch(
+                queryKey,
+                lateCache.then((late) => {
+                    // A late network result that came first is newer.
+                    if (late === null || late === undefined) return;
+                    if (readSnapshot<TData>(queryKey) !== undefined) return;
+                    queryClient.setQueryData(queryKey, serveLateCache(late));
+                }),
+            );
+        }
+        return undefined;
+    };
+
     try {
         const remotePromise = remote(ctx);
-        const fresh = await Promise.race([remotePromise, timeoutPromise]);
-        if (timedOut) {
-            console.info('[cache] cold network timed out', queryKey);
-            __perfLog('cold-timeout');
-            // LATE ADOPTION: the slow response still lands when it arrives —
-            // persisted to Dexie + snapshot and pushed into the query cache
-            // so the surface fills in instead of settling on empty forever.
+        // LATE ADOPTION: the slow response still lands when it arrives -
+        // persisted to Dexie + snapshot and pushed into the query cache
+        // so the surface fills in instead of settling on empty forever.
+        const adoptLateRemote = (): void =>
             trackLateFetch(
                 queryKey,
                 remotePromise
@@ -405,10 +454,27 @@ export const cachedSwr = async <TData>(args: {
                         });
                     }),
             );
-            return fallbackOnFailure();
+        let lateHit: TData | undefined;
+        const lateHitPromise = new Promise<TData>((resolve) => {
+            void lateCache?.then((value) => {
+                if (value === null || value === undefined) return;
+                lateHit = value;
+                resolve(value);
+            });
+        });
+        const fresh = await Promise.race([remotePromise, timeoutPromise, lateHitPromise]);
+        if (lateHit !== undefined && fresh === lateHit) {
+            if (shouldRevalidateFromNetwork()) adoptLateRemote();
+            return serveLateCache(fresh);
+        }
+        if (timedOut) {
+            console.info('[cache] cold network timed out', queryKey);
+            __perfLog('cold-timeout');
+            adoptLateRemote();
+            return (await awaitLateCache()) ?? fallbackOnFailure();
         }
         if (fresh === null || fresh === undefined) {
-            return fallbackOnFailure();
+            return (await awaitLateCache()) ?? fallbackOnFailure();
         }
         if (db && apply) {
             try {
@@ -435,6 +501,8 @@ export const cachedSwr = async <TData>(args: {
             __perfLog('cold-error-snapshot');
             return snap;
         }
+        const late = await awaitLateCache();
+        if (late !== undefined) return late;
         if (isLikelyNetworkError(err)) {
             console.info('[cache] cold network failed', queryKey, {
                 error: (err as Error)?.message,

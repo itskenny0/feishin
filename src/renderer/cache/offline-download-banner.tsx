@@ -49,7 +49,7 @@ export const OfflineDownloadBanner = () => {
     const title = enumerating
         ? t('page.setting.offlineMedia.preparing', {
               count: sync.foundCount ?? 0,
-              defaultValue: 'Preparing {{name}} — found {{count}} songs…',
+              defaultValue: 'Preparing {{name}} - found {{count}} songs…',
               name: sync.name,
           }) + pageText
         : t('page.setting.offlineMedia.downloading', {
@@ -106,7 +106,7 @@ export const OfflineDownloadBanner = () => {
                         {enumerating
                             ? `${formatCount(sync.foundCount ?? 0)} ${t(
                                   'page.setting.offlineMedia.songsFound',
-                                  { defaultValue: 'songs found' },
+                                  { count: sync.foundCount ?? 0, defaultValue: 'songs found' },
                               )}${queuedText}`
                             : `${itemsText} · ${bytesText}${rateText}${queuedText}`}
                     </Text>

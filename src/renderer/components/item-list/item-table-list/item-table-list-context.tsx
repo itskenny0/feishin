@@ -121,6 +121,8 @@ type ItemTableListStoreContextValue = {
     activeRowStore: ActiveRowStore;
 };
 
+const noopSubscribe = () => () => {};
+
 class ActiveRowStore {
     private activeRowId: null | string = null;
     private listeners = new Set<() => void>();
@@ -136,12 +138,13 @@ class ActiveRowStore {
         this.listeners.forEach((l) => l());
     }
 
-    subscribe(listener: () => void): () => void {
+    // Arrow field: its stable identity keeps useSyncExternalStore subscribed.
+    subscribe = (listener: () => void): (() => void) => {
         this.listeners.add(listener);
         return () => {
             this.listeners.delete(listener);
         };
-    }
+    };
 }
 
 const ItemTableListStoreContext = createContext<ItemTableListStoreContextValue | null>(null);
@@ -182,7 +185,7 @@ export const useItemTableListStore = (): ItemTableListStoreContextValue | null =
 export const useActiveRowSubscription = <T,>(selector: (activeRowId: null | string) => T): T => {
     const store = useItemTableListStore()?.activeRowStore ?? null;
 
-    return useSyncExternalStore(store?.subscribe.bind(store) || (() => () => {}), () =>
+    return useSyncExternalStore(store?.subscribe ?? noopSubscribe, () =>
         selector(store?.getActiveRowId() ?? null),
     );
 };
